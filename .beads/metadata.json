@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "NexviaCP",
+  "project_id": "00f48136-f7b8-439f-8af7-dedf59b1e307"
+}
