@@ -249,6 +249,22 @@ usort($v_rows, fn($a, $b) => strcmp($b["UPDATED"] ?? "", $a["UPDATED"] ?? ""));
 				</div>
 			</div>
 
+			<?php if ($v_is_admin) { ?>
+			<div class="u-mb15" style="border:1px solid var(--border-color, #334155); border-radius:8px; padding:12px 14px;">
+				<label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+					<input type="checkbox" name="demo_docker" value="1" id="demo-docker-toggle" style="margin:0;">
+					<span class="u-text-bold">🐳 <?= tohtml(__tr("Runtime Docker Demo (Next.js SSR / .NET / Node / Dockerfile)", "Runtime Docker Demo (Next.js SSR / .NET / Node / Dockerfile)")) ?></span>
+				</label>
+				<div id="demo-docker-opts" style="display:none; margin-top:10px;">
+					<label class="form-label u-mb5 u-text-bold"><?= tohtml(__tr("Konteyner Portu (opsiyonel — otomatik algılanır)", "Konteyner Portu (opsiyonel — otomatik algılanır)")) ?></label>
+					<input type="text" name="demo_docker_port" placeholder="3000 (Node/Next) veya 8080 (.NET)" class="form-control" style="width:100%;">
+					<small class="u-text-muted" style="display:block; margin-top:4px;">
+						<?= tohtml(__tr("İzole Docker konteynerinde (512 MB RAM, 127.0.0.1 loopback) derlenip gizli URL altında reverse proxy ile yayınlanır. Repoda Dockerfile yoksa Node/Next veya .NET için otomatik üretilir.", "İzole Docker konteynerinde (512 MB RAM, 127.0.0.1 loopback) derlenip gizli URL altında reverse proxy ile yayınlanır. Repoda Dockerfile yoksa Node/Next veya .NET için otomatik üretilir.")) ?>
+					</small>
+				</div>
+			</div>
+			<?php } ?>
+
 			<div class="u-mt20" style="display:flex; justify-content:flex-end; gap:10px;">
 				<button type="button" class="button button-secondary" onclick="document.getElementById('demo-add-modal').style.display='none'">
 					<?= tohtml(__tr("İptal", "İptal")) ?>
@@ -281,6 +297,13 @@ document.addEventListener('keydown', function(e) {
 	if (bt && bo) {
 		const sync = function() { bo.style.display = bt.checked ? 'block' : 'none'; };
 		bt.addEventListener('change', sync);
+		sync();
+	}
+	const dt = document.getElementById('demo-docker-toggle');
+	const do_ = document.getElementById('demo-docker-opts');
+	if (dt && do_) {
+		const sync = function() { do_.style.display = dt.checked ? 'block' : 'none'; };
+		dt.addEventListener('change', sync);
 		sync();
 	}
 })();

@@ -133,6 +133,10 @@ async function buildCSS() {
 			await processCSS(inputPath, outputPath);
 		});
 
+	cssBuildPromises.push(
+		processCSS('./web/css/src/nexvia-modern.css', './web/css/nexvia-modern.min.css'),
+	);
+
 	await Promise.all(cssBuildPromises);
 }
 

@@ -47,6 +47,18 @@
 			<!-- Notifications / Menu wrapper -->
 			<div class="top-bar-right">
 
+				<!-- Quick Command Palette Trigger (Cmd+K / Ctrl+K) -->
+				<button
+					type="button"
+					class="nx-cmd-trigger"
+					data-open-cmd-palette
+					title="<?= function_exists('__tr') ? __tr("Quick Jump (Ctrl+K / ⌘K)", "Hızlı Geçiş (Ctrl+K / ⌘K)") : _("Quick Jump (Ctrl+K)") ?>"
+				>
+					<i class="fas fa-magnifying-glass"></i>
+					<span class="nx-cmd-trigger-text"><?= function_exists('__tr') ? __tr("Quick jump...", "Hızlı git...") : _("Quick jump...") ?></span>
+					<kbd class="nx-kbd">⌘K</kbd>
+				</button>
+
 				<!-- Notifications -->
 				<?php
     $impersonatingAdmin = $_SESSION["userContext"] === "admin" && ($_SESSION["look"] !== "" && $user == "admin");
@@ -419,224 +431,6 @@
 		}
 		.fab {
 			font-family: 'Font Awesome 6 Brands' !important;
-		}
-		/* Expanded Header & Top Bar Layout */
-		.app-header {
-			padding-top: 54px !important;
-		}
-		.top-bar {
-			height: 54px !important;
-			background: var(--top-bar-background, #171b26) !important;
-			border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
-			box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25) !important;
-			display: flex !important;
-			align-items: center !important;
-			z-index: 100 !important;
-		}
-		.top-bar-inner {
-			max-width: 100% !important;
-			padding: 0 24px !important;
-			display: flex !important;
-			align-items: center !important;
-			justify-content: space-between !important;
-			width: 100% !important;
-		}
-		.top-bar-left {
-			display: flex !important;
-			align-items: center !important;
-			gap: 18px !important;
-		}
-		.top-bar-logo {
-			display: flex !important;
-			align-items: center !important;
-			margin-right: 0 !important;
-		}
-		.top-bar-logo img {
-			height: 32px !important;
-			width: auto !important;
-		}
-		.top-bar-usage {
-			display: flex !important;
-			align-items: center !important;
-		}
-		.top-bar-usage-inner {
-			display: flex !important;
-			align-items: center !important;
-			gap: 14px !important;
-			background: rgba(255, 255, 255, 0.05) !important;
-			border: 1px solid rgba(255, 255, 255, 0.09) !important;
-			padding: 5px 14px !important;
-			border-radius: 20px !important;
-			font-size: 12.5px !important;
-			color: #e2e8f0 !important;
-		}
-		.top-bar-usage-item {
-			display: inline-flex !important;
-			align-items: center !important;
-			gap: 6px !important;
-			margin-right: 0 !important;
-			white-space: nowrap !important;
-		}
-		.top-bar-usage-item i {
-			font-size: 12px !important;
-			opacity: 0.85 !important;
-		}
-		.top-bar-usage-sep {
-			opacity: 0.35 !important;
-			margin: 0 2px !important;
-		}
-		.top-bar-right {
-			display: flex !important;
-			align-items: center !important;
-			gap: 8px !important;
-		}
-		.top-bar-menu-list {
-			display: flex !important;
-			align-items: center !important;
-			gap: 5px !important;
-			list-style: none !important;
-			margin: 0 !important;
-			padding: 0 !important;
-		}
-		.top-bar-menu-item {
-			display: flex !important;
-			align-items: center !important;
-		}
-		.top-bar-menu-link {
-			display: inline-flex !important;
-			align-items: center !important;
-			justify-content: center !important;
-			width: 34px !important;
-			height: 34px !important;
-			padding: 0 !important;
-			border-radius: 8px !important;
-			border: 1px solid rgba(255, 255, 255, 0.06) !important;
-			background: rgba(255, 255, 255, 0.03) !important;
-			color: rgba(255, 255, 255, 0.8) !important;
-			font-size: 14.5px !important;
-			transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1) !important;
-			text-decoration: none !important;
-		}
-		.top-bar-menu-link:hover {
-			background: rgba(255, 255, 255, 0.13) !important;
-			border-color: rgba(255, 255, 255, 0.2) !important;
-			color: #fff !important;
-			transform: translateY(-1px) !important;
-			box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3) !important;
-		}
-		.top-bar-menu-link.active {
-			background: rgba(255, 59, 119, 0.18) !important;
-			border-color: rgba(255, 59, 119, 0.45) !important;
-			color: #ff5e92 !important;
-			box-shadow: 0 0 12px rgba(255, 59, 119, 0.22) !important;
-		}
-		.top-bar-menu-link-logout {
-			background: rgba(239, 68, 68, 0.12) !important;
-			border-color: rgba(239, 68, 68, 0.28) !important;
-			color: #f87171 !important;
-		}
-		.top-bar-menu-link-logout:hover {
-			background: rgba(239, 68, 68, 0.28) !important;
-			border-color: rgba(239, 68, 68, 0.55) !important;
-			color: #fff !important;
-		}
-
-		/* Clean, Simple & Flat Main Menu */
-		.main-menu {
-			background: var(--color-background-menu, #1a1e2a) !important;
-			border-top: 1px solid rgba(255, 255, 255, 0.05) !important;
-			border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
-			padding: 0 !important;
-			width: 100% !important;
-		}
-		.main-menu .container {
-			max-width: 100% !important;
-			display: flex !important;
-			justify-content: center !important;
-			padding: 0 10px !important;
-		}
-		.main-menu-toggle {
-			display: none !important;
-		}
-		.main-menu-list {
-			display: flex !important;
-			justify-content: center !important;
-			align-items: stretch !important;
-			margin: 0 auto !important;
-			padding: 0 !important;
-			width: 100% !important;
-			max-width: 1700px !important;
-			gap: 0 !important;
-			list-style: none !important;
-		}
-		.main-menu-item {
-			flex: 1 1 0 !important;
-			min-width: 65px !important;
-			max-width: 140px !important;
-			text-align: center !important;
-			display: flex !important;
-		}
-		.main-menu-item-link {
-			display: flex !important;
-			flex-direction: column !important;
-			align-items: center !important;
-			justify-content: center !important;
-			padding: 8px 4px !important;
-			width: 100% !important;
-			height: 100% !important;
-			text-align: center !important;
-			border-radius: 0 !important;
-			background: transparent !important;
-			border: none !important;
-			border-bottom: 3px solid transparent !important;
-			transition: all 0.15s ease-in-out !important;
-			text-decoration: none !important;
-			box-shadow: none !important;
-		}
-		.main-menu-item-link:hover {
-			background: rgba(255, 255, 255, 0.04) !important;
-			border-bottom-color: rgba(255, 255, 255, 0.25) !important;
-			transform: none !important;
-			box-shadow: none !important;
-		}
-		.main-menu-item-link.active {
-			background: rgba(255, 59, 119, 0.07) !important;
-			border-bottom-color: #ff3b77 !important;
-			box-shadow: none !important;
-		}
-		.main-menu-item-link.active .main-menu-item-label {
-			color: #ff3b77 !important;
-		}
-		.main-menu-item-label {
-			white-space: nowrap !important;
-			font-size: 11px !important;
-			font-weight: 700 !important;
-			letter-spacing: 0.3px !important;
-			display: flex !important;
-			align-items: center !important;
-			justify-content: center !important;
-			gap: 4px !important;
-			margin: 0 0 2px 0 !important;
-			color: #e2e8f0 !important;
-		}
-		.main-menu-item-label i, .main-menu-item-label .fas {
-			font-size: 11px !important;
-			opacity: 0.85 !important;
-		}
-		.main-menu-stats {
-			font-size: 10px !important;
-			line-height: 1.25 !important;
-			text-align: center !important;
-			margin: 0 !important;
-			padding: 0 !important;
-			list-style: none !important;
-			color: #94a3b8 !important;
-		}
-		.main-menu-stats li {
-			white-space: nowrap !important;
-			overflow: hidden !important;
-			text-overflow: ellipsis !important;
-			max-width: 130px !important;
 		}
 	</style>
 

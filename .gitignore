@@ -55,3 +55,6 @@ web/src/vendor/
 # ZCode agent workspace
 .zcode/
 
+
+web/css/nexvia-modern.min.css
+web/css/nexvia-modern.min.css.map

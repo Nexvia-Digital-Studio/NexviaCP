@@ -46,7 +46,7 @@ $up_data = $nexvia_info["upstream_hestia"] ?? [];
 					</div>
 					<div style="display:flex; gap:6px; align-items:center;">
 						<span class="badge badge-primary" style="font-size:11px; padding:3px 8px;">
-							<i class="fas fa-code-branch"></i> v2.1.0
+							<i class="fas fa-code-branch"></i> v<?= tohtml(defined("NEXVIA_VERSION") ? NEXVIA_VERSION : "2.2.0") ?>
 						</span>
 						<span class="badge badge-info" style="font-size:11px; padding:3px 8px;">
 							<i class="fas fa-circle-check icon-green"></i> Canlı Sürüm

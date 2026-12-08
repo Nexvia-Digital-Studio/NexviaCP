@@ -28,6 +28,8 @@ import handleTabPanels from './tabPanels';
 import handleToggleAdvanced from './toggleAdvanced';
 import handleUnlimitedInput from './unlimitedInput';
 import handleMemoryPresets from './memoryPresets';
+import registerNexviaUserCard from './nexviaUserCard';
+import initNexviaUx from './nexviaUx';
 import initWebTerminal from './webTerminal';
 
 initListeners();
@@ -56,6 +58,7 @@ function initListeners() {
 	handleToggleAdvanced();
 	initRrdCharts();
 	initWebTerminal();
+	initNexviaUx();
 }
 
 document.addEventListener('alpine:init', () => {
@@ -67,4 +70,5 @@ document.addEventListener('alpine:init', () => {
 	handleShortcuts();
 	handleUnlimitedInput();
 	handleMemoryPresets();
+	registerNexviaUserCard();
 });

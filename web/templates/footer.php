@@ -16,8 +16,29 @@
 	</p>
 <?php } ?>
 	<div class="spinner-overlay js-spinner">
-		<i class="fas fa-circle-notch fa-spin"></i>
+		<div class="nx-spinner-card">
+			<i class="fas fa-circle-notch fa-spin"></i>
+		</div>
 	</div>
+
+	<!-- Global Command & Quick-Jump Palette (Cmd+K / Ctrl+K) -->
+	<dialog id="nx-cmd-palette" class="nx-dialog nx-cmd-dialog" aria-label="Quick Navigation">
+		<div class="nx-cmd-search-wrap">
+			<i class="fas fa-magnifying-glass"></i>
+			<input
+				type="search"
+				id="nx-cmd-input"
+				class="nx-cmd-input"
+				placeholder="<?= (($_SESSION['language'] ?? '') === 'tr' || ($_SESSION['LANGUAGE'] ?? '') === 'tr') ? 'Sayfa, araç veya modül ara… (↑↓ seç, Enter git)' : 'Search pages, tools or modules… (↑↓ select, Enter open)' ?>"
+				autocomplete="off"
+			>
+			<kbd class="nx-kbd">ESC</kbd>
+		</div>
+		<ul id="nx-cmd-list" class="nx-cmd-list"></ul>
+		<p id="nx-cmd-empty" class="nx-cmd-empty" hidden>
+			<?= (($_SESSION['language'] ?? '') === 'tr' || ($_SESSION['LANGUAGE'] ?? '') === 'tr') ? 'Eşleşen sayfa bulunamadı.' : 'No matching pages found.' ?>
+		</p>
+	</dialog>
 
 	<div x-data>
 		<dialog x-ref="dialog" class="shortcuts">

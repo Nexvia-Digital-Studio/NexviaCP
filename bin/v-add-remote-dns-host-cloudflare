@@ -200,9 +200,40 @@ if [ -n "$ip" ]; then
 	cf_add_record "$domain" "A" "$ip" "$cf_proxied"
 fi
 
-# Check if domain is a true apex domain (only apex domains get www CNAME)
-get_base_domain "$domain"
-if [ "$domain" = "$basedomain" ]; then
+# Check if domain is a true apex domain (only apex domains get www CNAME).
+# Handle common 2-part public suffixes even if public_suffix_list.dat is unavailable
+# so deep subdomains like blog.site.co.uk or app.site.com.tr never get www.<sub...>.
+is_apex_domain() {
+	local d="$1"
+	local labels
+	IFS='.' read -ra labels <<< "$d"
+	local count="${#labels[@]}"
+	if [ "$count" -le 2 ]; then
+		return 0
+	fi
+	if [ "$count" -eq 3 ]; then
+		local last2="${labels[$((count - 2))]}.${labels[$((count - 1))]}"
+		case "$last2" in
+			com.tr|org.tr|net.tr|gen.tr|web.tr|gov.tr|edu.tr|bel.tr|av.tr|dr.tr|k12.tr|biz.tr|info.tr|tv.tr|name.tr|bbs.tr|pol.tr|tsk.tr|\
+			co.uk|org.uk|ac.uk|gov.uk|me.uk|net.uk|\
+			com.au|net.au|org.au|co.nz|co.jp|co.kr|co.za|co.in|co.il|com.br|com.mx|com.ar|com.cn|com.hk|com.sg|com.tw|com.ua|com.pl|com.es|com.pt|com.de)
+				return 0
+				;;
+		esac
+	fi
+	if type get_base_domain >/dev/null 2>&1; then
+		get_base_domain "$d" 2>/dev/null || true
+		if [ -n "$basedomain" ] && [ "$d" = "$basedomain" ]; then
+			# Guard: if get_base_domain fell back without PSL, never treat 4+ labels as apex
+			if [ "$count" -le 3 ]; then
+				return 0
+			fi
+		fi
+	fi
+	return 1
+}
+
+if is_apex_domain "$domain"; then
 	cf_add_record "www.$domain" "CNAME" "$domain" "$cf_proxied"
 fi
 

@@ -32,7 +32,17 @@ fi
 # load config file
 [ -f "$HESTIA/conf/hestia.conf" ] && source_conf "$HESTIA/conf/hestia.conf"
 
+# Per-user cloud backup isolation:
+#   - admin / all -> global $HESTIA/conf/cloud-backup.conf
+#   - regular user -> isolated $HESTIA/data/users/<user>/cloud-backup.conf (never inherits admin creds)
+USER_SCOPE="global"
 CLOUD_CONF="$HESTIA/conf/cloud-backup.conf"
+if [ "$user" != "all" ] && [ "$user" != "admin" ]; then
+	if [[ "$user" =~ ^[a-zA-Z0-9_.-]{1,32}$ ]] && [ -d "$HESTIA/data/users/$user" ]; then
+		USER_SCOPE="user"
+		CLOUD_CONF="$HESTIA/data/users/$user/cloud-backup.conf"
+	fi
+fi
 BACKUP_DIR="${BACKUP:-/backup}"
 
 # Load cloud backup configuration if present
@@ -367,7 +377,9 @@ case "$action" in
 				fi
 			else
 				# Fallback mock/simulated list from local metadata or empty
-				for f in "$BACKUP_DIR"/*.tar; do
+				list_glob="$BACKUP_DIR/*.tar"
+				[ "$user" != "all" ] && list_glob="$BACKUP_DIR/${user}.*.tar"
+				for f in $list_glob; do
 					[ ! -f "$f" ] && continue
 					fn=$(basename "$f")
 					fsize=$(stat -c%s "$f" 2>/dev/null || echo "0")
@@ -406,6 +418,14 @@ case "$action" in
 
 		if [ -z "$target_file" ]; then
 			check_result "$E_ARGS" "Missing backup filename to restore"
+		fi
+		# Prevent path traversal and enforce per-user ownership on restore
+		target_base=$(basename "$target_file")
+		if [ "$target_base" != "$target_file" ] || [[ "$target_file" == *..* ]]; then
+			check_result "$E_INVALID" "Invalid backup filename"
+		fi
+		if [ "$USER_SCOPE" = "user" ] && [[ "$target_base" != "${user}."* ]]; then
+			check_result "$E_FORBIDDEN" "Backup file does not belong to user '$user'"
 		fi
 
 		echo "[*] Downloading cloud backup: $target_file..."
@@ -534,8 +554,102 @@ EOF
 		exit 0
 		;;
 
+	show-config)
+		# Return sanitized (masked) JSON config for the active scope (never exposes raw secrets)
+		sec_set="false"
+		[ -n "$SECRET_KEY" ] && sec_set="true"
+		enc_set="false"
+		[ -n "$ENCRYPTION_KEY" ] && enc_set="true"
+		jq -nc \
+			--arg scope "$USER_SCOPE" \
+			--arg provider "${PROVIDER:-r2}" \
+			--arg endpoint "${ENDPOINT:-}" \
+			--arg bucket "${BUCKET:-nexvia-backups}" \
+			--arg access_key "${ACCESS_KEY:-}" \
+			--arg account_id "${ACCOUNT_ID:-}" \
+			--arg enc_enabled "${ENCRYPTION_ENABLED:-yes}" \
+			--arg retention "${RETENTION_COUNT:-14}" \
+			--arg auto_sync "${AUTO_SYNC:-daily}" \
+			--arg status "${STATUS:-unconfigured}" \
+			--arg last_sync "${LAST_SYNC:-}" \
+			--argjson secret_set "$sec_set" \
+			--argjson enc_set "$enc_set" \
+			'{
+				SCOPE:$scope, PROVIDER:$provider, ENDPOINT:$endpoint, BUCKET:$bucket,
+				ACCESS_KEY:$access_key, ACCOUNT_ID:$account_id,
+				ENCRYPTION_ENABLED:$enc_enabled, RETENTION_COUNT:$retention,
+				AUTO_SYNC:$auto_sync, STATUS:$status, LAST_SYNC:$last_sync,
+				SECRET_SET:$secret_set, ENC_SET:$enc_set
+			}'
+		exit 0
+		;;
+
+	configure-file)
+		# Read configuration safely from a 0600 temp file (secrets never appear in argv)
+		cfg_file="$3"
+		if [ -z "$cfg_file" ] || [ ! -f "$cfg_file" ]; then
+			check_result "$E_ARGS" "Missing configuration file"
+		fi
+		prev_secret="$SECRET_KEY"
+		prev_enc="$ENCRYPTION_KEY"
+		prev_last_sync="$LAST_SYNC"
+		new_provider="" ; new_endpoint="" ; new_bucket="" ; new_access=""
+		new_secret="" ; new_account_id="" ; new_enc_enabled="yes" ; new_enc_key=""
+		new_retention="14" ; new_auto_sync="daily"
+		while IFS='=' read -r k v; do
+			case "$k" in
+				PROVIDER) new_provider="$v" ;;
+				ENDPOINT) new_endpoint="$v" ;;
+				BUCKET) new_bucket="$v" ;;
+				ACCESS_KEY) new_access="$v" ;;
+				SECRET_KEY) new_secret="$v" ;;
+				ACCOUNT_ID) new_account_id="$v" ;;
+				ENCRYPTION_ENABLED) new_enc_enabled="$v" ;;
+				ENCRYPTION_KEY) new_enc_key="$v" ;;
+				RETENTION_COUNT) new_retention="$v" ;;
+				AUTO_SYNC) new_auto_sync="$v" ;;
+			esac
+		done < "$cfg_file"
+		rm -f "$cfg_file" 2>/dev/null || true
+
+		[ -z "$new_secret" ] && new_secret="$prev_secret"
+		[ -z "$new_enc_key" ] && new_enc_key="$prev_enc"
+		[ "$new_provider" = "r2" ] && [ -n "$new_account_id" ] && [ -z "$new_endpoint" ] \
+			&& new_endpoint="https://${new_account_id}.r2.cloudflarestorage.com"
+
+		if ! [[ "$new_provider" =~ ^(r2|s3|gdrive|b2|wasabi|custom)$ ]]; then
+			check_result "$E_INVALID" "Invalid PROVIDER '$new_provider'"
+		fi
+		for conf_val in "$new_provider" "$new_endpoint" "$new_bucket" "$new_access" \
+			"$new_secret" "$new_enc_key" "$new_retention" "$new_account_id" "$new_auto_sync"; do
+			if [[ "$conf_val" == *"'"* ]] || [[ "$conf_val" == *$'\n'* ]] || [[ "$conf_val" == *..* ]]; then
+				check_result "$E_INVALID" "Configuration values must not contain single quotes, newlines, or '..'."
+			fi
+		done
+		mkdir -p "$(dirname "$CLOUD_CONF")"
+		cat > "$CLOUD_CONF" << EOF
+# NexviaCP Cloud Backup Configuration (${USER_SCOPE}: ${user})
+PROVIDER='${new_provider}'
+ENDPOINT='${new_endpoint}'
+REGION='${REGION:-auto}'
+BUCKET='${new_bucket:-nexvia-backups}'
+ACCESS_KEY='${new_access}'
+SECRET_KEY='${new_secret}'
+ACCOUNT_ID='${new_account_id}'
+ENCRYPTION_ENABLED='${new_enc_enabled}'
+ENCRYPTION_KEY='${new_enc_key}'
+RETENTION_COUNT='${new_retention:-14}'
+AUTO_SYNC='${new_auto_sync:-daily}'
+STATUS='configured'
+LAST_SYNC='${prev_last_sync}'
+EOF
+		chmod 600 "$CLOUD_CONF"
+		echo "[+] SUCCESS: Cloud backup configuration saved (${USER_SCOPE})."
+		exit 0
+		;;
+
 	*)
-		check_result "$E_INVALID" "Unknown action '$action' (use sync|backup-and-sync|list|restore|test|configure)"
+		check_result "$E_INVALID" "Unknown action '$action' (use sync|backup-and-sync|list|restore|test|configure|configure-file|show-config)"
 		;;
 esac
 

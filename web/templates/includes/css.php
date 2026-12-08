@@ -23,3 +23,4 @@ if ($selected_theme !== "default") {
 }
 
 ?>
+<link rel="stylesheet" href="/css/nexvia-modern.min.css?<?= JS_LATEST_UPDATE ?>">
