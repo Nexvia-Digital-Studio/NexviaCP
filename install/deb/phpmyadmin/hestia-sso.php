@@ -117,19 +117,27 @@ class Hestia_API {
 }
 
 function verify_token($database, $user, $ip, $time, $token) {
-	if (!password_verify($database . $user . $ip . $time . PHPMYADMIN_KEY, $token)) {
-		if (
-			!password_verify(
-				$database . $user . $_SERVER["SERVER_ADDR"] . "|" . $ip . $time . PHPMYADMIN_KEY,
-				$token,
-			)
-		) {
-			trigger_error(
-				"Access denied: There is a security token mismatch " . $time,
-				E_USER_WARNING,
-			);
-			session_invalid();
-		}
+	// Hestia 1.10.10 hardening: use HMAC-SHA256 (avoids bcrypt 72-byte key truncation
+	// forgery) + strict identifier validation and constant-time comparison.
+	if (
+		!is_string($database) ||
+		!is_string($user) ||
+		!is_string($token) ||
+		!preg_match('/^[a-zA-Z0-9_.-]{1,64}$/', $database) ||
+		!preg_match('/^[a-zA-Z0-9_.-]{1,32}$/', $user) ||
+		!preg_match('/^[a-f0-9]{64}$/', $token)
+	) {
+		session_invalid();
+	}
+	$expected = hash_hmac("sha256", $database . "|" . $user . "|" . $ip . "|" . $time, PHPMYADMIN_KEY);
+	$expected_srv = hash_hmac(
+		"sha256",
+		$database . "|" . $user . "|" . ($_SERVER["SERVER_ADDR"] ?? "") . "|" . $ip . "|" . $time,
+		PHPMYADMIN_KEY,
+	);
+	if (!hash_equals($expected, $token) && !hash_equals($expected_srv, $token)) {
+		trigger_error("Access denied: There is a security token mismatch " . $time, E_USER_WARNING);
+		session_invalid();
 	}
 	return;
 }

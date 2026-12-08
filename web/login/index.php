@@ -22,7 +22,17 @@ if (isset($_SESSION["user"])) {
 	if ($_SESSION["userContext"] === "admin" && !empty($_GET["loginas"])) {
 		// Ensure token is passed and matches before granting user impersonation access
 		if (verify_csrf($_GET)) {
-			$v_user = quoteshellarg($_GET["loginas"]);
+			$target_loginas = (string) $_GET["loginas"];
+			// CVE-2026-111627: prevent non-ROOT_USER administrators from impersonating ROOT_USER
+			if (
+				!empty($_SESSION["ROOT_USER"]) &&
+				$target_loginas === $_SESSION["ROOT_USER"] &&
+				$_SESSION["user"] !== $_SESSION["ROOT_USER"]
+			) {
+				header("Location: /list/user/");
+				exit();
+			}
+			$v_user = quoteshellarg($target_loginas);
 			$v_impersonator = quoteshellarg($_SESSION["user"]);
 			exec(HESTIA_CMD . "v-list-user " . $v_user . " json", $output, $return_var);
 			if ($return_var == 0) {
@@ -49,9 +59,13 @@ if (isset($_SESSION["user"])) {
 				unset($_SESSION["_sf2_meta"]);
 				if (!empty($_GET["edit_link"])) {
 					$edit_link = urldecode($_GET["edit_link"]);
-					$url = $edit_link . "&token=" . $_SESSION["token"];
-					header("Location: " . $url);
-					die();
+					// Prevent open redirect: only allow relative internal panel paths
+					if (preg_match('#^/[a-zA-Z0-9/_?=&.%-]+$#', $edit_link) && strpos($edit_link, "//") !== 0) {
+						$sep = strpos($edit_link, "?") !== false ? "&" : "?";
+						$url = $edit_link . $sep . "token=" . $_SESSION["token"];
+						header("Location: " . $url);
+						die();
+					}
 				}
 				header("Location: /login/");
 			} else {

@@ -68,25 +68,28 @@ class Hestia_PGA_API {
 	}
 }
 
-/* Token verification — same HMAC scheme as the phpMyAdmin bridge. */
+/* Token verification — constant-time HMAC-SHA256 (Hestia 1.10.10 hardening). */
 function verify_token($database, $user, $ip, $time, $token) {
-	if (!password_verify($database . $user . $ip . $time . PGA_SSO_KEY, $token)) {
-		if (
-			!password_verify(
-				$database . $user . $_SERVER["SERVER_ADDR"] . "|" . $ip . $time . PGA_SSO_KEY,
-				$token,
-			)
-		) {
-			return false;
-		}
-	}
-	if ($time < time() - 60) {
+	if (
+		!is_string($database) ||
+		!is_string($user) ||
+		!is_string($token) ||
+		!preg_match('/^[a-zA-Z0-9_.-]{1,64}$/', $database) ||
+		!preg_match('/^[a-zA-Z0-9_.-]{1,32}$/', $user) ||
+		!preg_match('/^[a-f0-9]{64}$/', $token)
+	) {
 		return false;
 	}
-	if ($time > time() + 60) {
+	if ($time < time() - 60 || $time > time() + 60) {
 		return false;
 	}
-	return true;
+	$expected = hash_hmac("sha256", $database . "|" . $user . "|" . $ip . "|" . $time, PGA_SSO_KEY);
+	$expected_srv = hash_hmac(
+		"sha256",
+		$database . "|" . $user . "|" . ($_SERVER["SERVER_ADDR"] ?? "") . "|" . $ip . "|" . $time,
+		PGA_SSO_KEY,
+	);
+	return hash_equals($expected, $token) || hash_equals($expected_srv, $token);
 }
 
 session_start();
