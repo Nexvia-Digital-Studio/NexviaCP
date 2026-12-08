@@ -7,7 +7,7 @@ $rrd_meta = [
 		"icon" => "fa-microchip",
 		"badge" => $is_tr ? "CPU İşlemci Yükü" : "CPU Load Average",
 		"desc" => $is_tr ? "İşlemcinin 1dk, 5dk ve 15dk aralıklarındaki iş parçacığı kuyruk yoğunluğunu gösterir." : "Shows CPU run queue length over 1, 5, and 15 minute intervals.",
-		"tip" => $is_tr ? ("12 çekirdekli sisteminizde yük " . ($live_metrics["cores"] ?? 1) . ".0 altındayken sunucu sıfır darboğaz ile son derece akıcı çalışır.") : ("Values below total core count (" . ($live_metrics["cores"] ?? 1) . ") indicate zero CPU bottlenecks.")
+		"tip" => $is_tr ? (($live_metrics["cores"] ?? 1) . " çekirdekli sisteminizde yük " . ($live_metrics["cores"] ?? 1) . ".0 altındayken sunucu sıfır darboğaz ile son derece akıcı çalışır.") : ("Values below total core count (" . ($live_metrics["cores"] ?? 1) . ") indicate zero CPU bottlenecks.")
 	],
 	"mem" => [
 		"cat" => "system",
@@ -212,7 +212,7 @@ $rrd_meta = [
 	</div>
 
 	<!-- Graph Cards Grid Layout -->
-	<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(620px, 1fr)); gap: 20px;">
+	<div class="nx-rrd-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr)); gap: 20px;">
 		<?php foreach ($data as $key => $value) { 
 			$type = $data[$key]["TYPE"] ?? "";
 			$rrd_key = $data[$key]["RRD"] ?? "";

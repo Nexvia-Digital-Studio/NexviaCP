@@ -173,8 +173,37 @@ function get_hostname() {
 	return $ret3;
 }
 
+if (!defined("NEXVIA_VERSION")) {
+	define("NEXVIA_VERSION", "2.2.0");
+}
+
 function display_title($tab) {
 	$array1 = ["{{page}}", "{{hostname}}", "{{ip}}", "{{appname}}"];
 	$array2 = [$tab, get_hostname(), $_SERVER["REMOTE_ADDR"], $_SESSION["APP_NAME"]];
 	return str_replace($array1, $array2, $_SESSION["TITLE"]);
+}
+
+/**
+ * Validate an email address and reject non-ASCII / Turkish characters
+ * (e.g. ı, İ, ğ, ş, ö, ü, ç) before they silently turn into broken punycode.
+ *
+ * @param string|null $email
+ * @return array{0: bool, 1: string|null}
+ */
+function validate_ascii_email(?string $email): array {
+	$email = trim((string) $email);
+	if ($email === "") {
+		return [false, _("Please enter a valid email address.")];
+	}
+	if (preg_match('/[^\x20-\x7E]/', $email)) {
+		$is_tr = (($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr");
+		$msg = $is_tr
+			? "E-posta adresinde Türkçe veya ASCII dışı karakter (ı, ğ, ş, ö, ü, ç vb.) kullanılamaz. Lütfen yalnızca İngilizce harfler kullanın."
+			: _("Email addresses cannot contain non-ASCII characters (e.g. ı, ğ, ş, ö, ü, ç). Please use ASCII characters only.");
+		return [false, $msg];
+	}
+	if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+		return [false, _("Please enter a valid email address.")];
+	}
+	return [true, null];
 }

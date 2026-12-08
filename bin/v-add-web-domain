@@ -294,6 +294,18 @@ check_result $? "Proxy restart failed" > /dev/null
 if [ "$DNS_API_PROVIDER" = "cloudflare" ] && [ "${CF_AUTO_ZONE:-yes}" != "no" ]; then
 	$BIN/v-add-remote-dns-host-cloudflare "$domain" "$ip" \
 		|| $BIN/v-log-action "$user" "Warning" "DNS" "Cloudflare sync failed for $domain"
+
+	# Queue automatic Let's Encrypt issuance once Cloudflare zone becomes active
+	if [ "${CF_AUTO_LE:-yes}" != "no" ] && [ -x "$BIN/v-process-auto-le-queue" ]; then
+		auto_le_q="$HESTIA/data/queue/auto-le.queue"
+		mkdir -p "$HESTIA/data/queue"
+		if ! grep -q "^${user}|${domain}|" "$auto_le_q" 2>/dev/null; then
+			printf '%s|%s|%s|0\n' "$user" "$domain" "$(date +%s)" >> "$auto_le_q"
+			chmod 640 "$auto_le_q" 2>/dev/null || true
+			$BIN/v-log-action "$user" "Info" "SSL" "Queued automatic Let's Encrypt certificate for $domain (waiting for active Cloudflare zone)."
+		fi
+		"$BIN/v-process-auto-le-queue" >/dev/null 2>&1 &
+	fi
 fi
 
 # Dispatch notification for web domain creation

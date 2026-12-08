@@ -1,5 +1,10 @@
+<?php
+$nx_active_theme = !empty($_SESSION["userTheme"])
+	? $_SESSION["userTheme"]
+	: ($_SESSION["THEME"] ?? "default");
+?>
 <!doctype html>
-<html class="no-js" lang="<?= $_SESSION["LANGUAGE"] ?>">
+<html class="no-js" lang="<?= tohtml($_SESSION["LANGUAGE"] ?? "en") ?>" data-theme="<?= tohtml($nx_active_theme) ?>">
 
 <head>
 <?php

@@ -7,21 +7,17 @@ $TAB = "BACKUP";
 include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 
 $is_tr = (($_SESSION['language'] ?? '') === 'tr' || ($_SESSION['LANGUAGE'] ?? '') === 'tr');
-$conf_file = "/usr/local/hestia/conf/cloud-backup.conf";
-if (!file_exists($conf_file) && defined('HESTIA')) {
-	$conf_file = HESTIA . "/conf/cloud-backup.conf";
-}
 
-// Security gate: the cloud backup credentials are global (server-wide), so
-// only administrators may read or change them.
-if (($_SESSION['userContext'] ?? '') !== 'admin') {
-	header("Location: /list/user/");
-	exit();
-}
+// Scope:
+//   - Admin (not impersonating): manages global server cloud backup config (admin scope)
+//   - Regular user (or impersonated user): manages their own isolated per-user cloud backup config
+$is_global_admin = (($_SESSION['userContext'] ?? '') === 'admin' && empty($_SESSION['look']));
+$cloud_target_user = $is_global_admin ? "admin" : $user_plain;
+$q_cloud_user = quoteshellarg($cloud_target_user);
 
-// Load Cloud Backup Settings (before the actions so the save handler can
-// fall back to the currently stored secrets when the form leaves them blank)
+// Load Cloud Backup Settings via root-owned CLI (masked secrets, supports both admin & per-user)
 $cloud_settings = [
+	"SCOPE" => $is_global_admin ? "global" : "user",
 	"PROVIDER" => "r2",
 	"ENDPOINT" => "",
 	"BUCKET" => "nexvia-backups",
@@ -33,25 +29,27 @@ $cloud_settings = [
 	"RETENTION_COUNT" => "14",
 	"AUTO_SYNC" => "daily",
 	"STATUS" => "unconfigured",
-	"LAST_SYNC" => ""
+	"LAST_SYNC" => "",
 ];
+$secret_set = false;
+$enc_set = false;
 
-if (file_exists($conf_file)) {
-	$conf_lines = file($conf_file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-	foreach ($conf_lines as $cline) {
-		if (strpos($cline, '=') !== false && !preg_match('/^\s*#/', $cline)) {
-			list($k, $v) = explode('=', $cline, 2);
-			$k = trim($k);
-			$v = trim($v, " \t\n\r\0\x0B\"'");
-			if (isset($cloud_settings[$k])) {
-				$cloud_settings[$k] = $v;
+exec(HESTIA_CMD . "v-backup-cloud-sync " . $q_cloud_user . " show-config", $cfg_out, $cfg_rc);
+if ($cfg_rc === 0) {
+	$cfg_json = json_decode(implode("", $cfg_out), true);
+	if (is_array($cfg_json)) {
+		foreach ($cloud_settings as $k => $_) {
+			if (isset($cfg_json[$k]) && $k !== "SECRET_KEY" && $k !== "ENCRYPTION_KEY") {
+				$cloud_settings[$k] = (string) $cfg_json[$k];
 			}
 		}
+		$secret_set = !empty($cfg_json["SECRET_SET"]);
+		$enc_set = !empty($cfg_json["ENC_SET"]);
 	}
 }
-unset($conf_lines, $cline, $k, $v);
+unset($cfg_out);
 
-// 1. Action: Save Cloud Backup Settings
+// 1. Action: Save Cloud Backup Settings (via 0600 temp file -> root CLI configure-file)
 if (!empty($_POST["save_settings"])) {
 	if (verify_csrf($_POST)) {
 		$provider = preg_replace('/[^a-zA-Z0-9_-]/', '', $_POST["provider"] ?? "r2");
@@ -63,47 +61,44 @@ if (!empty($_POST["save_settings"])) {
 		$encryption_enabled = (!empty($_POST["encryption_enabled"]) && $_POST["encryption_enabled"] === "yes") ? "yes" : "no";
 		$encryption_key = trim($_POST["encryption_key"] ?? "");
 		$retention_count = intval($_POST["retention_count"] ?? 14);
-		if ($retention_count < 1) $retention_count = 14;
+		if ($retention_count < 1) {
+			$retention_count = 14;
+		}
 		$auto_sync = preg_replace('/[^a-zA-Z0-9_-]/', '', $_POST["auto_sync"] ?? "daily");
 
-		// Secret fields are write-only in the UI: an empty POST value means
-		// "keep the currently stored secret" instead of wiping it.
-		if ($secret_key === "") {
-			$secret_key = $cloud_settings["SECRET_KEY"] ?? "";
+		$tmp_cfg = tempnam("/tmp", "nxv_cb_");
+		if ($tmp_cfg !== false) {
+			@chmod($tmp_cfg, 0600);
+			$payload =
+				"PROVIDER=" . str_replace(["\r", "\n"], "", $provider) . "\n" .
+				"ENDPOINT=" . str_replace(["\r", "\n"], "", $endpoint) . "\n" .
+				"BUCKET=" . str_replace(["\r", "\n"], "", $bucket) . "\n" .
+				"ACCESS_KEY=" . str_replace(["\r", "\n"], "", $access_key) . "\n" .
+				"SECRET_KEY=" . str_replace(["\r", "\n"], "", $secret_key) . "\n" .
+				"ACCOUNT_ID=" . str_replace(["\r", "\n"], "", $account_id) . "\n" .
+				"ENCRYPTION_ENABLED=" . $encryption_enabled . "\n" .
+				"ENCRYPTION_KEY=" . str_replace(["\r", "\n"], "", $encryption_key) . "\n" .
+				"RETENTION_COUNT=" . $retention_count . "\n" .
+				"AUTO_SYNC=" . str_replace(["\r", "\n"], "", $auto_sync) . "\n";
+			file_put_contents($tmp_cfg, $payload);
+
+			exec(
+				HESTIA_CMD . "v-backup-cloud-sync " . $q_cloud_user . " configure-file " . quoteshellarg($tmp_cfg),
+				$save_out,
+				$save_rc,
+			);
+			@unlink($tmp_cfg);
+
+			if ($save_rc === 0) {
+				$_SESSION["ok_msg"] = $is_tr
+					? "Bulut yedekleme ayarları başarıyla kaydedildi."
+					: _("Cloud backup configuration has been saved successfully.");
+			} else {
+				$_SESSION["error_msg"] = ($is_tr ? "Kaydetme Hatası: " : _("Save Error: ")) . implode(" ", $save_out);
+			}
+		} else {
+			$_SESSION["error_msg"] = $is_tr ? "Geçici ayar dosyası oluşturulamadı." : _("Failed to create temp config file.");
 		}
-		if ($encryption_key === "") {
-			$encryption_key = $cloud_settings["ENCRYPTION_KEY"] ?? "";
-		}
-
-		// If Cloudflare R2 and endpoint is empty, construct from account_id
-		if ($provider === "r2" && !empty($account_id) && empty($endpoint)) {
-			$endpoint = "https://" . $account_id . ".r2.cloudflarestorage.com";
-		}
-
-		$config_content = "# NexviaCP Cloud Backup Configuration\n";
-		$config_content .= "PROVIDER='" . addslashes($provider) . "'\n";
-		$config_content .= "ENDPOINT='" . addslashes($endpoint) . "'\n";
-		$config_content .= "BUCKET='" . addslashes($bucket) . "'\n";
-		$config_content .= "ACCESS_KEY='" . addslashes($access_key) . "'\n";
-		$config_content .= "SECRET_KEY='" . addslashes($secret_key) . "'\n";
-		$config_content .= "ACCOUNT_ID='" . addslashes($account_id) . "'\n";
-		$config_content .= "ENCRYPTION_ENABLED='" . addslashes($encryption_enabled) . "'\n";
-		$config_content .= "ENCRYPTION_KEY='" . addslashes($encryption_key) . "'\n";
-		$config_content .= "RETENTION_COUNT='" . addslashes($retention_count) . "'\n";
-		$config_content .= "AUTO_SYNC='" . addslashes($auto_sync) . "'\n";
-		$config_content .= "STATUS='configured'\n";
-
-		// Keep existing LAST_SYNC if available (date-shaped values only)
-		if (preg_match("/LAST_SYNC='([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9:]+[0-9+:-]*)'/", (string)@file_get_contents($conf_file), $m)) {
-			$config_content .= "LAST_SYNC='" . $m[1] . "'\n";
-		}
-
-		@file_put_contents($conf_file, $config_content);
-		@chmod($conf_file, 0600);
-
-		$_SESSION["ok_msg"] = $is_tr
-			? "Bulut yedekleme ayarları başarıyla kaydedildi."
-			: _("Cloud backup configuration has been saved successfully.");
 
 		header("Location: /list/cloud-backup/");
 		exit();
@@ -113,7 +108,7 @@ if (!empty($_POST["save_settings"])) {
 // 2. Action: Test Connection
 if (isset($_GET["test_connection"]) || isset($_POST["test_connection"])) {
 	if (verify_csrf($_REQUEST)) {
-		exec(HESTIA_CMD . "v-backup-cloud-sync " . $user . " test", $test_output, $ret_code);
+		exec(HESTIA_CMD . "v-backup-cloud-sync " . $q_cloud_user . " test", $test_output, $ret_code);
 		if ($ret_code === 0) {
 			$_SESSION["ok_msg"] = $is_tr
 				? "Bağlantı Başarılı: Bulut depolama alanı doğrulandı ve yazma yetkisi onaylandı."
@@ -129,10 +124,10 @@ if (isset($_GET["test_connection"]) || isset($_POST["test_connection"])) {
 // 3. Action: Manual Sync
 if (isset($_GET["sync_now"]) || isset($_POST["sync_now"])) {
 	if (verify_csrf($_REQUEST)) {
-		exec(HESTIA_CMD . "v-backup-cloud-sync " . $user . " sync", $sync_output, $ret_code);
+		exec(HESTIA_CMD . "v-backup-cloud-sync " . $q_cloud_user . " sync", $sync_output, $ret_code);
 		if ($ret_code === 0) {
 			$_SESSION["ok_msg"] = $is_tr
-				? "Bulut senkronizasyonu tamamlandı: Tüm yerel yedekler şifrelenerek buluta aktarıldı."
+				? "Bulut senkronizasyonu tamamlandı: Yerel yedekler şifrelenerek buluta aktarıldı."
 				: _("Cloud synchronization completed: Local backups encrypted and uploaded to cloud.");
 		} else {
 			$_SESSION["error_msg"] = ($is_tr ? "Senkronizasyon Hatası: " : _("Sync Error: ")) . implode(" ", $sync_output);
@@ -145,7 +140,7 @@ if (isset($_GET["sync_now"]) || isset($_POST["sync_now"])) {
 // 4. Action: Backup & Sync
 if (isset($_POST["backup_and_sync"])) {
 	if (verify_csrf($_POST)) {
-		exec(HESTIA_CMD . "v-backup-cloud-sync " . $user . " backup-and-sync", $sync_output, $ret_code);
+		exec(HESTIA_CMD . "v-backup-cloud-sync " . $q_cloud_user . " backup-and-sync", $sync_output, $ret_code);
 		if ($ret_code === 0) {
 			$_SESSION["ok_msg"] = $is_tr
 				? "Yeni yedek alındı ve güvenli şekilde bulut depolamaya aktarıldı."
@@ -162,7 +157,7 @@ if (isset($_POST["backup_and_sync"])) {
 if (!empty($_GET["restore_file"])) {
 	if (verify_csrf($_GET)) {
 		$v_file = quoteshellarg($_GET["restore_file"]);
-		exec(HESTIA_CMD . "v-backup-cloud-sync " . $user . " restore " . $v_file, $res_output, $ret_code);
+		exec(HESTIA_CMD . "v-backup-cloud-sync " . $q_cloud_user . " restore " . $v_file, $res_output, $ret_code);
 		if ($ret_code === 0) {
 			$_SESSION["ok_msg"] = $is_tr
 				? "Bulut yedeği indirildi ve şifresi çözülerek yerel sisteme aktarıldı: " . htmlspecialchars($_GET["restore_file"])
@@ -175,20 +170,17 @@ if (!empty($_GET["restore_file"])) {
 	}
 }
 
-// Fetch Remote Cloud Backups
-exec(HESTIA_CMD . "v-backup-cloud-sync " . $user . " list json", $list_output, $ret_val);
-$cloud_backups = json_decode(implode("\n", $list_output), true) ?: [];
+// Fetch Remote Cloud Backups (only if configured so fresh users see a clean state)
+$cloud_backups = [];
+if (($cloud_settings["STATUS"] ?? "unconfigured") === "configured") {
+	exec(HESTIA_CMD . "v-backup-cloud-sync " . $q_cloud_user . " list json", $list_output, $ret_val);
+	$cloud_backups = json_decode(implode("\n", $list_output), true) ?: [];
+	unset($list_output);
+}
 
 // Fetch Local Backups count
-exec(HESTIA_CMD . "v-list-user-backups " . $user . " json", $local_b_out, $ret_val);
+exec(HESTIA_CMD . "v-list-user-backups " . $q_cloud_user . " json", $local_b_out, $ret_val);
 $local_backups = json_decode(implode("", $local_b_out), true) ?: [];
-
-// Secrets are write-only: hand the template "is set" flags only and strip the
-// raw values so they can never end up in the rendered HTML.
-$secret_set = !empty($cloud_settings["SECRET_KEY"]);
-$enc_set = !empty($cloud_settings["ENCRYPTION_KEY"]);
-$cloud_settings["SECRET_KEY"] = "";
-$cloud_settings["ENCRYPTION_KEY"] = "";
 
 // Render page
 render_page($user, $TAB, "list_cloud_backup");

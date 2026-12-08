@@ -233,10 +233,11 @@ if (!empty($_POST["ok_acc"])) {
 		$_SESSION["error_msg"] = sprintf(_('Field "%s" can not be blank.'), $error_msg);
 	}
 
-	// Validate email
+	// Validate email (reject non-ASCII / Turkish chars)
 	if (!empty($_POST["v_send_email"]) && empty($_SESSION["error_msg"])) {
-		if (!filter_var($_POST["v_send_email"], FILTER_VALIDATE_EMAIL)) {
-			$_SESSION["error_msg"] = _("Please enter a valid email address.");
+		[$email_ok, $email_err] = validate_ascii_email($_POST["v_send_email"]);
+		if (!$email_ok) {
+			$_SESSION["error_msg"] = $email_err;
 		}
 	}
 

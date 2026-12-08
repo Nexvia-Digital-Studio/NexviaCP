@@ -70,7 +70,7 @@
 </div>
 <!-- End toolbar -->
 
-<div class="container">
+<div class="container" x-data="nexviaUserCard('<?= tohtml($_SESSION["token"]) ?>')">
 
 	<h1 class="u-text-center u-hide-desktop u-mt20 u-pr30 u-mb20 u-pl30"><?= tohtml( _("Users")) ?></h1>
 
@@ -186,6 +186,19 @@
 									<i class="fas fa-right-to-bracket icon-green"></i>
 									<span class="u-hide-desktop"><?= tohtml( _("Log in as")) ?> <?= tohtml($key) ?></span>
 								</a>
+							</li>
+						<?php } ?>
+						<?php if ($_SESSION["userContext"] === "admin") { ?>
+							<li class="units-table-row-action" data-key-action="js">
+								<button
+									type="button"
+									class="units-table-row-action-link nx-icon-btn"
+									x-on:click="openUserCard('<?= tohtml($key) ?>')"
+									title="<?= tohtml((($_SESSION['language'] ?? '') === 'tr' || ($_SESSION['LANGUAGE'] ?? '') === 'tr') ? 'Kullanıcı Bilgileri, Mailler & Şifre Sıfırlama' : 'User Credentials, Mail & Password Reset') ?>"
+								>
+									<i class="fas fa-id-card icon-blue"></i>
+									<span class="u-hide-desktop"><?= tohtml((($_SESSION['language'] ?? '') === 'tr' || ($_SESSION['LANGUAGE'] ?? '') === 'tr') ? 'Bilgiler & Erişim' : 'Access Card') ?></span>
+								</button>
 							</li>
 						<?php } ?>
 						<?php if (!($_SESSION["userContext"] === "admin" && $key == $_SESSION['ROOT_USER'] && $_SESSION["user"] != $_SESSION['ROOT_USER'])) { ?>
@@ -313,5 +326,277 @@
 			<?php printf(ngettext("%d user account", "%d user accounts", $i), $i); ?>
 		</p>
 	</div>
+
+	<?php if ($_SESSION["userContext"] === "admin") {
+		$uc_tr = (($_SESSION['language'] ?? '') === 'tr' || ($_SESSION['LANGUAGE'] ?? '') === 'tr');
+	?>
+	<!-- Admin User Credentials & Access Card Dialog -->
+	<dialog
+		x-ref="userCardDialog"
+		class="nx-dialog nx-user-card-dialog"
+		x-on:click="if ($event.target === $el) $el.close()"
+	>
+		<div class="nx-dialog-header">
+			<div class="nx-dialog-title-wrap">
+				<div class="nx-dialog-avatar">
+					<i class="fas fa-id-card"></i>
+				</div>
+				<div>
+					<h2 class="nx-dialog-title" x-text="card ? (card.user.username + (card.user.name ? ' · ' + card.user.name : '')) : targetUser"></h2>
+					<p class="nx-dialog-subtitle" x-text="card ? (card.user.email || '—') : '<?= tohtml($uc_tr ? 'Yükleniyor...' : 'Loading...') ?>'"></p>
+				</div>
+			</div>
+			<div class="nx-dialog-header-actions">
+				<template x-if="card">
+					<span
+						class="nx-pill"
+						:class="card.user.suspended ? 'nx-pill-danger' : 'nx-pill-success'"
+						x-text="card.user.suspended ? '<?= tohtml($uc_tr ? 'Askıda' : 'Suspended') ?>' : '<?= tohtml($uc_tr ? 'Aktif' : 'Active') ?>'"
+					></span>
+				</template>
+				<button type="button" class="nx-dialog-close" x-on:click="$refs.userCardDialog.close()" title="<?= tohtml(_('Close')) ?>">
+					<i class="fas fa-xmark"></i>
+				</button>
+			</div>
+		</div>
+
+		<div class="nx-dialog-body">
+			<template x-if="loading">
+				<div class="nx-dialog-loading">
+					<i class="fas fa-circle-notch fa-spin"></i>
+					<span><?= tohtml($uc_tr ? 'Kullanıcı bilgileri, siteler, mailler ve veritabanları yükleniyor...' : 'Loading user profile, sites, mail accounts and databases...') ?></span>
+				</div>
+			</template>
+
+			<template x-if="!loading && error">
+				<div class="nx-inline-alert nx-inline-alert-danger">
+					<i class="fas fa-triangle-exclamation"></i>
+					<span x-text="error"></span>
+				</div>
+			</template>
+
+			<template x-if="!loading && card">
+				<div class="nx-uc-stack">
+					<!-- KPI Strip -->
+					<div class="nx-uc-kpis">
+						<div class="nx-uc-kpi">
+							<span class="nx-uc-kpi-label"><?= tohtml($uc_tr ? 'Paket' : 'Package') ?></span>
+							<strong class="nx-uc-kpi-val" x-text="card.user.package || 'default'"></strong>
+						</div>
+						<div class="nx-uc-kpi">
+							<span class="nx-uc-kpi-label"><?= tohtml($uc_tr ? 'Disk' : 'Disk') ?></span>
+							<strong class="nx-uc-kpi-val" x-text="card.user.disk_used + ' / ' + card.user.disk_quota"></strong>
+						</div>
+						<div class="nx-uc-kpi">
+							<span class="nx-uc-kpi-label"><?= tohtml($uc_tr ? 'Trafik' : 'Bandwidth') ?></span>
+							<strong class="nx-uc-kpi-val" x-text="card.user.bw_used + ' / ' + card.user.bw_quota"></strong>
+						</div>
+						<div class="nx-uc-kpi">
+							<span class="nx-uc-kpi-label"><?= tohtml($uc_tr ? 'Güvenlik' : 'Security') ?></span>
+							<strong class="nx-uc-kpi-val" x-text="(card.user.twofa ? '2FA ✓' : '2FA —') + ' · ' + card.user.shell"></strong>
+						</div>
+					</div>
+
+					<!-- Panel Login & Instant Password Reset -->
+					<section class="nx-uc-section">
+						<div class="nx-uc-section-head">
+							<h3><i class="fas fa-key icon-blue"></i> <?= tohtml($uc_tr ? 'Panel Giriş Bilgileri & Anında Şifre Sıfırlama' : 'Panel Access & Instant Password Reset') ?></h3>
+							<button type="button" class="button button-secondary button-small" x-on:click="copyCustomerSummary()">
+								<i class="fas fa-copy icon-teal"></i> <?= tohtml($uc_tr ? 'Müşteriye Teslim Metnini Kopyala' : 'Copy Customer Summary') ?>
+							</button>
+						</div>
+
+						<div class="nx-uc-grid-2">
+							<div>
+								<label class="form-label u-mb5"><?= tohtml($uc_tr ? 'Panel Adresi' : 'Panel URL') ?></label>
+								<div class="clipboard">
+									<input type="text" class="form-control clipboard-input" :value="card.panel_url" readonly>
+									<button type="button" class="clipboard-button" x-on:click="copyText(card.panel_url, 'Panel URL')" title="<?= tohtml(_('Copy')) ?>">
+										<i class="fas fa-copy"></i>
+									</button>
+								</div>
+							</div>
+							<div>
+								<label class="form-label u-mb5"><?= tohtml($uc_tr ? 'Kullanıcı Adı' : 'Username') ?></label>
+								<div class="clipboard">
+									<input type="text" class="form-control clipboard-input" :value="card.user.username" readonly>
+									<button type="button" class="clipboard-button" x-on:click="copyText(card.user.username, 'Kullanıcı Adı')" title="<?= tohtml(_('Copy')) ?>">
+										<i class="fas fa-copy"></i>
+									</button>
+								</div>
+							</div>
+						</div>
+
+						<div class="nx-uc-pass-box" x-show="card.can_reset_password">
+							<div class="nx-uc-pass-hint">
+								<i class="fas fa-shield-halved icon-teal"></i>
+								<span><?= tohtml($uc_tr ? 'Güvenlik gereği mevcut şifre tek yönlü şifreli (hash) tutulur ve geri okunamaz. Müşteriye yeni şifre vermek için aşağıdan tek tıkla üretip sıfırlayabilirsiniz:' : 'Passwords are stored as one-way hashes for security. Generate and apply a fresh password below to share with the customer:') ?></span>
+							</div>
+							<div class="nx-uc-pass-row">
+								<input
+									type="text"
+									class="form-control"
+									x-model="panelNewPass"
+									placeholder="<?= tohtml($uc_tr ? 'Yeni panel şifresi (veya ↻ ile üret)' : 'New panel password (or click ↻)') ?>"
+								>
+								<button type="button" class="button button-secondary" x-on:click="panelNewPass = generateStrongPass()" title="<?= tohtml($uc_tr ? 'Güçlü Şifre Üret' : 'Generate Strong Password') ?>">
+									<i class="fas fa-arrows-rotate icon-green"></i>
+								</button>
+								<button type="button" class="button" :disabled="savingPanelPass" x-on:click="resetPanelPassword()">
+									<i class="fas" :class="savingPanelPass ? 'fa-circle-notch fa-spin' : 'fa-floppy-disk'"></i>
+									<span x-text="savingPanelPass ? '<?= tohtml($uc_tr ? 'Kaydediliyor...' : 'Saving...') ?>' : '<?= tohtml($uc_tr ? 'Şifreyi Sıfırla' : 'Reset Password') ?>'"></span>
+								</button>
+							</div>
+							<label class="nx-uc-checkbox" x-show="card.user.email">
+								<input type="checkbox" x-model="sendResetEmail">
+								<span><?= tohtml($uc_tr ? 'Yeni giriş bilgilerini müşterinin iletişim adresine e-posta ile de gönder' : 'Also email the new login details to the user contact email') ?> (<strong x-text="card.user.email"></strong>)</span>
+							</label>
+							<template x-if="lastPanelPass">
+								<div class="nx-uc-pass-result">
+									<div>
+										<strong><?= tohtml($uc_tr ? 'Güncellenen Panel Şifresi:' : 'Updated Panel Password:') ?></strong>
+										<code x-text="lastPanelPass"></code>
+									</div>
+									<div style="display:flex; gap:6px;">
+										<button type="button" class="button button-secondary button-small" x-on:click="copyText(lastPanelPass, 'Yeni Şifre')">
+											<i class="fas fa-copy"></i> <?= tohtml($uc_tr ? 'Şifreyi Kopyala' : 'Copy') ?>
+										</button>
+										<button type="button" class="button button-small" x-on:click="copyCustomerSummary()">
+											<i class="fas fa-paper-plane"></i> <?= tohtml($uc_tr ? 'Hazır Mesajı Kopyala' : 'Copy Full Message') ?>
+										</button>
+									</div>
+								</div>
+							</template>
+						</div>
+					</section>
+
+					<!-- Tabs for Web / Mail / DB -->
+					<div class="nx-uc-tabs">
+						<button type="button" class="nx-uc-tab" :class="activeTab === 'mail' && 'active'" x-on:click="activeTab = 'mail'">
+							<i class="fas fa-envelope"></i>
+							<span><?= tohtml($uc_tr ? 'Mail Hesapları' : 'Mail Accounts') ?></span>
+							<span class="nx-uc-count" x-text="card.mail_accounts.length"></span>
+						</button>
+						<button type="button" class="nx-uc-tab" :class="activeTab === 'web' && 'active'" x-on:click="activeTab = 'web'">
+							<i class="fas fa-earth-americas"></i>
+							<span><?= tohtml($uc_tr ? 'Web Siteleri' : 'Web Domains') ?></span>
+							<span class="nx-uc-count" x-text="card.web_domains.length"></span>
+						</button>
+						<button type="button" class="nx-uc-tab" :class="activeTab === 'db' && 'active'" x-on:click="activeTab = 'db'">
+							<i class="fas fa-database"></i>
+							<span><?= tohtml($uc_tr ? 'Veritabanları' : 'Databases') ?></span>
+							<span class="nx-uc-count" x-text="card.databases.length"></span>
+						</button>
+					</div>
+
+					<!-- Tab: Mail Accounts -->
+					<div x-show="activeTab === 'mail'" class="nx-uc-list">
+						<template x-if="card.mail_accounts.length === 0">
+							<p class="nx-uc-empty"><?= tohtml($uc_tr ? 'Bu kullanıcıya ait mail hesabı bulunmuyor.' : 'No mail accounts for this user.') ?></p>
+						</template>
+						<template x-for="m in card.mail_accounts" :key="m.email">
+							<div class="nx-uc-item">
+								<div class="nx-uc-item-main">
+									<div class="nx-uc-item-title">
+										<strong x-text="m.email"></strong>
+										<span class="nx-pill nx-pill-muted" x-text="'SMTP: ' + m.smtp_host + ':587 · IMAP: 993'"></span>
+									</div>
+									<template x-if="mailPasswords[m.email]">
+										<div class="nx-uc-mail-newpass">
+											<span><?= tohtml($uc_tr ? 'Yeni Şifre:' : 'New Password:') ?></span>
+											<code x-text="mailPasswords[m.email]"></code>
+											<button type="button" class="nx-mini-btn" x-on:click="copyText(mailPasswords[m.email], m.email + ' şifresi')"><i class="fas fa-copy"></i></button>
+										</div>
+									</template>
+								</div>
+								<div class="nx-uc-item-actions">
+									<button type="button" class="button button-secondary button-small" x-on:click="copyMailBundle(m)" title="<?= tohtml($uc_tr ? 'Mail & SMTP bilgilerini kopyala' : 'Copy mail & SMTP details') ?>">
+										<i class="fas fa-copy"></i>
+									</button>
+									<button type="button" class="button button-secondary button-small" x-on:click="resetMailPassword(m)" :disabled="mailSaving[m.email]" title="<?= tohtml($uc_tr ? 'Yeni mail şifresi üret ve uygula' : 'Generate & reset mail password') ?>">
+										<i class="fas" :class="mailSaving[m.email] ? 'fa-circle-notch fa-spin' : 'fa-key icon-orange'"></i>
+										<span><?= tohtml($uc_tr ? 'Şifre Sıfırla' : 'Reset') ?></span>
+									</button>
+									<a class="button button-secondary button-small" :href="m.webmail_url" target="_blank" rel="noopener" title="Webmail">
+										<i class="fas fa-envelope-open-text icon-maroon"></i>
+									</a>
+								</div>
+							</div>
+						</template>
+					</div>
+
+					<!-- Tab: Web Domains -->
+					<div x-show="activeTab === 'web'" class="nx-uc-list">
+						<template x-if="card.web_domains.length === 0">
+							<p class="nx-uc-empty"><?= tohtml($uc_tr ? 'Bu kullanıcıya ait web sitesi bulunmuyor.' : 'No web domains for this user.') ?></p>
+						</template>
+						<template x-for="w in card.web_domains" :key="w.domain">
+							<div class="nx-uc-item">
+								<div class="nx-uc-item-main">
+									<div class="nx-uc-item-title">
+										<strong x-text="w.domain"></strong>
+										<span class="nx-pill" :class="w.ssl ? 'nx-pill-success' : 'nx-pill-muted'" x-text="w.ssl ? 'HTTPS / SSL' : 'HTTP'"></span>
+										<span class="nx-pill nx-pill-muted" x-text="w.tpl"></span>
+									</div>
+								</div>
+								<div class="nx-uc-item-actions">
+									<button type="button" class="button button-secondary button-small" x-on:click="copyText((w.ssl ? 'https://' : 'http://') + w.domain, w.domain)">
+										<i class="fas fa-copy"></i>
+									</button>
+									<a class="button button-secondary button-small" :href="(w.ssl ? 'https://' : 'http://') + w.domain" target="_blank" rel="noopener">
+										<i class="fas fa-arrow-up-right-from-square icon-blue"></i>
+									</a>
+								</div>
+							</div>
+						</template>
+					</div>
+
+					<!-- Tab: Databases -->
+					<div x-show="activeTab === 'db'" class="nx-uc-list">
+						<template x-if="card.databases.length === 0">
+							<p class="nx-uc-empty"><?= tohtml($uc_tr ? 'Bu kullanıcıya ait veritabanı bulunmuyor.' : 'No databases for this user.') ?></p>
+						</template>
+						<template x-for="db in card.databases" :key="db.database">
+							<div class="nx-uc-item">
+								<div class="nx-uc-item-main">
+									<div class="nx-uc-item-title">
+										<strong x-text="db.database"></strong>
+										<span class="nx-pill nx-pill-muted" x-text="db.type + ' · user: ' + db.dbuser"></span>
+									</div>
+								</div>
+								<div class="nx-uc-item-actions">
+									<button type="button" class="button button-secondary button-small" x-on:click="copyText('DB: ' + db.database + '\nUser: ' + db.dbuser + '\nHost: ' + db.host, db.database)">
+										<i class="fas fa-copy"></i>
+									</button>
+								</div>
+							</div>
+						</template>
+					</div>
+				</div>
+			</template>
+		</div>
+
+		<div class="nx-dialog-footer" x-show="card">
+			<div style="display:flex; gap:8px; flex-wrap:wrap;">
+				<a
+					class="button button-secondary button-small"
+					x-show="card && card.user.username !== '<?= tohtml($user_plain) ?>'"
+					:href="card ? ('/login/?loginas=' + encodeURIComponent(card.user.username) + '&token=' + encodeURIComponent(token)) : '#'"
+				>
+					<i class="fas fa-right-to-bracket icon-green"></i> <?= tohtml($uc_tr ? 'Kullanıcı Olarak Gir' : 'Log in as User') ?>
+				</a>
+				<a
+					class="button button-secondary button-small"
+					:href="card ? ('/edit/user/?user=' + encodeURIComponent(card.user.username) + '&token=' + encodeURIComponent(token)) : '#'"
+				>
+					<i class="fas fa-pencil icon-orange"></i> <?= tohtml($uc_tr ? 'Profili Düzenle' : 'Edit User') ?>
+				</a>
+			</div>
+			<button type="button" class="button button-secondary button-small" x-on:click="$refs.userCardDialog.close()">
+				<?= tohtml(_('Close')) ?>
+			</button>
+		</div>
+	</dialog>
+	<?php } ?>
 
 </div>

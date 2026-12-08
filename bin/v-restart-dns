@@ -47,7 +47,7 @@ is_format_valid 'restart'
 #----------------------------------------------------------#
 
 # Exit
-if [ -z "$DNS_SYSTEM" ] || [ "$DNS_SYSTEM" = 'remote' ]; then
+if [ -z "$DNS_SYSTEM" ] || [ "$DNS_SYSTEM" = 'remote' ] || [ "$DNS_SYSTEM" = 'no' ]; then
 	exit
 fi
 

@@ -51,7 +51,12 @@ case $queue in
 	daily) bash $HESTIA/data/queue/$queue.pipe > /dev/null 2>&1 ;;
 	traffic) bash $HESTIA/data/queue/$queue.pipe > /dev/null 2>&1 ;;
 	dns-cluster) bash $HESTIA/data/queue/$queue.pipe > /dev/null 2>&1 ;;
-	letsencrypt) bash $HESTIA/data/queue/$queue.pipe > /dev/null 2>&1 ;;
+	letsencrypt)
+		bash $HESTIA/data/queue/$queue.pipe > /dev/null 2>&1
+		if [ -x "$BIN/v-process-auto-le-queue" ]; then
+			"$BIN/v-process-auto-le-queue" > /dev/null 2>&1 || true
+		fi
+		;;
 	*) check_args '1' '0' 'QUEUE' ;;
 esac
 

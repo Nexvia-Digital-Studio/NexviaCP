@@ -1,0 +1,107 @@
+#!/bin/bash
+# info: process queued automatic Let's Encrypt requests once Cloudflare zones are active
+# options: NONE
+#
+# example: v-process-auto-le-queue
+#
+# Reads $HESTIA/data/queue/auto-le.queue (lines: USER|DOMAIN|EPOCH|ATTEMPTS).
+# For each pending domain:
+#   - Removes the entry if the user/domain no longer exists or already has SSL='yes'.
+#   - If DNS_API_PROVIDER=cloudflare, checks Cloudflare zone delegation status via
+#     v-check-remote-dns-domain-cloudflare; only requests LE when status == active.
+#   - Issues SSL via v-add-letsencrypt-domain and notifies the owner + admin.
+#   - Keeps pending domains in the queue for up to 7 days (processed every 5 min
+#     by v-update-sys-queue letsencrypt).
+
+export LC_ALL=C
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+[ -f /etc/hestiacp/hestia.conf ] && source /etc/hestiacp/hestia.conf
+[ -z "$HESTIA" ] && HESTIA="/usr/local/hestia"
+# shellcheck source=/usr/local/hestia/func/main.sh
+source "$HESTIA/func/main.sh"
+source_conf "$HESTIA/conf/hestia.conf"
+
+if [ "x$(id -u)" != 'x0' ]; then
+	echo "ERROR: Script can be executed only by root user"
+	exit 10
+fi
+
+QUEUE_FILE="$HESTIA/data/queue/auto-le.queue"
+LOCK_FILE="/var/lock/nexvia-auto-le.lock"
+MAX_AGE_SECS=$((7 * 86400))
+
+[ -s "$QUEUE_FILE" ] || exit 0
+
+exec 9>"$LOCK_FILE"
+flock -n 9 || exit 0
+
+now_ts=$(date +%s)
+tmp_next=$(mktemp "${QUEUE_FILE}.XXXXXX")
+trap 'rm -f "$tmp_next"' EXIT
+
+while IFS='|' read -r q_user q_domain q_added q_attempts; do
+	[ -n "$q_user" ] && [ -n "$q_domain" ] || continue
+	q_added="${q_added:-$now_ts}"
+	q_attempts="${q_attempts:-0}"
+
+	# Validate domain still exists for user
+	web_conf="$HESTIA/data/users/$q_user/web.conf"
+	if [ ! -f "$web_conf" ] || ! grep -q "^DOMAIN='$q_domain' " "$web_conf" 2>/dev/null; then
+		continue
+	fi
+
+	# Already has SSL enabled?
+	cur_ssl=$(get_object_value 'web' 'DOMAIN' "$q_domain" '$SSL' "$q_user" 2>/dev/null || true)
+	if [ -z "$cur_ssl" ]; then
+		cur_ssl=$(grep "^DOMAIN='$q_domain' " "$web_conf" | sed -n "s/.*SSL='\([^']*\)'.*/\1/p" | head -n1)
+	fi
+	if [ "$cur_ssl" = "yes" ]; then
+		continue
+	fi
+
+	# Expire stale entries older than 7 days
+	if [ $((now_ts - q_added)) -gt "$MAX_AGE_SECS" ]; then
+		$BIN/v-log-action "$q_user" "Warning" "SSL" "Auto Let's Encrypt expired after 7 days waiting for $q_domain"
+		continue
+	fi
+
+	# When Cloudflare DNS API is active, wait until zone status is active
+	zone_ready="yes"
+	if [ "$DNS_API_PROVIDER" = "cloudflare" ] && [ -x "$BIN/v-check-remote-dns-domain-cloudflare" ]; then
+		cf_json=$("$BIN/v-check-remote-dns-domain-cloudflare" "$q_domain" json 2>/dev/null || true)
+		cf_status=$(printf '%s' "$cf_json" | jq -r '.zone_status // .status // empty' 2>/dev/null || true)
+		if [ "$cf_status" != "active" ]; then
+			zone_ready="no"
+		fi
+	fi
+
+	if [ "$zone_ready" != "yes" ]; then
+		# Keep waiting without counting against LE failure budget
+		printf '%s|%s|%s|%s\n' "$q_user" "$q_domain" "$q_added" "$q_attempts" >> "$tmp_next"
+		continue
+	fi
+
+	# Issue Let's Encrypt certificate
+	if "$BIN/v-add-letsencrypt-domain" "$q_user" "$q_domain" "" "yes" >/dev/null 2>&1; then
+		$BIN/v-log-action "$q_user" "Info" "SSL" "Automatic Let's Encrypt certificate issued for $q_domain."
+		if [ -x "$BIN/v-add-user-notification" ]; then
+			"$BIN/v-add-user-notification" "$q_user" "Otomatik SSL Aktif: $q_domain" "Cloudflare DNS yönlendirmesi doğrulandı ve <strong>$q_domain</strong> için Let's Encrypt SSL sertifikası otomatik olarak tanımlandı." "success" >/dev/null 2>&1 || true
+			if [ "$q_user" != "admin" ]; then
+				"$BIN/v-add-user-notification" "admin" "Otomatik SSL Aktif: $q_domain" "<strong>$q_domain</strong> ($q_user) için otomatik Let's Encrypt SSL sertifikası oluşturuldu." "success" >/dev/null 2>&1 || true
+			fi
+		fi
+	else
+		q_attempts=$((q_attempts + 1))
+		if [ "$q_attempts" -lt 24 ]; then
+			printf '%s|%s|%s|%s\n' "$q_user" "$q_domain" "$q_added" "$q_attempts" >> "$tmp_next"
+		else
+			$BIN/v-log-action "$q_user" "Warning" "SSL" "Auto Let's Encrypt stopped after $q_attempts failed attempts for $q_domain."
+		fi
+	fi
+done < "$QUEUE_FILE"
+
+mv -f "$tmp_next" "$QUEUE_FILE"
+chmod 640 "$QUEUE_FILE" 2>/dev/null || true
+exit 0

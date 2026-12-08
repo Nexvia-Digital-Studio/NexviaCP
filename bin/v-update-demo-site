@@ -56,6 +56,9 @@ r_install=$(demo_reg_key "$reg" "INSTALL")
 r_install_auto=$(demo_reg_key "$reg" "INSTALL_AUTO")
 r_build=$(demo_reg_key "$reg" "BUILD")
 r_dist=$(demo_reg_key "$reg" "DIST")
+r_engine=$(demo_reg_key "$reg" "ENGINE")
+r_docker_port=$(demo_reg_key "$reg" "DOCKER_PORT")
+r_container_port=$(demo_reg_key "$reg" "CONTAINER_PORT")
 [ -n "$r_branch" ] || r_branch="main"
 [ -d "$r_dir/.src" ] || check_result "$E_NOTEXIST" "demo clone missing for '$slug' (re-create the demo)"
 
@@ -73,6 +76,21 @@ if ! demo_git -C "$r_dir/.src" fetch --depth 1 origin "$r_branch" 2>/dev/null; t
 fi
 demo_git -C "$r_dir/.src" reset --hard FETCH_HEAD >/dev/null 2>&1
 new_commit=$(demo_git -C "$r_dir/.src" rev-parse --short HEAD 2>/dev/null || echo "")
+
+# Docker runtime demo update path
+if [ "$r_engine" = "docker" ]; then
+	echo "[*] Rebuilding Docker runtime demo (${slug})…"
+	demo_docker_up "$slug" "$r_docker_port" "${r_container_port:-3000}" \
+		|| check_result "$E_INVALID" "docker demo rebuild failed"
+	if [ "$new_commit" != "$r_commit" ]; then
+		demo_purge_cache
+	fi
+	demo_reg_set_key "$reg" "COMMIT" "$new_commit"
+	demo_reg_set_key "$reg" "UPDATED" "$(date '+%F %T')"
+	echo "OK:$slug updated $r_commit -> $new_commit (docker)"
+	log_event "$OK" "updated docker demo site $slug ($r_commit -> $new_commit)"
+	exit 0
+fi
 
 # Auto-detected installers follow the repo: re-detect after the pull so a
 # moved/renamed installer keeps working without re-creating the demo.

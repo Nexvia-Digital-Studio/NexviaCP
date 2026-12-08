@@ -49,6 +49,8 @@ db_prefix=""
 install_cmd=""
 build_cmd=""
 dist_dir=""
+engine="static"
+demo_port=""
 positionals=()
 for _a in "$@"; do
 	case "$_a" in
@@ -67,6 +69,12 @@ for _a in "$@"; do
 			;;
 		--dist=*)
 			dist_dir="${_a#--dist=}"
+			;;
+		--engine=*)
+			engine="${_a#--engine=}"
+			;;
+		--port=*)
+			demo_port="${_a#--port=}"
 			;;
 		--*)
 			bad_flag="$_a"
@@ -99,6 +107,12 @@ source_conf "$HESTIA/conf/hestia.conf"
 #----------------------------------------------------------#
 
 [ -z "$bad_flag" ] || check_result "$E_INVALID" "unknown flag: $bad_flag"
+if [ "$engine" != "static" ] && [ "$engine" != "docker" ]; then
+	check_result "$E_INVALID" "invalid --engine (use 'static' or 'docker')"
+fi
+if [ -n "$demo_port" ] && ! [[ "$demo_port" =~ ^[0-9]{2,5}$ ]]; then
+	check_result "$E_INVALID" "invalid --port (expected numeric port, e.g. 3000 or 8080)"
+fi
 if [ "$db_flag" = "1" ] && [ -n "$db_prefix" ]; then
 	[[ "$db_prefix" =~ ^[A-Za-z][A-Za-z0-9_]{0,30}$ ]] \
 		|| check_result "$E_INVALID" "invalid ENV_PREFIX (letters/digits/underscore, e.g. URBANA)"
@@ -233,6 +247,64 @@ commit=$(demo_git -C "$demo_dir/.src" rev-parse --short HEAD 2>/dev/null || echo
 if [ -n "$subdir" ] && [ ! -d "$demo_dir/.src/$subdir" ]; then
 	rm -rf "$demo_dir"
 	check_result "$E_NOTEXIST" "SUBDIR '$subdir' not found in ${repo_norm}"
+fi
+
+# Runtime Docker demo path (--engine=docker)
+if [ "$engine" = "docker" ]; then
+	host_port=$(demo_docker_alloc_port) || {
+		rm -rf "$demo_dir"
+		check_result "$E_INVALID" "no free loopback demo port available in 10100-10999"
+	}
+	cport=$(demo_docker_detect_port "$demo_dir/.src" "$demo_port")
+	echo "[*] Building & starting Docker runtime demo (${repo_norm}, port ${cport} -> 127.0.0.1:${host_port})…"
+	if ! demo_docker_up "$slug" "$host_port" "$cport"; then
+		rm -rf "$demo_dir"
+		check_result "$E_INVALID" "docker runtime demo build/start failed"
+	fi
+	demo_gen_docker_nginx_conf "$slug" "$user" "$repo_norm" "$real_branch" "$host_port"
+	if ! nginx -t >/dev/null 2>&1; then
+		rm -f "$DEMO_NGINX_DIR/$slug.conf"
+		demo_docker_down "$slug"
+		rm -rf "$demo_dir"
+		check_result "$E_INVALID" "nginx config test failed — docker demo not created"
+	fi
+	systemctl reload nginx
+
+	mkdir -p "$HESTIA/data/users/$user/demo-sites"
+	reg=$(demo_reg_file "$user" "$slug")
+	cat > "$reg" <<NXV_REG_DOCKER_EOF
+SLUG='$slug'
+NAME='$name'
+REPO='$repo_norm'
+REPO_URL='$repo_url'
+BRANCH='$real_branch'
+SUBDIR=''
+DIR='$demo_dir'
+COMMIT='$commit'
+ENGINE='docker'
+DOCKER_PORT='$host_port'
+CONTAINER_PORT='$cport'
+DB_NAME=''
+DB_USER=''
+DB_PASS=''
+DB_PREFIX=''
+INSTALL=''
+INSTALL_AUTO='0'
+BUILD='docker'
+DIST=''
+CREATED='$(date '+%F %T')'
+UPDATED='$(date '+%F %T')'
+STATE='active'
+NXV_REG_DOCKER_EOF
+	chown root:root "$reg"
+	chmod 640 "$reg"
+
+	log_event "$OK" "created docker demo site $slug (user $user, repo $repo_norm, port $host_port)"
+	echo "OK:$slug"
+	echo "URL_PATH:/$slug/"
+	echo "REPO:$repo_norm@$real_branch"
+	echo "ENGINE:docker (127.0.0.1:${host_port}->${cport})"
+	exit 0
 fi
 
 # Installer auto-detection: with --db and no explicit --install, look for

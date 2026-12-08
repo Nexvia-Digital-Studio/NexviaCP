@@ -127,6 +127,24 @@ if ! mkdir -p "$HEAL_DIR" 2>/dev/null || [ ! -w "$HEAL_DIR" ]; then
 fi
 chmod 750 "$HEAL_DIR" 2>/dev/null || true
 
+# Deduplicate identical notifications dispatched within 15 seconds (e.g. double-triggers)
+if [ "$event_type" != "test" ]; then
+	dedup_hash=$(printf '%s|%s|%s' "$event_type" "$recipient_email" "$subject" | sha256sum 2>/dev/null | awk '{print $1}')
+	if [ -n "$dedup_hash" ]; then
+		dedup_file="$HEAL_DIR/.dedup_${dedup_hash}"
+		now_ts=$(date +%s)
+		if [ -f "$dedup_file" ]; then
+			last_ts=$(cat "$dedup_file" 2>/dev/null || echo 0)
+			if [ $((now_ts - last_ts)) -lt 15 ]; then
+				echo "[i] Duplicate notification suppressed within 15s window ($event_type: $subject)."
+				exit 0
+			fi
+		fi
+		printf '%s' "$now_ts" > "$dedup_file" 2>/dev/null || true
+		chmod 640 "$dedup_file" 2>/dev/null || true
+	fi
+fi
+
 # Sender configuration
 sender_name="${SYS_NOTIFY_SENDER_NAME:-NexviaCP AI Ops & Self-Healing}"
 sender_email="${SYS_NOTIFY_SENDER_EMAIL}"

@@ -30,6 +30,8 @@ if (!empty($_POST["action"])) {
 			$v_build = !empty($_POST["demo_build"]);
 			$v_build_cmd = trim($_POST["demo_build_cmd"] ?? "");
 			$v_dist = trim($_POST["demo_dist"] ?? "");
+			$v_docker_engine = $v_is_admin && !empty($_POST["demo_docker"]);
+			$v_docker_port = trim($_POST["demo_docker_port"] ?? "");
 			$v_repo = "";
 
 			if ($v_repo_input === "__custom__") {
@@ -96,22 +98,36 @@ if (!empty($_POST["action"])) {
 				break;
 			}
 
-			$v_cmd = HESTIA_CMD . "v-add-demo-site " . $user . " " .
-				quoteshellarg($v_repo) . " " .
-				quoteshellarg($v_branch) . " " .
-				quoteshellarg($v_name) . " " .
-				quoteshellarg($v_subdir);
-			if ($v_db) {
-				$v_cmd .= $v_db_prefix !== "" ? " --db=" . quoteshellarg($v_db_prefix) : " --db";
-			}
-			if ($v_install !== "") {
-				$v_cmd .= " --install=" . quoteshellarg($v_install);
-			}
-			if ($v_build_cmd !== "") {
-				$v_cmd .= " --build=" . quoteshellarg($v_build_cmd);
-			}
-			if ($v_dist !== "") {
-				$v_cmd .= " --dist=" . quoteshellarg($v_dist);
+			if ($v_docker_engine) {
+				if ($v_docker_port !== "" && !preg_match("/^[0-9]{2,5}$/", $v_docker_port)) {
+					$_SESSION["error_msg"] = _("Geçersiz konteyner portu (ör. 3000 veya 8080).");
+					break;
+				}
+				$v_cmd = HESTIA_CMD . "v-add-demo-site " . $user . " " .
+					quoteshellarg($v_repo) . " " .
+					quoteshellarg($v_branch) . " " .
+					quoteshellarg($v_name) . " --engine=docker";
+				if ($v_docker_port !== "") {
+					$v_cmd .= " --port=" . quoteshellarg($v_docker_port);
+				}
+			} else {
+				$v_cmd = HESTIA_CMD . "v-add-demo-site " . $user . " " .
+					quoteshellarg($v_repo) . " " .
+					quoteshellarg($v_branch) . " " .
+					quoteshellarg($v_name) . " " .
+					quoteshellarg($v_subdir);
+				if ($v_db) {
+					$v_cmd .= $v_db_prefix !== "" ? " --db=" . quoteshellarg($v_db_prefix) : " --db";
+				}
+				if ($v_install !== "") {
+					$v_cmd .= " --install=" . quoteshellarg($v_install);
+				}
+				if ($v_build_cmd !== "") {
+					$v_cmd .= " --build=" . quoteshellarg($v_build_cmd);
+				}
+				if ($v_dist !== "") {
+					$v_cmd .= " --dist=" . quoteshellarg($v_dist);
+				}
 			}
 			exec($v_cmd, $output, $return_var);
 			if ($return_var === 0) {

@@ -64,9 +64,17 @@
 				<div class="stats-item-content">
 
 					<div class="stats-item-summary">
+						<?php
+							$bw_used = (float) ($data[$key]["U_BANDWIDTH"] ?? 0);
+							$bw_quota = ($data[$key]["BANDWIDTH"] ?? "unlimited") === "unlimited" ? 0 : (float) $data[$key]["BANDWIDTH"];
+							$bw_pct = $bw_quota > 0 ? min(100, round(($bw_used / $bw_quota) * 100)) : 0;
+							$disk_used = (float) ($data[$key]["U_DISK"] ?? 0);
+							$disk_quota = ($data[$key]["DISK_QUOTA"] ?? "unlimited") === "unlimited" ? 0 : (float) $data[$key]["DISK_QUOTA"];
+							$disk_pct = $disk_quota > 0 ? min(100, round(($disk_used / $disk_quota) * 100)) : 0;
+						?>
 						<h3 class="stats-item-summary-title">
 							<span class="u-text-bold">
-								<i class="fas fa-right-left icon-dim icon-large u-mr5" title="<?= tohtml( _("Bandwidth")) ?>"></i>
+								<i class="fas fa-right-left icon-blue icon-large u-mr5" title="<?= tohtml( _("Bandwidth")) ?>"></i>
 								<?= tohtml( _("Bandwidth")) ?>
 							</span>
 							<span class="u-mr10">
@@ -75,6 +83,11 @@
 									<?= tohtml(humanize_usage_measure($data[$key]["BANDWIDTH"])) ?>
 							</span>
 						</h3>
+						<?php if ($bw_quota > 0) { ?>
+						<div class="nx-stat-bar u-mb10">
+							<div class="nx-stat-bar-fill <?= $bw_pct > 85 ? 'is-danger' : 'is-blue' ?>" style="width: <?= $bw_pct ?>%;"></div>
+						</div>
+						<?php } ?>
 						<ul class="stats-item-summary-list u-mb10">
 							<li class="stats-item-summary-list-item">
 								<span>
@@ -90,16 +103,20 @@
 						</ul>
 						<h3 class="stats-item-summary-title">
 							<span class="u-text-bold">
-								<i class="fas fa-hard-drive icon-dim icon-large u-mr5" title="Disk"></i>
+								<i class="fas fa-hard-drive icon-green icon-large u-mr5" title="Disk"></i>
 								<?= tohtml( _("Disk")) ?>
 							</span>
 							<span class="u-mr10">
 								<span class="u-text-bold"><?= tohtml(humanize_usage_size($data[$key]["U_DISK"])) ?></span>
 								<?= tohtml(humanize_usage_measure($data[$key]["U_DISK"])) ?> / <span class="u-text-bold"><?= tohtml(humanize_usage_size($data[$key]["DISK_QUOTA"])) ?></span>
-										<?= tohtml(humanize_usage_measure($data[$key]["DISK_QUOTA"])) ?>
-								</span>
+								<?= tohtml(humanize_usage_measure($data[$key]["DISK_QUOTA"])) ?>
 							</span>
 						</h3>
+						<?php if ($disk_quota > 0) { ?>
+						<div class="nx-stat-bar u-mb10">
+							<div class="nx-stat-bar-fill <?= $disk_pct > 85 ? 'is-danger' : 'is-green' ?>" style="width: <?= $disk_pct ?>%;"></div>
+						</div>
+						<?php } ?>
 						<ul class="stats-item-summary-list">
 							<li class="stats-item-summary-list-item">
 								<span>

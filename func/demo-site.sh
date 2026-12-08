@@ -401,3 +401,165 @@ demo_install_detect() {
 		-print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort)
 	return 1
 }
+
+# ---------------------------------------------------------------------
+# Runtime Docker demos (--engine=docker: Next.js SSR, .NET, Node, Compose)
+# ---------------------------------------------------------------------
+
+# Allocate an unused loopback port in 10100-10999 (dedicated demo range).
+demo_docker_alloc_port() {
+	local p used_ports
+	used_ports=$(ss -tlnH 2>/dev/null | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
+	for p in $(seq 10100 10999); do
+		if ! printf '%s\n' "$used_ports" | grep -qx "$p" \
+			&& ! grep -rq "DOCKER_PORT='$p'" "$HESTIA"/data/users/*/demo-sites/*.conf 2>/dev/null; then
+			echo "$p"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Detect container listen port from explicit override, Dockerfile EXPOSE, or stack hints.
+demo_docker_detect_port() {
+	local src="$1" explicit="${2:-}" exp
+	if [ -n "$explicit" ]; then
+		echo "$explicit"
+		return 0
+	fi
+	if [ -f "$src/Dockerfile" ]; then
+		exp=$(grep -iE '^[[:space:]]*EXPOSE[[:space:]]+[0-9]+' "$src/Dockerfile" | head -1 | awk '{print $2}' | sed 's|/.*||')
+		if [[ "$exp" =~ ^[0-9]+$ ]]; then
+			echo "$exp"
+			return 0
+		fi
+	fi
+	if ls "$src"/*.csproj >/dev/null 2>&1 || ls "$src"/*.sln >/dev/null 2>&1; then
+		echo "8080"
+		return 0
+	fi
+	echo "3000"
+}
+
+# Reject dangerous Docker directives in demo repos (privileged, host net/pid, docker.sock).
+demo_docker_preflight() {
+	local src="$1" f
+	for f in "$src/docker-compose.yml" "$src/docker-compose.yaml" "$src/compose.yml" "$src/compose.yaml"; do
+		[ -f "$f" ] || continue
+		if grep -qiE 'privileged:[[:space:]]*true|/var/run/docker\.sock|network_mode:[[:space:]]*["'\'']?host|pid:[[:space:]]*["'\'']?host' "$f"; then
+			echo " [!] Security preflight rejected unsafe compose directive in $(basename "$f")" >&2
+			return 1
+		fi
+	done
+	return 0
+}
+
+# Build and start a hardened runtime container for the demo bound strictly to 127.0.0.1:<host_port>.
+demo_docker_up() {
+	# $1 slug, $2 host_port, $3 container_port
+	local slug="$1" host_port="$2" cport="$3"
+	local src="$DEMO_DEMOS_DIR/$slug/.src"
+	local cname="nexvia-demo-${slug}"
+	local img="nexvia-demo-${slug}:latest"
+	local df="$src/Dockerfile"
+
+	command -v docker >/dev/null 2>&1 || { echo " [!] docker not installed" >&2; return 1; }
+	[ -d "$src" ] || return 1
+	demo_docker_preflight "$src" || return 1
+
+	# Auto-generate an ephemeral Dockerfile if the repo ships Node/Next or .NET without one
+	if [ ! -f "$df" ]; then
+		if [ -f "$src/package.json" ]; then
+			df="$src/.nexvia-demo.Dockerfile"
+			cat > "$df" <<DOCKER_NODE_EOF
+FROM node:22-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+COPY . .
+ARG NEXVIA_DEMO_BASE="/"
+ENV NEXVIA_DEMO=1
+ENV NEXVIA_DEMO_BASE=\${NEXVIA_DEMO_BASE}
+ENV NODE_ENV=production
+RUN npm run build || true
+ENV PORT=${cport}
+EXPOSE ${cport}
+CMD ["npm", "start"]
+DOCKER_NODE_EOF
+		elif ls "$src"/*.csproj >/dev/null 2>&1 || ls "$src"/*.sln >/dev/null 2>&1; then
+			df="$src/.nexvia-demo.Dockerfile"
+			cat > "$df" <<DOCKER_NET_EOF
+FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
+WORKDIR /src
+COPY . .
+RUN dotnet publish -c Release -o /app/publish
+FROM mcr.microsoft.com/dotnet/aspnet:9.0
+WORKDIR /app
+COPY --from=build /app/publish .
+ENV ASPNETCORE_URLS=http://+:${cport}
+EXPOSE ${cport}
+ENTRYPOINT ["sh", "-c", "dll=\$(ls *.dll | grep -vE '^(Microsoft|System)\\.' | head -1); exec dotnet \"\$dll\""]
+DOCKER_NET_EOF
+		else
+			echo " [!] --engine=docker requires a Dockerfile, package.json, or *.csproj at repo root" >&2
+			return 1
+		fi
+	fi
+
+	nice -n 19 ionice -c3 docker build \
+		-f "$df" \
+		--build-arg "NEXVIA_DEMO_BASE=/${slug}/" \
+		--build-arg "BASE_PATH=/${slug}/" \
+		-t "$img" "$src" || return 1
+
+	docker rm -f "$cname" >/dev/null 2>&1 || true
+	docker run -d \
+		--name "$cname" \
+		--restart unless-stopped \
+		--memory 512m \
+		--cpus 1 \
+		--security-opt no-new-privileges:true \
+		-e "NEXVIA_DEMO=1" \
+		-e "NEXVIA_DEMO_BASE=/${slug}/" \
+		-e "PORT=${cport}" \
+		-e "ASPNETCORE_URLS=http://+:${cport}" \
+		-p "127.0.0.1:${host_port}:${cport}" \
+		"$img" >/dev/null || return 1
+}
+
+demo_docker_down() {
+	local slug="$1"
+	local cname="nexvia-demo-${slug}"
+	local img="nexvia-demo-${slug}:latest"
+	command -v docker >/dev/null 2>&1 || return 0
+	docker rm -f "$cname" >/dev/null 2>&1 || true
+	docker rmi -f "$img" >/dev/null 2>&1 || true
+}
+
+demo_gen_docker_nginx_conf() {
+	local slug="$1" owner="$2" repo="$3" branch="$4" host_port="$5"
+	cat > "$DEMO_NGINX_DIR/$slug.conf" <<NXV_DEMO_DOCKER_EOF
+# Nexvia Docker runtime demo site: $slug (owner: $owner) — $repo @$branch
+# Managed by v-add-demo-site --engine=docker / v-delete-demo-site — DO NOT EDIT.
+location = /$slug {
+	return 301 /$slug/;
+}
+location ^~ /$slug/ {
+	add_header X-Robots-Tag "noindex, nofollow, noarchive" always;
+	access_log /var/log/nginx/demos.access.log main;
+	error_log  /var/log/nginx/demos.error.log error;
+
+	proxy_pass http://127.0.0.1:${host_port}/;
+	proxy_http_version 1.1;
+	proxy_set_header Upgrade \$http_upgrade;
+	proxy_set_header Connection "upgrade";
+	proxy_set_header Host \$host;
+	proxy_set_header X-Real-IP \$remote_addr;
+	proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+	proxy_set_header X-Forwarded-Proto \$scheme;
+	proxy_set_header X-Forwarded-Prefix /$slug;
+	proxy_read_timeout 90s;
+}
+NXV_DEMO_DOCKER_EOF
+	chmod 640 "$DEMO_NGINX_DIR/$slug.conf"
+}

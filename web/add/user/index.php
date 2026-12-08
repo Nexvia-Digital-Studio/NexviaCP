@@ -45,9 +45,18 @@ if (!empty($_POST["ok"])) {
 		$_SESSION["error_msg"] = sprintf(_('Field "%s" can not be blank.'), $error_msg);
 	}
 
-	// Validate email
-	if (empty($_SESSION["error_msg"]) && !filter_var($_POST["v_email"], FILTER_VALIDATE_EMAIL)) {
-		$_SESSION["error_msg"] = _("Please enter a valid email address.");
+	// Validate email (reject non-ASCII / Turkish chars before punycode)
+	if (empty($_SESSION["error_msg"])) {
+		[$email_ok, $email_err] = validate_ascii_email($_POST["v_email"] ?? "");
+		if (!$email_ok) {
+			$_SESSION["error_msg"] = $email_err;
+		}
+	}
+	if (empty($_SESSION["error_msg"]) && !empty($_POST["v_notify"])) {
+		[$notify_ok, $notify_err] = validate_ascii_email($_POST["v_notify"]);
+		if (!$notify_ok) {
+			$_SESSION["error_msg"] = $notify_err;
+		}
 	}
 
 	// Check password length

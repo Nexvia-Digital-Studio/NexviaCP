@@ -49,6 +49,10 @@ reg=$(demo_reg_file "$user" "$slug")
 # Never leave the shell inside the tree we are about to delete.
 cd /
 
+# Stop & remove Docker runtime container/image when ENGINE='docker'
+r_engine=$(demo_reg_key "$reg" "ENGINE")
+[ "$r_engine" = "docker" ] && demo_docker_down "$slug"
+
 # Drop the demo's database first (registered via --db) so a failure below
 # cannot leave an orphaned db behind.
 r_db_name=$(demo_reg_key "$reg" "DB_NAME")

@@ -64,7 +64,14 @@ echo "[*] Applying NexviaCP source from $SRC_DIR onto $HESTIA ..."
 #----------------------------------------------------------#
 # The repository ships no pre-built web/js/dist or minified CSS, so the fork
 # UI has to be compiled with npm before it is copied over the panel.
-if [ "$SKIP_BUILD" != 'yes' ] && [ ! -f "$SRC_DIR/web/js/dist/main.min.js" ]; then
+# Rebuild web assets whenever missing or older than web/js/src or web/css/src
+NEEDS_UI_BUILD='no'
+if [ ! -f "$SRC_DIR/web/js/dist/main.min.js" ] || [ ! -f "$SRC_DIR/web/css/nexvia-modern.min.css" ]; then
+	NEEDS_UI_BUILD='yes'
+elif [ -n "$(find "$SRC_DIR/web/js/src" "$SRC_DIR/web/css/src" -type f -newer "$SRC_DIR/web/js/dist/main.min.js" 2>/dev/null | head -n1)" ]; then
+	NEEDS_UI_BUILD='yes'
+fi
+if [ "$SKIP_BUILD" != 'yes' ] && [ "$NEEDS_UI_BUILD" = 'yes' ]; then
 	if ! command -v npm >/dev/null 2>&1; then
 		echo "[ * ] npm not found, installing Node.js from distro repositories..."
 		apt-get update -qq
