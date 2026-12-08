@@ -50,9 +50,10 @@ $top_pma_link = $db_myadmin_link;
 $top_pma_sso_user = ($first_mysql_db_owner ?? '') ?: $user_plain;
 if ($first_mysql_db && !empty($v_pma_sso_key) && !ipUsed()) {
 	$time = time();
-	$hestia_sso_token = password_hash(
-		$first_mysql_db . $top_pma_sso_user . $_SESSION['user_combined_ip'] . $time . $v_pma_sso_key,
-		PASSWORD_DEFAULT,
+	$hestia_sso_token = hash_hmac(
+		"sha256",
+		$first_mysql_db . "|" . $top_pma_sso_user . "|" . $_SESSION['user_combined_ip'] . "|" . $time,
+		$v_pma_sso_key,
 	);
 	$top_pma_link = $db_myadmin_link . "hestia-sso.php?" . http_build_query([
 		"database" => $first_mysql_db,
@@ -66,9 +67,10 @@ $top_pga_link = $db_pgadmin_link;
 $top_pga_sso_user = ($first_pgsql_db_owner ?? '') ?: $user_plain;
 if ($first_pgsql_db && !empty($v_pga_sso_key) && !ipUsed()) {
 	$time = time();
-	$hestia_pga_sso_token = password_hash(
-		$first_pgsql_db . $top_pga_sso_user . $_SESSION['user_combined_ip'] . $time . $v_pga_sso_key,
-		PASSWORD_DEFAULT,
+	$hestia_pga_sso_token = hash_hmac(
+		"sha256",
+		$first_pgsql_db . "|" . $top_pga_sso_user . "|" . $_SESSION['user_combined_ip'] . "|" . $time,
+		$v_pga_sso_key,
 	);
 	$top_pga_link = $db_pgadmin_link . "hestia-sso.php?" . http_build_query([
 		"database" => $first_pgsql_db,
@@ -276,9 +278,10 @@ if ($first_pgsql_db && !empty($v_pga_sso_key) && !ipUsed()) {
 									<?php
 									// Admin overview: sign for the DB owner, not the browsing admin
 									$sso_row_user = ($value['_owner'] ?? '') ?: $user_plain;
-										$hestia_sso_token = password_hash(
-											$key . $sso_row_user . $_SESSION['user_combined_ip'] . $time . $v_pma_sso_key,
-											PASSWORD_DEFAULT,
+										$hestia_sso_token = hash_hmac(
+											"sha256",
+											$key . "|" . $sso_row_user . "|" . $_SESSION['user_combined_ip'] . "|" . $time,
+											$v_pma_sso_key,
 										);
 										$hestia_sso_url = $db_myadmin_link . "hestia-sso.php?" . http_build_query([
 											"database" => $key,
@@ -302,9 +305,10 @@ if ($first_pgsql_db && !empty($v_pga_sso_key) && !ipUsed()) {
 								<?php
 								// Admin overview: sign for the DB owner, not the browsing admin
 								$sso_pga_row_user = ($value['_owner'] ?? '') ?: $user_plain;
-									$hestia_pga_sso_token = password_hash(
-										$key . $sso_pga_row_user . $_SESSION['user_combined_ip'] . $time . $v_pga_sso_key,
-										PASSWORD_DEFAULT,
+									$hestia_pga_sso_token = hash_hmac(
+										"sha256",
+										$key . "|" . $sso_pga_row_user . "|" . $_SESSION['user_combined_ip'] . "|" . $time,
+										$v_pga_sso_key,
 									);
 									$hestia_pga_sso_url = $db_pgadmin_link . "hestia-sso.php?" . http_build_query([
 										"database" => $key,

@@ -614,13 +614,20 @@ get_object_values() {
 
 # Update object value
 update_object_value() {
+	# CVE-2026-108390: reject single quotes and newlines in new values so
+	# untrusted input can never break out of KEY='val' in $USER_DATA/*.conf.
+	case "$5" in
+		*"'"*|*$'\n'*|*$'\r'*)
+			check_result "$E_INVALID" "Invalid character in object value for $4"
+			;;
+	esac
 	row=$(grep -nF "$2='$3'" $USER_DATA/$1.conf)
 	lnr=$(echo $row | cut -f 1 -d ':')
 	object=$(echo $row | sed "s/^$lnr://")
 	parse_object_kv_list "$object"
 	local varname="${4#\$}"
 	old="${!varname}"
-	old=$(echo "$old" | sed -e 's/\\/\\\\/g' -e 's/&/\\&/g' -e 's/\//\\\//g')
+	old=$(echo "$old" | sed -e 's/\\/\\\\/g' -e 's/&/\\&/g' -e 's/\//\\\//g' -e 's/\[/\\[/g' -e 's/\]/\\]/g' -e 's/\./\\./g' -e 's/\^/\\^/g' -e 's/\$/\\$/g')
 	new=$(echo "$5" | sed -e 's/\\/\\\\/g' -e 's/&/\\&/g' -e 's/\//\\\//g')
 	sed -i "$lnr s/${4//$/}='${old//\*/\\*}'/${4//$/}='${new//\*/\\*}'/g" \
 		$USER_DATA/$1.conf

@@ -165,6 +165,30 @@ if [ -d "/etc/dovecot/conf.d" ]; then
 	systemctl reload dovecot 2>/dev/null || systemctl restart dovecot 2>/dev/null || true
 fi
 
+# Hestia 1.10.10 security sync: tighten smtp_relay.conf permissions & upgrade PMA/PGA SSO to HMAC-SHA256
+if [ -f "/etc/exim4/smtp_relay.conf" ]; then
+	chmod 640 /etc/exim4/smtp_relay.conf 2>/dev/null || true
+fi
+for sso_pair in \
+	"/usr/share/phpmyadmin/hestia-sso.php|$HESTIA/install/deb/phpmyadmin/hestia-sso.php|PHPMYADMIN_KEY" \
+	"/usr/share/phppgadmin/hestia-sso.php|$HESTIA/install/deb/pga/hestia-sso.php|PGA_SSO_KEY"; do
+	IFS='|' read -r live_sso tpl_sso key_const <<< "$sso_pair"
+	if [ -f "$live_sso" ] && [ -f "$tpl_sso" ] && grep -q "password_verify" "$live_sso" 2>/dev/null; then
+		python3 - "$live_sso" "$tpl_sso" "$key_const" <<'PYSSO'
+import re, sys
+live_p, tpl_p, key_const = sys.argv[1], sys.argv[2], sys.argv[3]
+live = open(live_p, encoding="utf-8").read()
+tpl = open(tpl_p, encoding="utf-8").read()
+for name in (key_const, "API_HOST_NAME", "API_HESTIA_PORT", "API_KEY"):
+    m = re.search(rf'define\(\s*"{re.escape(name)}"\s*,\s*"([^"]*)"\s*\)', live)
+    if m:
+        tpl = tpl.replace(f"%{name}%", m.group(1))
+open(live_p, "w", encoding="utf-8").write(tpl)
+PYSSO
+		chmod 640 "$live_sso" 2>/dev/null || true
+	fi
+done
+
 # Sync domain expiry defaults for existing domains
 if [ -x "$HESTIA/bin/v-check-domain-expirations" ]; then
 	"$HESTIA/bin/v-check-domain-expirations" "sync_defaults" || true

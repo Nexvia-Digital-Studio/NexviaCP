@@ -300,6 +300,12 @@ decrease_dbhost_values() {
 	sed -i "s/$old_users/$new_users/g" $HESTIA/conf/$TYPE.conf
 }
 
+# Escape MySQL/MariaDB LIKE wildcards ('_' and '%') in database names used in
+# GRANT/REVOKE statements so 'user_db' never matches 'userXdb' (Hestia 1.10.10).
+mysql_db_grant_escape() {
+	printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/_/\\_/g' -e 's/%/\\%/g'
+}
+
 # Create MySQL database
 add_mysql_database() {
 	mysql_connect $host
@@ -308,6 +314,7 @@ add_mysql_database() {
 	mysql_ver_sub_sub=$(echo $mysql_ver | cut -d '.' -f2)
 
 	dbpass_esc=$(mysql_sql_escape "$dbpass")
+	db_grant_esc=$(mysql_db_grant_escape "$database")
 
 	query="CREATE DATABASE \`$database\` CHARACTER SET $charset"
 	mysql_query "$query"
@@ -322,17 +329,17 @@ add_mysql_database() {
             IDENTIFIED BY '$dbpass_esc'"
 		mysql_query "$query" > /dev/null
 
-		query="GRANT ALL ON \`$database\`.* TO \`$dbuser\`@\`%\`"
+		query="GRANT ALL ON \`$db_grant_esc\`.* TO \`$dbuser\`@\`%\`"
 		mysql_query "$query" > /dev/null
 
-		query="GRANT ALL ON \`$database\`.* TO \`$dbuser\`@localhost"
+		query="GRANT ALL ON \`$db_grant_esc\`.* TO \`$dbuser\`@localhost"
 		mysql_query "$query" > /dev/null
 	else
-		query="GRANT ALL ON \`$database\`.* TO \`$dbuser\`@\`%\`
+		query="GRANT ALL ON \`$db_grant_esc\`.* TO \`$dbuser\`@\`%\`
             IDENTIFIED BY '$dbpass_esc'"
 		mysql_query "$query" > /dev/null
 
-		query="GRANT ALL ON \`$database\`.* TO \`$dbuser\`@localhost
+		query="GRANT ALL ON \`$db_grant_esc\`.* TO \`$dbuser\`@localhost
             IDENTIFIED BY '$dbpass_esc'"
 		mysql_query "$query" > /dev/null
 	fi
@@ -403,16 +410,17 @@ add_mysql_database_temp_user() {
 	mysql_ver_sub_sub=$(echo $mysql_ver | cut -d '.' -f2)
 
 	dbpass_esc=$(mysql_sql_escape "$dbpass")
+	db_grant_esc=$(mysql_db_grant_escape "$database")
 
 	if [ "$mysql_fork" = "mysql" ] && [ "$mysql_ver_sub" -ge 8 ]; then
 		query="CREATE USER \`$dbuser\`@localhost
 			IDENTIFIED BY '$dbpass_esc'"
 		mysql_query "$query" > /dev/null
 
-		query="GRANT ALL ON \`$database\`.* TO \`$dbuser\`@localhost"
+		query="GRANT ALL ON \`$db_grant_esc\`.* TO \`$dbuser\`@localhost"
 		mysql_query "$query" > /dev/null
 	else
-		query="GRANT ALL ON \`$database\`.* TO \`$dbuser\`@localhost
+		query="GRANT ALL ON \`$db_grant_esc\`.* TO \`$dbuser\`@localhost
     		IDENTIFIED BY '$dbpass_esc'"
 		mysql_query "$query" > /dev/null
 	fi
@@ -420,7 +428,8 @@ add_mysql_database_temp_user() {
 
 delete_mysql_database_temp_user() {
 	mysql_connect $host
-	query="REVOKE ALL ON \`$database\`.* FROM \`$dbuser\`@localhost"
+	db_grant_esc=$(mysql_db_grant_escape "$database")
+	query="REVOKE ALL ON \`$db_grant_esc\`.* FROM \`$dbuser\`@localhost"
 	mysql_query "$query" > /dev/null
 	query="DROP USER '$dbuser'@'localhost'"
 	mysql_query "$query" > /dev/null
@@ -495,6 +504,7 @@ change_mysql_password() {
 
 	dbpass_esc=$(mysql_sql_escape "$dbpass")
 
+	db_grant_esc=$(mysql_db_grant_escape "$database")
 	if [ "$mysql_fork" = "mysql" ]; then
 		# mysql
 		if [ "$mysql_ver_sub" -ge 8 ]; then
@@ -505,21 +515,21 @@ change_mysql_password() {
 			mysql_query "$query" > /dev/null
 		else
 			# mysql < 8
-			query="GRANT ALL ON \`$database\`.* TO \`$DBUSER\`@\`%\`
+			query="GRANT ALL ON \`$db_grant_esc\`.* TO \`$DBUSER\`@\`%\`
                   IDENTIFIED BY '$dbpass_esc'"
 			mysql_query "$query" > /dev/null
 
-			query="GRANT ALL ON \`$database\`.* TO \`$DBUSER\`@localhost
+			query="GRANT ALL ON \`$db_grant_esc\`.* TO \`$DBUSER\`@localhost
                   IDENTIFIED BY '$dbpass_esc'"
 			mysql_query "$query" > /dev/null
 		fi
 	else
 		# mariadb
-		query="GRANT ALL ON \`$database\`.* TO \`$DBUSER\`@\`%\`
+		query="GRANT ALL ON \`$db_grant_esc\`.* TO \`$DBUSER\`@\`%\`
               IDENTIFIED BY '$dbpass_esc'"
 		mysql_query "$query" > /dev/null
 
-		query="GRANT ALL ON \`$database\`.* TO \`$DBUSER\`@localhost
+		query="GRANT ALL ON \`$db_grant_esc\`.* TO \`$DBUSER\`@localhost
               IDENTIFIED BY '$dbpass_esc'"
 		mysql_query "$query" > /dev/null
 	fi
@@ -664,9 +674,10 @@ suspend_pgsql_database() {
 # Unsuspend MySQL database
 unsuspend_mysql_database() {
 	mysql_connect $HOST
-	query="GRANT ALL ON \`$database\`.* TO \`$DBUSER\`@\`%\`"
+	db_grant_esc=$(mysql_db_grant_escape "$database")
+	query="GRANT ALL ON \`$db_grant_esc\`.* TO \`$DBUSER\`@\`%\`"
 	mysql_query "$query" > /dev/null
-	query="GRANT ALL ON \`$database\`.* TO \`$DBUSER\`@localhost"
+	query="GRANT ALL ON \`$db_grant_esc\`.* TO \`$DBUSER\`@localhost"
 	mysql_query "$query" > /dev/null
 }
 
