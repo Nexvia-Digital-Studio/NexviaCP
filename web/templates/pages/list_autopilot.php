@@ -1274,7 +1274,7 @@ $sev_tone = static function (string $s): string {
 		<?php
 		$certs_list = $certs_data["certificates"] ?? [];
 		$m_rep = $maintenance_data["report"] ?? null;
-		$h_cfg = $healing_data["config"] ?? [];
+		$h_cfg = $healing_data["settings"] ?? ($healing_data["config"] ?? []);
 		?>
 		<div class="nx-ap-two-col">
 			<!-- Heartbeat Watchdog -->
