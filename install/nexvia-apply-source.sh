@@ -217,6 +217,80 @@ if [ -x "$HESTIA/bin/v-check-domain-expirations" ]; then
 fi
 
 #----------------------------------------------------------#
+#       4.7 Panel performance tuning (nginx & php-fpm)     #
+#----------------------------------------------------------#
+# 1) Static asset caching for /css, /js, /webfonts, /images (versioned via ?v=...)
+PANEL_NGINX_CONF="$HESTIA/nginx/conf/nginx.conf"
+if [ -f "$PANEL_NGINX_CONF" ] && ! grep -q '\^/(css|js|webfonts|images)/' "$PANEL_NGINX_CONF" 2> /dev/null; then
+	cp -f "$PANEL_NGINX_CONF" "${PANEL_NGINX_CONF}.perf.bak"
+	python3 - "$PANEL_NGINX_CONF" << 'PYNGX'
+import sys
+p = sys.argv[1]
+txt = open(p, encoding="utf-8").read()
+anchor = "\t\tlocation / {"
+snippet = (
+    "\t\t# Cache static panel UI assets (versioned via ?v=...)\n"
+    "\t\tlocation ~* ^/(css|js|webfonts|images)/.+\\.(css|js|woff2?|ttf|eot|svg|png|jpe?g|gif|webp|ico)$ {\n"
+    "\t\t\texpires 7d;\n"
+    "\t\t\tadd_header Cache-Control \"public, max-age=604800\";\n"
+    "\t\t\tadd_header X-Content-Type-Options nosniff;\n"
+    "\t\t\tadd_header X-Frame-Options SAMEORIGIN;\n"
+    "\t\t\taccess_log off;\n"
+    "\t\t}\n\n"
+)
+if anchor in txt:
+    txt = txt.replace(anchor, snippet + anchor, 1)
+    open(p, "w", encoding="utf-8").write(txt)
+PYNGX
+	if [ -x "$HESTIA/nginx/sbin/hestia-nginx" ] && ! "$HESTIA/nginx/sbin/hestia-nginx" -t -c "$PANEL_NGINX_CONF" > /dev/null 2>&1; then
+		mv -f "${PANEL_NGINX_CONF}.perf.bak" "$PANEL_NGINX_CONF"
+		echo "[!] Rolled back panel nginx static-cache patch after config test failure"
+	else
+		rm -f "${PANEL_NGINX_CONF}.perf.bak"
+	fi
+fi
+
+# 2) Keep warm PHP-FPM workers instead of killing workers after 10s idle
+PANEL_FPM_CONF="$HESTIA/php/etc/php-fpm.conf"
+if [ -f "$PANEL_FPM_CONF" ] && grep -qE '^pm\s*=\s*ondemand' "$PANEL_FPM_CONF" 2> /dev/null; then
+	cp -f "$PANEL_FPM_CONF" "${PANEL_FPM_CONF}.perf.bak"
+	python3 - "$PANEL_FPM_CONF" << 'PYFPM'
+import re, sys
+p = sys.argv[1]
+txt = open(p, encoding="utf-8").read()
+txt = re.sub(r'^pm\s*=\s*ondemand\b.*$', 'pm = dynamic', txt, flags=re.M)
+txt = re.sub(r'^pm\.max_children\s*=\s*\d+.*$', 'pm.max_children = 8\npm.start_servers = 2\npm.min_spare_servers = 1\npm.max_spare_servers = 3', txt, flags=re.M)
+txt = re.sub(r'^pm\.process_idle_timeout\s*=.*$\n?', '', txt, flags=re.M)
+open(p, "w", encoding="utf-8").write(txt)
+PYFPM
+	if [ -x "$HESTIA/php/sbin/hestia-php" ] && ! "$HESTIA/php/sbin/hestia-php" -t -y "$PANEL_FPM_CONF" > /dev/null 2>&1; then
+		mv -f "${PANEL_FPM_CONF}.perf.bak" "$PANEL_FPM_CONF"
+		echo "[!] Rolled back panel php-fpm worker patch after config test failure"
+	else
+		rm -f "${PANEL_FPM_CONF}.perf.bak"
+	fi
+fi
+
+# 3) Enable OPcache + realpath cache in panel php.ini
+PANEL_PHP_INI="$HESTIA/php/lib/php.ini"
+if [ -f "$PANEL_PHP_INI" ] && ! grep -qE '^\s*opcache\.enable\s*=\s*1' "$PANEL_PHP_INI" 2> /dev/null; then
+	cat >> "$PANEL_PHP_INI" << 'PHPPERF'
+
+; NexviaCP panel performance tuning
+[PHP]
+realpath_cache_size = 4096k
+realpath_cache_ttl = 120
+[opcache]
+opcache.enable=1
+opcache.memory_consumption=64
+opcache.interned_strings_buffer=8
+opcache.max_accelerated_files=4000
+opcache.validate_timestamps=1
+opcache.revalidate_freq=2
+PHPPERF
+fi
+
+#----------------------------------------------------------#
 #                 5. Restart the panel                      #
 #----------------------------------------------------------#
 systemctl restart hestia || fail 'could not restart hestia service'

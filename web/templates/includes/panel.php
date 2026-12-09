@@ -16,30 +16,86 @@ if ($nx_is_impersonating) {
 }
 
 /* NexviaCP: docker-app backed API services & databases
-   (sidebar counters; --fast skips live container stats) */
+   (sidebar counters; cached per-session + direct cache-file read so normal
+   page navigation never blocks on sudo/bash/python/docker) */
 $nx_api_extra = 0;
 $nx_db_extra = 0;
-exec(HESTIA_CMD . "v-list-web-domain-apps --fast json 2>/dev/null", $nx_a_out, $nx_a_rc);
-if ($nx_a_rc === 0) {
-	$nx_a = json_decode(implode("", $nx_a_out) ?: "[]", true);
-	if (is_array($nx_a)) {
-		$nx_api_extra = count($nx_a);
+$nx_need_api_badge = $nx_is_admin && !isset($panel[$user]["U_API_SERVICES"]);
+$nx_need_db_badge =
+	isset($_SESSION["DB_SYSTEM"]) &&
+	!empty($_SESSION["DB_SYSTEM"]) &&
+	($panel[$user]["DATABASES"] ?? "0") != "0";
+
+$nx_sc_key = $user . "|" . ($nx_is_admin ? "1" : "0");
+$nx_sc_now = time();
+$nx_sc_cached = $_SESSION["_nx_sidebar_counts"][$nx_sc_key] ?? null;
+$nx_sc_force =
+	($_SERVER["REQUEST_METHOD"] ?? "GET") !== "GET" ||
+	in_array($TAB, ["API_SERVICES", "API", "DB", "DOCKER"], true);
+$nx_sc_fresh =
+	!$nx_sc_force &&
+	is_array($nx_sc_cached) &&
+	($nx_sc_now - (int) ($nx_sc_cached["ts"] ?? 0)) < 60;
+
+if ($nx_sc_fresh) {
+	$nx_api_extra = (int) ($nx_sc_cached["api"] ?? 0);
+	$nx_db_extra = (int) ($nx_sc_cached["db"] ?? 0);
+} else {
+	if ($nx_need_api_badge) {
+		if (isset($GLOBALS["_nx_web_domain_apps"]) && is_array($GLOBALS["_nx_web_domain_apps"])) {
+			$nx_api_extra = count($GLOBALS["_nx_web_domain_apps"]);
+		} else {
+			exec(HESTIA_CMD . "v-list-web-domain-apps --fast json 2>/dev/null", $nx_a_out, $nx_a_rc);
+			if ($nx_a_rc === 0) {
+				$nx_a = json_decode(implode("", $nx_a_out) ?: "[]", true);
+				if (is_array($nx_a)) {
+					$nx_api_extra = count($nx_a);
+				}
+			}
+			unset($nx_a_out);
+		}
 	}
-}
-unset($nx_a_out);
-exec(HESTIA_CMD . "v-list-docker-app-databases json 2>/dev/null", $nx_d_out, $nx_d_rc);
-if ($nx_d_rc === 0) {
-	$nx_d = json_decode(implode("", $nx_d_out) ?: "[]", true);
-	if (is_array($nx_d)) {
-		foreach ($nx_d as $nx_one) {
-			$nx_owners = array_map("trim", explode(",", (string) ($nx_one["OWNER"] ?? "")));
-			if ($nx_is_admin || in_array($user, $nx_owners, true)) {
-				$nx_db_extra++;
+	if ($nx_need_db_badge) {
+		$nx_d = null;
+		if (isset($GLOBALS["_nx_docker_dbs"]) && is_array($GLOBALS["_nx_docker_dbs"])) {
+			$nx_d = $GLOBALS["_nx_docker_dbs"];
+		} else {
+			$nx_db_cache_file = "/var/lib/hestia/nexvia-docker-db-cache.json";
+			if (@is_readable($nx_db_cache_file)) {
+				$nx_raw_db = @file_get_contents($nx_db_cache_file);
+				if (is_string($nx_raw_db) && $nx_raw_db !== "") {
+					$nx_decoded_db = json_decode($nx_raw_db, true);
+					if (is_array($nx_decoded_db)) {
+						$nx_d = $nx_decoded_db;
+					}
+				}
+			}
+			if ($nx_d === null) {
+				exec(HESTIA_CMD . "v-list-docker-app-databases --cached json 2>/dev/null", $nx_d_out, $nx_d_rc);
+				if ($nx_d_rc === 0) {
+					$nx_decoded_db = json_decode(implode("", $nx_d_out) ?: "[]", true);
+					if (is_array($nx_decoded_db)) {
+						$nx_d = $nx_decoded_db;
+					}
+				}
+				unset($nx_d_out);
+			}
+		}
+		if (is_array($nx_d)) {
+			foreach ($nx_d as $nx_one) {
+				$nx_owners = array_map("trim", explode(",", (string) ($nx_one["OWNER"] ?? "")));
+				if ($nx_is_admin || in_array($user, $nx_owners, true)) {
+					$nx_db_extra++;
+				}
 			}
 		}
 	}
+	$_SESSION["_nx_sidebar_counts"][$nx_sc_key] = [
+		"api" => $nx_api_extra,
+		"db" => $nx_db_extra,
+		"ts" => $nx_sc_now,
+	];
 }
-unset($nx_d_out);
 
 $nx_api_total = $panel[$user]["U_API_SERVICES"] ?? (count(glob("/etc/systemd/system/hestia-app-*.service") ?: []) + $nx_api_extra);
 

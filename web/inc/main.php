@@ -3,11 +3,11 @@
 // access), SameSite=Lax (mitigates CSRF in cross-site POSTs) and Secure when
 // the request is served over HTTPS.
 session_set_cookie_params([
-	'lifetime' => 0,
-	'path' => '/',
-	'httponly' => true,
-	'samesite' => 'Lax',
-	'secure' => !empty($_SERVER['HTTPS']),
+	"lifetime" => 0,
+	"path" => "/",
+	"httponly" => true,
+	"samesite" => "Lax",
+	"secure" => !empty($_SERVER["HTTPS"]),
 ]);
 
 session_start();
@@ -30,7 +30,25 @@ try {
 
 define("HESTIA_DIR_BIN", "/usr/local/hestia/bin/");
 define("HESTIA_CMD", "/usr/bin/sudo /usr/local/hestia/bin/");
-define("DEFAULT_PHP_VERSION", "php-" . exec('php -r "echo substr(phpversion(),0,3);"'));
+if (!defined("DEFAULT_PHP_VERSION")) {
+	$nx_default_php = "";
+	$nx_php_bin = @readlink("/etc/alternatives/php") ?: @realpath("/usr/bin/php");
+	if ($nx_php_bin && preg_match("/php(\d+\.\d+)/", $nx_php_bin, $nx_pm)) {
+		$nx_default_php = "php-" . $nx_pm[1];
+	} elseif (
+		($_SERVER["REQUEST_METHOD"] ?? "GET") === "GET" &&
+		!empty($_SESSION["_nx_default_php_version"]) &&
+		time() - (int) ($_SESSION["_nx_default_php_ts"] ?? 0) < 300
+	) {
+		$nx_default_php = $_SESSION["_nx_default_php_version"];
+	} else {
+		$nx_default_php = "php-" . exec('php -r "echo substr(phpversion(),0,3);"');
+		$_SESSION["_nx_default_php_version"] = $nx_default_php;
+		$_SESSION["_nx_default_php_ts"] = time();
+	}
+	define("DEFAULT_PHP_VERSION", $nx_default_php);
+	unset($nx_default_php, $nx_php_bin, $nx_pm);
+}
 
 // Load Hestia Config directly
 load_hestia_config();
@@ -95,6 +113,12 @@ if (isset($_SESSION["user"])) {
 
 	exec(HESTIA_CMD . "v-list-user " . quoteshellarg($username) . " json", $output, $return_var);
 	$data = json_decode(implode("", $output), true);
+	if ($return_var === 0 && is_array($data) && isset($data[$username])) {
+		$GLOBALS["_nx_request_user_panel"] = [
+			"user" => $username,
+			"data" => $data,
+		];
+	}
 	unset($output, $return_var);
 
 	// Re-validate the session against the live account on every request,
@@ -144,8 +168,13 @@ if (isset($_SESSION["user"])) {
 	unset($data, $username);
 }
 
-if ($_SESSION["RELEASE_BRANCH"] == "release" && $_SESSION["DEBUG_MODE"] == "false") {
-	define("JS_LATEST_UPDATE", "v=" . $_SESSION["VERSION"] . "." . @filemtime(__DIR__ . "/../js/dist/main.min.js"));
+if (($_SESSION["DEBUG_MODE"] ?? "false") !== "true") {
+	$nx_asset_mtime = max(
+		(int) @filemtime(__DIR__ . "/../js/dist/main.min.js"),
+		(int) @filemtime(__DIR__ . "/../css/nexvia-modern.min.css"),
+	);
+	define("JS_LATEST_UPDATE", "v=" . ($_SESSION["VERSION"] ?? "2.2.0") . "." . $nx_asset_mtime);
+	unset($nx_asset_mtime);
 } else {
 	define("JS_LATEST_UPDATE", "r=" . time());
 }
@@ -192,7 +221,28 @@ function list_records_for_all_users($script, $prefix_keys = false) {
 	exec(HESTIA_CMD . "v-list-users json", $u_out, $u_rc);
 	$users = json_decode(implode("", $u_out), true) ?: [];
 	unset($u_out);
-	foreach (array_keys($users) as $u) {
+	$count_key_map = [
+		"v-list-web-domains" => "U_WEB_DOMAINS",
+		"v-list-dns-domains" => "U_DNS_DOMAINS",
+		"v-list-mail-domains" => "U_MAIL_DOMAINS",
+		"v-list-databases" => "U_DATABASES",
+		"v-list-cron-jobs" => "U_CRON_JOBS",
+		"v-list-user-backups" => "U_BACKUPS",
+	];
+	$count_key = $count_key_map[$script] ?? null;
+	foreach ($users as $u => $u_info) {
+		if (
+			$count_key !== null &&
+			is_array($u_info) &&
+			isset($u_info[$count_key]) &&
+			(int) $u_info[$count_key] === 0 &&
+			!(
+				$script === "v-list-user-backups" &&
+				($u_info["BACKUPS_INCREMENTAL"] ?? "no") === "yes"
+			)
+		) {
+			continue;
+		}
 		$v_u = quoteshellarg($u);
 		exec(HESTIA_CMD . $script . " " . $v_u . " json", $out, $rc);
 		$chunk = json_decode(implode("", $out), true) ?: [];
@@ -370,11 +420,11 @@ function show_alert_message($data) {
 	$msgClass = "";
 	if (!empty($data["error_msg"])) {
 		$msgIcon = "fa-circle-exclamation";
-		$msgText = htmlentities($data["error_msg"], ENT_QUOTES, 'UTF-8');
+		$msgText = htmlentities($data["error_msg"], ENT_QUOTES, "UTF-8");
 		$msgClass = "inline-alert-danger";
 	} elseif (!empty($data["ok_msg"])) {
 		$msgIcon = "fa-circle-check";
-		$msgText = htmlentities($data["ok_msg"], ENT_QUOTES, 'UTF-8');
+		$msgText = htmlentities($data["ok_msg"], ENT_QUOTES, "UTF-8");
 		$msgClass = "inline-alert-success";
 	}
 
@@ -388,24 +438,33 @@ function show_alert_message($data) {
 	}
 }
 
-if (!function_exists('__tr')) {
+if (!function_exists("__tr")) {
 	function __tr(string $en, string $tr): string {
-		$lang = $_SESSION['language'] ?? $_SESSION['LANGUAGE'] ?? 'en';
-		return ($lang === 'tr') ? $tr : _($en);
+		$lang = $_SESSION["language"] ?? ($_SESSION["LANGUAGE"] ?? "en");
+		return $lang === "tr" ? $tr : _($en);
 	}
 }
 
 function top_panel($user, $TAB) {
-	$command = HESTIA_CMD . "v-list-user " . $user . " 'json'";
-	exec($command, $output, $return_var);
-	if ($return_var > 0) {
-		destroy_sessions();
-		$_SESSION["error_msg"] = _("You are logged out, please log in again.");
-		header("Location: /login/");
-		exit();
+	if (
+		($_SERVER["REQUEST_METHOD"] ?? "GET") === "GET" &&
+		isset($GLOBALS["_nx_request_user_panel"]["user"]) &&
+		$GLOBALS["_nx_request_user_panel"]["user"] === $user &&
+		!empty($GLOBALS["_nx_request_user_panel"]["data"][$user])
+	) {
+		$panel = $GLOBALS["_nx_request_user_panel"]["data"];
+	} else {
+		$command = HESTIA_CMD . "v-list-user " . quoteshellarg($user) . " 'json'";
+		exec($command, $output, $return_var);
+		if ($return_var > 0) {
+			destroy_sessions();
+			$_SESSION["error_msg"] = _("You are logged out, please log in again.");
+			header("Location: /login/");
+			exit();
+		}
+		$panel = json_decode(implode("", $output), true);
+		unset($output);
 	}
-	$panel = json_decode(implode("", $output), true);
-	unset($output);
 
 	// Log out active sessions for suspended users
 	if ($panel[$user]["SUSPENDED"] === "yes" && $_SESSION["POLICY_USER_VIEW_SUSPENDED"] !== "yes") {
@@ -670,11 +729,40 @@ function is_it_mysql_or_mariadb() {
 	return $mysqltype;
 }
 
-function load_hestia_config() {
+function load_hestia_config(bool $force = false) {
+	$conf_path = "/usr/local/hestia/conf/hestia.conf";
+	$conf_mtime = @filemtime($conf_path) ?: 0;
+	$method = $_SERVER["REQUEST_METHOD"] ?? "GET";
+	$uri = $_SERVER["REQUEST_URI"] ?? "";
+	$must_refresh =
+		$force ||
+		$method !== "GET" ||
+		empty($_SESSION["VERSION"]) ||
+		empty($_SESSION["_nx_sys_cfg_ts"]) ||
+		strpos($uri, "/edit/server") === 0 ||
+		strpos($uri, "/login") === 0 ||
+		strpos($uri, "/list/updates") === 0;
+
+	if (!$must_refresh) {
+		if (
+			$conf_mtime > 0 &&
+			($_SESSION["_nx_sys_cfg_mtime"] ?? 0) === $conf_mtime &&
+			time() - (int) $_SESSION["_nx_sys_cfg_ts"] < 300
+		) {
+			return;
+		}
+		if ($conf_mtime === 0 && time() - (int) $_SESSION["_nx_sys_cfg_ts"] < 30) {
+			return;
+		}
+	}
+
 	// Check system configuration
 	exec(HESTIA_CMD . "v-list-sys-config json", $output, $return_var);
 	$data = json_decode(implode("", $output), true);
-	$sys_arr = $data["config"];
+	$sys_arr = $data["config"] ?? null;
+	if (!is_array($sys_arr) || empty($sys_arr)) {
+		return;
+	}
 	// Secret config values must never land in the session of every user.
 	// They are replaced by a "<KEY>_SET" boolean so the UI can still render
 	// a "configured" state without exposing the raw credential.
@@ -683,11 +771,15 @@ function load_hestia_config() {
 	$secret_keys = ["GITHUB_TOKEN", "PHPMYADMIN_KEY", "PGA_SSO_KEY"];
 	foreach ($sys_arr as $key => $value) {
 		if (in_array($key, $secret_keys, true)) {
-			$_SESSION[$key . "_SET"] = !empty($value);
+			$_SESSION[$key . "_SET"] = !empty($value) && $value !== "no";
 			unset($_SESSION[$key]);
 			continue;
 		}
 		$_SESSION[$key] = $value;
+	}
+	$_SESSION["_nx_sys_cfg_ts"] = time();
+	if ($conf_mtime > 0) {
+		$_SESSION["_nx_sys_cfg_mtime"] = $conf_mtime;
 	}
 }
 
@@ -703,6 +795,13 @@ function backendtpl_with_webdomains() {
 
 	$backend_list = [];
 	foreach ($users as $user => $user_details) {
+		if (
+			is_array($user_details) &&
+			isset($user_details["U_WEB_DOMAINS"]) &&
+			(int) $user_details["U_WEB_DOMAINS"] === 0
+		) {
+			continue;
+		}
 		exec(
 			HESTIA_CMD . "v-list-web-domains " . quoteshellarg($user) . " json",
 			$output,

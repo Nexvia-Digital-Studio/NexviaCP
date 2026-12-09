@@ -45,13 +45,21 @@ if (!empty($_POST["action"])) {
 			$v_repo = "";
 
 			if ($v_repo_input === "__custom__") {
-				if (preg_match('#^(?:https?://)?(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/(?:tree|blob)/([A-Za-z0-9._-]+))?/?$#i', $v_repo_url, $m)) {
+				if (
+					preg_match(
+						'#^(?:https?://)?(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/(?:tree|blob)/([A-Za-z0-9._-]+))?/?$#i',
+						$v_repo_url,
+						$m,
+					)
+				) {
 					if (!empty($m[3]) && ($v_branch === "" || $v_branch === "main")) {
 						$v_branch = $m[3];
 					}
 					$v_repo = "https://github.com/{$m[1]}/{$m[2]}.git";
 				} else {
-					$_SESSION["error_msg"] = _("Geçersiz GitHub linki. Örnek: https://github.com/kullanici/proje");
+					$_SESSION["error_msg"] = _(
+						"Geçersiz GitHub linki. Örnek: https://github.com/kullanici/proje",
+					);
 					break;
 				}
 			} elseif ($v_repo_input !== "") {
@@ -69,33 +77,59 @@ if (!empty($_POST["action"])) {
 				$v_branch = "main";
 			}
 			if ($v_name !== "" && !preg_match("/^[a-z0-9][a-z0-9-]{0,29}$/", $v_name)) {
-				$_SESSION["error_msg"] = _("Demo adı: küçük harf, rakam ve tire (en fazla 30 karakter) olmalı.");
+				$_SESSION["error_msg"] = _(
+					"Demo adı: küçük harf, rakam ve tire (en fazla 30 karakter) olmalı.",
+				);
 				break;
 			}
-			if ($v_subdir !== "" && (strpos($v_subdir, "..") !== false || !preg_match("#^[A-Za-z0-9._/-]{1,200}$#", $v_subdir))) {
+			if (
+				$v_subdir !== "" &&
+				(strpos($v_subdir, "..") !== false ||
+					!preg_match("#^[A-Za-z0-9._/-]{1,200}$#", $v_subdir))
+			) {
 				$_SESSION["error_msg"] = _("Geçersiz alt klasör (SUBDIR).");
 				break;
 			}
 			if ($v_db_prefix !== "" && !preg_match("/^[A-Z][A-Z0-9_]{0,30}$/", $v_db_prefix)) {
-				$_SESSION["error_msg"] = _("Geçersiz ortam değişkeni öneki (harf/rakam/alt çizgi, ör. URBANA).");
+				$_SESSION["error_msg"] = _(
+					"Geçersiz ortam değişkeni öneki (harf/rakam/alt çizgi, ör. URBANA).",
+				);
 				break;
 			}
-			if ($v_install !== "" && (strpos($v_install, "'") !== false || strpbrk($v_install, "\r\n") !== false || strlen($v_install) > 300)) {
-				$_SESSION["error_msg"] = _("Geçersiz kurulum komutu (tırnak/satır sonu yok, en fazla 300 karakter).");
+			if (
+				$v_install !== "" &&
+				(strpos($v_install, "'") !== false ||
+					strpbrk($v_install, "\r\n") !== false ||
+					strlen($v_install) > 300)
+			) {
+				$_SESSION["error_msg"] = _(
+					"Geçersiz kurulum komutu (tırnak/satır sonu yok, en fazla 300 karakter).",
+				);
 				break;
 			}
 			if ($v_build && $v_build_cmd === "") {
 				$v_build_cmd = "npm ci && npm run build";
 			}
-			if ($v_build_cmd !== "" && (strpos($v_build_cmd, "'") !== false || strpbrk($v_build_cmd, "\r\n") !== false || strlen($v_build_cmd) > 300)) {
-				$_SESSION["error_msg"] = _("Geçersiz derleme komutu (tırnak/satır sonu yok, en fazla 300 karakter).");
+			if (
+				$v_build_cmd !== "" &&
+				(strpos($v_build_cmd, "'") !== false ||
+					strpbrk($v_build_cmd, "\r\n") !== false ||
+					strlen($v_build_cmd) > 300)
+			) {
+				$_SESSION["error_msg"] = _(
+					"Geçersiz derleme komutu (tırnak/satır sonu yok, en fazla 300 karakter).",
+				);
 				break;
 			}
 			if (!$v_build) {
 				$v_build_cmd = "";
 				$v_dist = "";
 			}
-			if ($v_dist !== "" && (strpos($v_dist, "..") !== false || !preg_match("#^[A-Za-z0-9._/-]{1,200}$#", $v_dist))) {
+			if (
+				$v_dist !== "" &&
+				(strpos($v_dist, "..") !== false ||
+					!preg_match("#^[A-Za-z0-9._/-]{1,200}$#", $v_dist))
+			) {
 				$_SESSION["error_msg"] = _("Geçersiz çıktı klasörü (örn. dist, out, public).");
 				break;
 			}
@@ -104,7 +138,9 @@ if (!empty($_POST["action"])) {
 				break;
 			}
 			if ($v_subdir !== "" && $v_build_cmd !== "") {
-				$_SESSION["error_msg"] = _("Alt klasör ve derleme adımı birlikte kullanılamaz (derleme repo kökünde çalışır).");
+				$_SESSION["error_msg"] = _(
+					"Alt klasör ve derleme adımı birlikte kullanılamaz (derleme repo kökünde çalışır).",
+				);
 				break;
 			}
 
@@ -113,21 +149,36 @@ if (!empty($_POST["action"])) {
 					$_SESSION["error_msg"] = _("Geçersiz konteyner portu (ör. 3000 veya 8080).");
 					break;
 				}
-				$v_cmd = HESTIA_CMD . "v-add-demo-site " . $user . " " .
-					quoteshellarg($v_repo) . " " .
-					quoteshellarg($v_branch) . " " .
-					quoteshellarg($v_name) . " --engine=docker";
+				$v_cmd =
+					HESTIA_CMD .
+					"v-add-demo-site " .
+					$user .
+					" " .
+					quoteshellarg($v_repo) .
+					" " .
+					quoteshellarg($v_branch) .
+					" " .
+					quoteshellarg($v_name) .
+					" --engine=docker";
 				if ($v_docker_port !== "") {
 					$v_cmd .= " --port=" . quoteshellarg($v_docker_port);
 				}
 			} else {
-				$v_cmd = HESTIA_CMD . "v-add-demo-site " . $user . " " .
-					quoteshellarg($v_repo) . " " .
-					quoteshellarg($v_branch) . " " .
-					quoteshellarg($v_name) . " " .
+				$v_cmd =
+					HESTIA_CMD .
+					"v-add-demo-site " .
+					$user .
+					" " .
+					quoteshellarg($v_repo) .
+					" " .
+					quoteshellarg($v_branch) .
+					" " .
+					quoteshellarg($v_name) .
+					" " .
 					quoteshellarg($v_subdir);
 				if ($v_db) {
-					$v_cmd .= $v_db_prefix !== "" ? " --db=" . quoteshellarg($v_db_prefix) : " --db";
+					$v_cmd .=
+						$v_db_prefix !== "" ? " --db=" . quoteshellarg($v_db_prefix) : " --db";
 				}
 				if ($v_install !== "") {
 					$v_cmd .= " --install=" . quoteshellarg($v_install);
@@ -151,8 +202,12 @@ if (!empty($_POST["action"])) {
 					}
 				}
 				if ($v_path !== "" && $v_path[0] === "/") {
-					$_SESSION["ok_msg"] = _("Demo sitesi yayınlandı 🎉") . "\n" .
-						"https://" . $v_host . $v_path .
+					$_SESSION["ok_msg"] =
+						_("Demo sitesi yayınlandı 🎉") .
+						"\n" .
+						"https://" .
+						$v_host .
+						$v_path .
 						(empty($v_hints) ? "" : "\n" . implode("\n", $v_hints));
 				} else {
 					$_SESSION["ok_msg"] = implode("\n", $output ?: []);
@@ -169,9 +224,15 @@ if (!empty($_POST["action"])) {
 				$_SESSION["error_msg"] = _("Geçersiz demo kimliği.");
 				break;
 			}
-			exec(HESTIA_CMD . "v-update-demo-site " . $user . " " . quoteshellarg($v_slug), $output, $return_var);
+			exec(
+				HESTIA_CMD . "v-update-demo-site " . $user . " " . quoteshellarg($v_slug),
+				$output,
+				$return_var,
+			);
 			if ($return_var === 0) {
-				$_SESSION["ok_msg"] = implode("\n", array_filter($output ?: [], fn($l) => strpos($l, "OK:") === 0)) ?: _("Demo güncellendi.");
+				$_SESSION["ok_msg"] =
+					implode("\n", array_filter($output ?: [], fn($l) => strpos($l, "OK:") === 0)) ?:
+					_("Demo güncellendi.");
 			} else {
 				$_SESSION["error_msg"] = implode("\n", $output ?: []) ?: _("Demo güncellenemedi.");
 			}
@@ -184,7 +245,11 @@ if (!empty($_POST["action"])) {
 				$_SESSION["error_msg"] = _("Geçersiz demo kimliği.");
 				break;
 			}
-			exec(HESTIA_CMD . "v-delete-demo-site " . $user . " " . quoteshellarg($v_slug), $output, $return_var);
+			exec(
+				HESTIA_CMD . "v-delete-demo-site " . $user . " " . quoteshellarg($v_slug),
+				$output,
+				$return_var,
+			);
 			if ($return_var === 0) {
 				$_SESSION["ok_msg"] = _("Demo silindi: ") . $v_slug;
 			} else {
@@ -197,13 +262,17 @@ if (!empty($_POST["action"])) {
 }
 
 // List: admins see every user's demos, regular users see their own.
-exec(HESTIA_CMD . "v-list-demo-sites " . ($v_is_admin ? "all" : $user) . " json", $output, $return_var);
+exec(
+	HESTIA_CMD . "v-list-demo-sites " . ($v_is_admin ? "all" : $user) . " json",
+	$output,
+	$return_var,
+);
 $data = json_decode(implode("", $output ?: []), true) ?: [];
 unset($output, $return_var);
 
-// GitHub repos for the add modal (admins get the org repo dropdown).
+// GitHub repos for the add modal (admins get the org repo dropdown when token is configured).
 $github_repos = [];
-if ($v_is_admin) {
+if ($v_is_admin && !empty($_SESSION["GITHUB_TOKEN_SET"])) {
 	exec(HESTIA_CMD . "v-list-github-repos json", $gh_output, $gh_return);
 	$github_repos = json_decode(implode("", $gh_output ?: []), true) ?: [];
 	unset($gh_output, $gh_return);

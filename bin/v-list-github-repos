@@ -10,7 +10,15 @@
 #                Variables & Functions                     #
 #----------------------------------------------------------#
 
-format=${1:-json}
+refresh=0
+format="json"
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--refresh) refresh=1 ;;
+		json | shell | plain) format="$1" ;;
+	esac
+	shift
+done
 
 # Includes
 # shellcheck source=/etc/hestiacp/hestia.conf
@@ -41,13 +49,47 @@ fi
 #                       Action                             #
 #----------------------------------------------------------#
 
+CACHE_DIR="/var/lib/hestia"
+CACHE="$CACHE_DIR/nexvia-github-repos-cache.json"
+CACHE_KEY_FILE="$CACHE_DIR/nexvia-github-repos-cache.key"
+CACHE_TTL=300
+cache_sig=$(printf '%s|%s' "$gh_org" "$gh_token" | sha256sum | awk '{print $1}')
+
+if [ "$format" = "json" ] && [ "$refresh" -eq 0 ] && [ -s "$CACHE" ] && [ -f "$CACHE_KEY_FILE" ]; then
+	stored_sig=$(cat "$CACHE_KEY_FILE" 2> /dev/null)
+	if [ "$stored_sig" = "$cache_sig" ]; then
+		age=$(($(date +%s) - $(stat -c %Y "$CACHE" 2> /dev/null || echo 0)))
+		if [ "$age" -lt "$CACHE_TTL" ]; then
+			IFS= read -r first_line < "$CACHE"
+			if [[ "$first_line" == "{"* ]]; then
+				cat "$CACHE"
+				exit 0
+			fi
+		fi
+	fi
+fi
+
 api_url="https://api.github.com/user/repos?per_page=100&sort=updated&affiliation=owner,organization_member"
 if [ -n "$gh_org" ]; then
 	api_url="https://api.github.com/orgs/$gh_org/repos?per_page=100&sort=updated"
 fi
 
-# Fetch from GitHub API with token
-response=$(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$gh_token" | curl -s -K - "$api_url")
+# Fetch from GitHub API with token (bounded timeouts so slow API never hangs pages)
+response=$(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$gh_token" | curl -s --connect-timeout 3 --max-time 6 -K - "$api_url")
+
+if [ -z "$response" ]; then
+	# On transient network timeout, serve stale cache if available for same credentials
+	if [ "$format" = "json" ] && [ -s "$CACHE" ] && [ -f "$CACHE_KEY_FILE" ] && [ "$(cat "$CACHE_KEY_FILE" 2> /dev/null)" = "$cache_sig" ]; then
+		cat "$CACHE"
+		exit 0
+	fi
+	if [ "$format" = "json" ]; then
+		echo '{"error": "GITHUB_API_TIMEOUT", "message": "GitHub API request timed out"}'
+	else
+		echo "ERROR: GitHub API request timed out"
+	fi
+	exit 2
+fi
 
 # Check if response is an error or array
 if echo "$response" | grep -q '"message":'; then
@@ -61,9 +103,9 @@ if echo "$response" | grep -q '"message":'; then
 fi
 
 if [ "$format" = "json" ]; then
-	# Format clean JSON output with jq or python
+	# Format clean JSON output with jq or python and update cache atomically
 	if command -v python3 &> /dev/null; then
-		echo "$response" | python3 -c '
+		formatted=$(echo "$response" | python3 -c '
 import sys, json
 try:
     repos = json.load(sys.stdin)
@@ -84,7 +126,16 @@ try:
     print(json.dumps(out, indent=4))
 except Exception as e:
     print(json.dumps({"error": str(e)}))
-'
+')
+		if [ -n "$formatted" ] && ! echo "$formatted" | grep -q '"error":'; then
+			mkdir -p "$CACHE_DIR"
+			tmp_cache="${CACHE}.tmp.$$"
+			umask 077
+			printf '%s\n' "$formatted" > "$tmp_cache"
+			mv -f "$tmp_cache" "$CACHE"
+			printf '%s\n' "$cache_sig" > "$CACHE_KEY_FILE"
+		fi
+		printf '%s\n' "$formatted"
 	else
 		echo "$response"
 	fi

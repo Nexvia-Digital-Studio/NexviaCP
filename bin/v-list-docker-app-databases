@@ -14,14 +14,16 @@
 #----------------------------------------------------------#
 
 refresh=0
+cached_only=0
 format="json"
-if [ "$1" = "--refresh" ]; then
-	refresh=1
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--refresh) refresh=1 ;;
+		--cached) cached_only=1 ;;
+		json | plain) format="$1" ;;
+	esac
 	shift
-fi
-if [ "$1" = "json" ] || [ "$1" = "plain" ]; then
-	format="$1"
-fi
+done
 
 # Includes
 # shellcheck source=/etc/hestiacp/hestia.conf
@@ -40,17 +42,58 @@ mkdir -p "$CACHE_DIR"
 #                       Action                             #
 #----------------------------------------------------------#
 
-# serialize concurrent invocations (sidebar + pages fire these together)
-exec 8>"$LOCK"
-flock 8
+CACHE_TTL=120
 
-if [ "$refresh" -eq 0 ] && [ -s "$CACHE" ]; then
-	age=$(( $(date +%s) - $(stat -c %Y "$CACHE" 2>/dev/null || echo 0) ))
-	if [ "$age" -lt 45 ] && python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$CACHE" 2>/dev/null; then
+is_valid_json_cache() {
+	[ -s "$1" ] || return 1
+	local first_line=""
+	IFS= read -r first_line < "$1" || return 1
+	[[ "$first_line" == "{"* ]]
+}
+
+# Fast non-blocking path for sidebar counters (--cached): serve existing cache
+# immediately (stale-while-revalidate) without acquiring flock or running docker.
+if [ "$cached_only" -eq 1 ] && [ "$refresh" -eq 0 ]; then
+	if is_valid_json_cache "$CACHE"; then
+		age=$(($(date +%s) - $(stat -c %Y "$CACHE" 2> /dev/null || echo 0)))
 		if [ "$format" = "json" ]; then
 			cat "$CACHE"
 		else
-			python3 - "$CACHE" <<'PYEOF'
+			python3 - "$CACHE" << 'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print("APP            DATABASE                    TYPE     DISK      OWNERS")
+print("-------------  --------------------------  -------  --------  ---------")
+for k, v in d.items():
+	print(f"{v['APP']:<13}  {v['DATABASE']:<26}  {v['TYPE']:<7}  {v['DISK']:<8}  {v['OWNER']}")
+PYEOF
+		fi
+		if [ "$age" -ge "$CACHE_TTL" ]; then
+			("$0" json > /dev/null 2>&1 < /dev/null &)
+		fi
+		exit 0
+	fi
+	if ! command -v docker > /dev/null 2>&1 || [ ! -d "$HESTIA/data/docker-apps" ]; then
+		[ "$format" = "json" ] && echo "{}"
+		exit 0
+	fi
+	# Cold cache on sidebar: return empty immediately and warm cache asynchronously
+	[ "$format" = "json" ] && echo "{}"
+	("$0" json > /dev/null 2>&1 < /dev/null &)
+	exit 0
+fi
+
+# serialize concurrent invocations (sidebar + pages fire these together)
+exec 8> "$LOCK"
+flock 8
+
+if [ "$refresh" -eq 0 ] && is_valid_json_cache "$CACHE"; then
+	age=$(($(date +%s) - $(stat -c %Y "$CACHE" 2> /dev/null || echo 0)))
+	if [ "$age" -lt "$CACHE_TTL" ]; then
+		if [ "$format" = "json" ]; then
+			cat "$CACHE"
+		else
+			python3 - "$CACHE" << 'PYEOF'
 import json, os, sys
 d = json.load(open(sys.argv[1]))
 print("APP            DATABASE                    TYPE     DISK      OWNERS")
@@ -63,7 +106,7 @@ PYEOF
 	fi
 fi
 
-if ! command -v docker >/dev/null 2>&1 || [ ! -d "$HESTIA/data/docker-apps" ]; then
+if ! command -v docker > /dev/null 2>&1 || [ ! -d "$HESTIA/data/docker-apps" ]; then
 	[ "$format" = "json" ] && echo "{}"
 	exit 0
 fi
@@ -81,33 +124,33 @@ for acf in "$HESTIA/data/docker-apps"/*/app.conf; do
 	while IFS='|' read -r cname image csvc; do
 		[ -n "$cname" ] || continue
 		case "$image" in
-			postgres* )
+			postgres*)
 				# local socket inside the container trusts the postgres user
 				while IFS='|' read -r dbname dbbytes dbpretty; do
 					[ -n "$dbname" ] || continue
 					[ "$dbname" = "postgres" ] && continue
 					echo "$dapp|$csvc|$cname|$dbname|pgsql|$dbbytes|$dbpretty|$owners" >> "$tmp_rows"
-				done < <(docker exec "$cname" psql -U postgres -tAc \
-					"SELECT datname||'|'||pg_database_size(datname)||'|'||pg_size_pretty(pg_database_size(datname)) FROM pg_database WHERE NOT datistemplate" 2>/dev/null | grep -v '^\s*$')
+				done < <(timeout 5 docker exec "$cname" psql -U postgres -tAc \
+					"SELECT datname||'|'||pg_database_size(datname)||'|'||pg_size_pretty(pg_database_size(datname)) FROM pg_database WHERE NOT datistemplate" 2> /dev/null | grep -v '^\s*$')
 				;;
-			mysql*|mariadb* )
+			mysql* | mariadb*)
 				# root password is app-specific; only readable when the app
 				# exported it into the managed .env (MYSQL_ROOT_PASSWORD)
-				dbpass=$(grep -m1 '^MYSQL_ROOT_PASSWORD=' "$HESTIA/data/docker-apps/$dapp/.env" 2>/dev/null | cut -d"'" -f2 | cut -d= -f2-)
+				dbpass=$(grep -m1 '^MYSQL_ROOT_PASSWORD=' "$HESTIA/data/docker-apps/$dapp/.env" 2> /dev/null | cut -d"'" -f2 | cut -d= -f2-)
 				[ -n "$dbpass" ] || continue
 				while IFS='	' read -r dbname; do
 					[ -n "$dbname" ] || continue
-					case "$dbname" in information_schema|mysql|performance_schema|sys) continue ;; esac
+					case "$dbname" in information_schema | mysql | performance_schema | sys) continue ;; esac
 					echo "$dapp|$csvc|$cname|$dbname|mysql|0|-|$owners" >> "$tmp_rows"
-				done < <(docker exec -e MYSQL_PWD="$dbpass" "$cname" mysql -uroot -NBe "SHOW DATABASES" 2>/dev/null)
+				done < <(timeout 5 docker exec -e MYSQL_PWD="$dbpass" "$cname" mysql -uroot -NBe "SHOW DATABASES" 2> /dev/null)
 				;;
 		esac
 	done < <(docker ps --filter "label=com.docker.compose.project=nexvia-$dapp" \
-		--format '{{.Names}}|{{.Image}}|{{.Label "com.docker.compose.service"}}' 2>/dev/null)
+		--format '{{.Names}}|{{.Image}}|{{.Label "com.docker.compose.service"}}' 2> /dev/null)
 done
 
 mkdir -p "$CACHE_DIR"
-python3 - "$tmp_rows" "$CACHE" "$format" <<'PYEOF'
+python3 - "$tmp_rows" "$CACHE" "$format" << 'PYEOF'
 import json, os, sys
 
 rows = []
@@ -139,6 +182,7 @@ for app, svc, cname, dbname, dbtype, dbbytes, dbpretty, owners in rows:
 tmp = sys.argv[2] + ".tmp"
 with open(tmp, "w") as f:
     json.dump(out, f)
+os.chmod(tmp, 0o644)
 os.replace(tmp, sys.argv[2])
 
 if sys.argv[3] == "json":

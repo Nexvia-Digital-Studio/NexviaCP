@@ -148,6 +148,14 @@ function hst_add_history_log($message, $category = "System", $level = "Info", $u
 }
 
 function get_hostname() {
+	static $cached = null;
+	if ($cached !== null) {
+		return $cached;
+	}
+	if (session_status() === PHP_SESSION_ACTIVE && !empty($_SESSION["_nx_hostname"])) {
+		$cached = $_SESSION["_nx_hostname"];
+		return $cached;
+	}
 	$badValues = [
 		false,
 		null,
@@ -162,15 +170,17 @@ function get_hostname() {
 	if (in_array($ret, $badValues, true)) {
 		throw new Exception("gethostname() failed");
 	}
+	$resolved = $ret;
 	$ret2 = gethostbyname($ret);
-	if (in_array($ret2, $badValues, true)) {
-		return $ret;
+	if (!in_array($ret2, $badValues, true) && filter_var($ret2, FILTER_VALIDATE_IP)) {
+		$ret3 = gethostbyaddr($ret2);
+		$resolved = in_array($ret3, $badValues, true) ? $ret2 : $ret3;
 	}
-	$ret3 = gethostbyaddr($ret2);
-	if (in_array($ret3, $badValues, true)) {
-		return $ret2;
+	$cached = $resolved;
+	if (session_status() === PHP_SESSION_ACTIVE) {
+		$_SESSION["_nx_hostname"] = $resolved;
 	}
-	return $ret3;
+	return $resolved;
 }
 
 if (!defined("NEXVIA_VERSION")) {
@@ -196,10 +206,12 @@ function validate_ascii_email(?string $email): array {
 		return [false, _("Please enter a valid email address.")];
 	}
 	if (preg_match('/[^\x20-\x7E]/', $email)) {
-		$is_tr = (($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr");
+		$is_tr = ($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr";
 		$msg = $is_tr
 			? "E-posta adresinde Türkçe veya ASCII dışı karakter (ı, ğ, ş, ö, ü, ç vb.) kullanılamaz. Lütfen yalnızca İngilizce harfler kullanın."
-			: _("Email addresses cannot contain non-ASCII characters (e.g. ı, ğ, ş, ö, ü, ç). Please use ASCII characters only.");
+			: _(
+				"Email addresses cannot contain non-ASCII characters (e.g. ı, ğ, ş, ö, ü, ç). Please use ASCII characters only.",
+			);
 		return [false, $msg];
 	}
 	if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {

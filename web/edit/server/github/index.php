@@ -12,7 +12,7 @@ if (($_SESSION["userContext"] ?? "") !== "admin") {
 	exit();
 }
 
-$is_tr = (($_SESSION['language'] ?? '') === 'tr' || ($_SESSION['LANGUAGE'] ?? '') === 'tr');
+$is_tr = ($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr";
 
 // Action 1: Save GitHub Account
 if (!empty($_POST["save"])) {
@@ -23,7 +23,7 @@ if (!empty($_POST["save"])) {
 	// Empty input or a re-submitted mask (bullets) means "keep the stored
 	// token" — writing it through v-set-sys-github-token would clobber the
 	// real PAT with the placeholder string.
-	$token_unchanged = ($v_token_val === "" || preg_match('/^•+$/', $v_token_val));
+	$token_unchanged = $v_token_val === "" || preg_match('/^•+$/', $v_token_val);
 
 	$v_org = quoteshellarg($v_org_val);
 
@@ -31,16 +31,24 @@ if (!empty($_POST["save"])) {
 		exec(HESTIA_CMD . "v-change-sys-config-value GITHUB_ORG " . $v_org, $output, $return_var);
 	} else {
 		$v_token = quoteshellarg($v_token_val);
-		exec(HESTIA_CMD . "v-set-sys-github-token " . $v_org . " " . $v_token, $output, $return_var);
+		exec(
+			HESTIA_CMD . "v-set-sys-github-token " . $v_org . " " . $v_token,
+			$output,
+			$return_var,
+		);
 	}
 	if ($return_var == 0) {
 		$_SESSION["GITHUB_ORG"] = $v_org_val;
 		if (!$token_unchanged) {
 			$_SESSION["GITHUB_TOKEN_SET"] = true;
 		}
-		$_SESSION["ok_msg"] = $is_tr ? "GitHub entegrasyon ayarları başarıyla kaydedildi." : _("GitHub integration settings saved successfully.");
+		$_SESSION["ok_msg"] = $is_tr
+			? "GitHub entegrasyon ayarları başarıyla kaydedildi."
+			: _("GitHub integration settings saved successfully.");
 	} else {
-		$_SESSION["error_msg"] = $is_tr ? "GitHub ayarları kaydedilirken hata oluştu." : _("Error saving GitHub settings.");
+		$_SESSION["error_msg"] = $is_tr
+			? "GitHub ayarları kaydedilirken hata oluştu."
+			: _("Error saving GitHub settings.");
 	}
 	header("Location: /edit/server/github/");
 	exit();
@@ -55,9 +63,13 @@ if (!empty($_POST["save_vault"])) {
 	if (!empty($_POST["vault_key"]) && !empty($_POST["vault_value"])) {
 		exec(HESTIA_CMD . "v-set-sys-global-vault " . $v_key . " " . $v_val, $output, $return_var);
 		if ($return_var == 0) {
-			$_SESSION["ok_msg"] = $is_tr ? "Global Secret (Anahtar) güvenle kaydedildi." : _("Global secret saved securely.");
+			$_SESSION["ok_msg"] = $is_tr
+				? "Global Secret (Anahtar) güvenle kaydedildi."
+				: _("Global secret saved securely.");
 		} else {
-			$_SESSION["error_msg"] = $is_tr ? "Secret kaydedilirken hata oluştu." : _("Error saving secret.");
+			$_SESSION["error_msg"] = $is_tr
+				? "Secret kaydedilirken hata oluştu."
+				: _("Error saving secret.");
 		}
 	}
 	header("Location: /edit/server/github/");
@@ -85,9 +97,13 @@ if (!empty($_POST["save_webhook_secret"])) {
 	$v_val = quoteshellarg($v_secret_val);
 	exec(HESTIA_CMD . "v-set-sys-global-vault " . $v_key . " " . $v_val, $output, $return_var);
 	if ($return_var == 0) {
-		$_SESSION["ok_msg"] = $is_tr ? "GitHub Webhook Secret başarıyla kaydedildi." : _("GitHub Webhook Secret saved successfully.");
+		$_SESSION["ok_msg"] = $is_tr
+			? "GitHub Webhook Secret başarıyla kaydedildi."
+			: _("GitHub Webhook Secret saved successfully.");
 	} else {
-		$_SESSION["error_msg"] = $is_tr ? "Webhook Secret kaydedilirken hata oluştu." : _("Error saving Webhook Secret.");
+		$_SESSION["error_msg"] = $is_tr
+			? "Webhook Secret kaydedilirken hata oluştu."
+			: _("Error saving Webhook Secret.");
 	}
 	header("Location: /edit/server/github/");
 	exit();
@@ -97,15 +113,15 @@ if (!empty($_POST["save_webhook_secret"])) {
 exec(HESTIA_CMD . "v-list-sys-config json", $sys_output, $sys_return_var);
 $sys_config = json_decode(implode("", $sys_output), true)["config"] ?? [];
 
-$v_github_org = $sys_config["GITHUB_ORG"] ?? $_SESSION["GITHUB_ORG"] ?? "";
+$v_github_org = $sys_config["GITHUB_ORG"] ?? ($_SESSION["GITHUB_ORG"] ?? "");
 $v_github_token = $sys_config["GITHUB_TOKEN"] ?? "";
 
 $gh_status = "unconfigured";
 $gh_repos = [];
 $gh_error_detail = "";
 
-if (!empty($v_github_token)) {
-	exec(HESTIA_CMD . "v-list-github-repos json", $gh_output, $return_var);
+if (!empty($v_github_token) && $v_github_token !== "no") {
+	exec(HESTIA_CMD . "v-list-github-repos --refresh json", $gh_output, $return_var);
 	$gh_raw = implode("", $gh_output);
 	$gh_data = json_decode($gh_raw, true);
 	if ($return_var == 0 && is_array($gh_data) && !isset($gh_data["error"])) {
@@ -117,14 +133,14 @@ if (!empty($v_github_token)) {
 	}
 }
 
-$is_connected = ($gh_status === "connected");
+$is_connected = $gh_status === "connected";
 
 // Fetch Global Vault Secrets (Masked)
 $global_vault = json_decode(shell_exec(HESTIA_CMD . "v-list-sys-global-vault json"), true) ?: [];
 
 // Fetch Webhook Secret
 exec(HESTIA_CMD . "v-list-webhook-secret 2>/dev/null", $wh_secret_out, $wh_secret_rc);
-$webhook_secret = ($wh_secret_rc === 0 && !empty($wh_secret_out[0])) ? trim($wh_secret_out[0]) : "";
+$webhook_secret = $wh_secret_rc === 0 && !empty($wh_secret_out[0]) ? trim($wh_secret_out[0]) : "";
 
 // Render page
 render_page($user, $TAB, "edit_server_github");

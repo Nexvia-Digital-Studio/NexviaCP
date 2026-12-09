@@ -45,7 +45,7 @@ source_conf "$HESTIA/conf/hestia.conf"
 
 # --- Preload docker app registry: domain -> state/service/memory/uptime ---
 declare -A dck_state dck_svc dck_mem dck_up
-if [ -d "$HESTIA/data/docker-apps" ] && command -v docker >/dev/null 2>&1; then
+if [ -d "$HESTIA/data/docker-apps" ] && command -v docker > /dev/null 2>&1; then
 	# --fast: registry only (no docker calls) — safe for sidebar counters
 	if [ "$fast" -eq 1 ]; then
 		for acf in "$HESTIA/data/docker-apps"/*/app.conf; do
@@ -54,8 +54,10 @@ if [ -d "$HESTIA/data/docker-apps" ] && command -v docker >/dev/null 2>&1; then
 			dapp_state=$(grep -m1 '^STATE=' "$acf" | cut -d"'" -f2)
 			for dent in $(grep -m1 '^DOMAINS=' "$acf" | cut -d"'" -f2); do
 				[ -n "$dent" ] || continue
-				dd="${dent#*@}"; dd="${dd%%:*}"
-				dsvc="${dent#*:}"; dsvc="${dsvc%%:*}"
+				dd="${dent#*@}"
+				dd="${dd%%:*}"
+				dsvc="${dent#*:}"
+				dsvc="${dsvc%%:*}"
 				[ -n "$dd" ] || continue
 				dck_state["$dd"]="${dapp_state:-unknown}"
 				dck_svc["$dd"]="nexvia-${dapp}/${dsvc}"
@@ -64,42 +66,44 @@ if [ -d "$HESTIA/data/docker-apps" ] && command -v docker >/dev/null 2>&1; then
 			done
 		done
 	else
-	# Single docker stats call for every container: "name|mem"
-	declare -A mem_by_name
-	while IFS='|' read -r cname cmem; do
-		[ -n "$cname" ] && mem_by_name["$cname"]="${cmem%% *}"
-	done < <(docker stats --no-stream --format '{{.Name}}|{{.MemUsage}}' 2>/dev/null)
+		# Single docker stats call for every container: "name|mem"
+		declare -A mem_by_name
+		while IFS='|' read -r cname cmem; do
+			[ -n "$cname" ] && mem_by_name["$cname"]="${cmem%% *}"
+		done < <(docker stats --no-stream --format '{{.Name}}|{{.MemUsage}}' 2> /dev/null)
 
-	for acf in "$HESTIA/data/docker-apps"/*/app.conf; do
-		[ -f "$acf" ] || continue
-		dapp=$(basename "$(dirname "$acf")")
-		dapp_state=$(grep -m1 '^STATE=' "$acf" | cut -d"'" -f2)
-		# service -> container name / status via compose labels
-		declare -A name_by_svc stat_by_svc
-		while IFS='|' read -r csvc cname cstat; do
-			[ -n "$csvc" ] || continue
-			name_by_svc["$csvc"]="$cname"
-			stat_by_svc["$csvc"]="$cstat"
-		done < <(docker ps -a --filter "label=com.docker.compose.project=nexvia-$dapp" \
-			--format '{{.Label "com.docker.compose.service"}}|{{.Names}}|{{.Status}}' 2>/dev/null)
-		# registry entries: "user@domain:service:port"
-		for dent in $(grep -m1 '^DOMAINS=' "$acf" | cut -d"'" -f2); do
-			[ -n "$dent" ] || continue
-			dd="${dent#*@}"; dd="${dd%%:*}"
-			dsvc="${dent#*:}"; dsvc="${dsvc%%:*}"
-			[ -n "$dd" ] || continue
-			dck_state["$dd"]="${dapp_state:-unknown}"
-			dck_svc["$dd"]="nexvia-${dapp}/${dsvc}"
-			cn="${name_by_svc[$dsvc]}"
-			if [ -n "$cn" ] && [ -n "${mem_by_name[$cn]}" ]; then
-				dck_mem["$dd"]="${mem_by_name[$cn]}"
-			else
-				dck_mem["$dd"]="0 MB"
-			fi
-			dck_up["$dd"]="${stat_by_svc[$dsvc]:--}"
+		for acf in "$HESTIA/data/docker-apps"/*/app.conf; do
+			[ -f "$acf" ] || continue
+			dapp=$(basename "$(dirname "$acf")")
+			dapp_state=$(grep -m1 '^STATE=' "$acf" | cut -d"'" -f2)
+			# service -> container name / status via compose labels
+			declare -A name_by_svc stat_by_svc
+			while IFS='|' read -r csvc cname cstat; do
+				[ -n "$csvc" ] || continue
+				name_by_svc["$csvc"]="$cname"
+				stat_by_svc["$csvc"]="$cstat"
+			done < <(docker ps -a --filter "label=com.docker.compose.project=nexvia-$dapp" \
+				--format '{{.Label "com.docker.compose.service"}}|{{.Names}}|{{.Status}}' 2> /dev/null)
+			# registry entries: "user@domain:service:port"
+			for dent in $(grep -m1 '^DOMAINS=' "$acf" | cut -d"'" -f2); do
+				[ -n "$dent" ] || continue
+				dd="${dent#*@}"
+				dd="${dd%%:*}"
+				dsvc="${dent#*:}"
+				dsvc="${dsvc%%:*}"
+				[ -n "$dd" ] || continue
+				dck_state["$dd"]="${dapp_state:-unknown}"
+				dck_svc["$dd"]="nexvia-${dapp}/${dsvc}"
+				cn="${name_by_svc[$dsvc]}"
+				if [ -n "$cn" ] && [ -n "${mem_by_name[$cn]}" ]; then
+					dck_mem["$dd"]="${mem_by_name[$cn]}"
+				else
+					dck_mem["$dd"]="0 MB"
+				fi
+				dck_up["$dd"]="${stat_by_svc[$dsvc]:--}"
+			done
+			unset name_by_svc stat_by_svc
 		done
-		unset name_by_svc stat_by_svc
-	done
 	fi
 fi
 
@@ -123,14 +127,20 @@ for u in "${users[@]}"; do
 	fi
 
 	while IFS= read -r line || [ -n "$line" ]; do
-		domain=$(echo "$line" | grep -o "DOMAIN='[^']*'" | cut -d"'" -f2)
+		domain=""
+		if [[ "$line" =~ DOMAIN=\'([^\']*)\' ]]; then
+			domain="${BASH_REMATCH[1]}"
+		fi
 		if [ -z "$domain" ]; then
 			continue
 		fi
 
-		app_port=$(echo "$line" | grep -o "APP_BACKEND_PORT='[^']*'" | cut -d"'" -f2)
-		app_type=$(echo "$line" | grep -o "APP_TYPE='[^']*'" | cut -d"'" -f2)
-		tpl=$(echo "$line" | grep -o "TPL='[^']*'" | cut -d"'" -f2)
+		app_port=""
+		app_type=""
+		tpl=""
+		[[ "$line" =~ APP_BACKEND_PORT=\'([^\']*)\' ]] && app_port="${BASH_REMATCH[1]}"
+		[[ "$line" =~ APP_TYPE=\'([^\']*)\' ]] && app_type="${BASH_REMATCH[1]}"
+		[[ "$line" =~ TPL=\'([^\']*)\' ]] && tpl="${BASH_REMATCH[1]}"
 
 		# Check if it is a standalone API or backend app
 		if [ -n "$app_port" ] && [ "$app_port" != "%app_port%" ] || [ "$tpl" = "dotnet" ] || [ "$tpl" = "node-js" ]; then
@@ -145,21 +155,26 @@ for u in "${users[@]}"; do
 				mem_usage="${dck_mem[$domain]:-0 MB}"
 				uptime="${dck_up[$domain]:--}"
 				unit_name="${dck_svc[$domain]:-docker-app}"
-			elif systemctl is-active --quiet "$unit_name" 2>/dev/null; then
+			elif [ "$fast" -eq 1 ]; then
+				# --fast: skip live systemctl queries for cheap sidebar/count lookups
+				service_status="unknown"
+				mem_usage="-"
+				uptime="-"
+			elif systemctl is-active --quiet "$unit_name" 2> /dev/null; then
 				service_status="running"
 
 				# Gather systemd / cgroup metrics
-				raw_mem=$(systemctl show "$unit_name" --property=MemoryCurrent 2>/dev/null | cut -d= -f2)
-				if [ -n "$raw_mem" ] && [ "$raw_mem" != "[not set]" ] && [ "$raw_mem" -gt 0 ] 2>/dev/null; then
+				raw_mem=$(systemctl show "$unit_name" --property=MemoryCurrent 2> /dev/null | cut -d= -f2)
+				if [ -n "$raw_mem" ] && [ "$raw_mem" != "[not set]" ] && [ "$raw_mem" -gt 0 ] 2> /dev/null; then
 					mem_mb=$((raw_mem / 1024 / 1024))
 					mem_usage="${mem_mb} MB"
 				fi
 
-				raw_uptime=$(systemctl show "$unit_name" --property=ActiveEnterTimestamp 2>/dev/null | cut -d= -f2)
+				raw_uptime=$(systemctl show "$unit_name" --property=ActiveEnterTimestamp 2> /dev/null | cut -d= -f2)
 				if [ -n "$raw_uptime" ]; then
 					uptime="$raw_uptime"
 				fi
-			elif systemctl is-failed --quiet "$unit_name" 2>/dev/null; then
+			elif systemctl is-failed --quiet "$unit_name" 2> /dev/null; then
 				service_status="failed"
 			fi
 
@@ -175,6 +190,10 @@ for u in "${users[@]}"; do
 done
 
 if [ "$format" = "json" ]; then
+	if [ "$count" -eq 0 ]; then
+		echo "{}"
+		exit 0
+	fi
 	python3 -c '
 import sys, json
 out = {}

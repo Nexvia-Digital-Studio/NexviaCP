@@ -18,8 +18,6 @@ format=${1-shell}
 source /etc/hestiacp/hestia.conf
 # shellcheck source=/usr/local/hestia/func/main.sh
 source $HESTIA/func/main.sh
-# shellcheck source=/usr/local/hestia/conf/hestia.conf
-source $HESTIA/conf/hestia.conf
 # load config file
 source_conf "$HESTIA/conf/hestia.conf"
 
@@ -312,8 +310,8 @@ csv_list() {
 #                       Action                             #
 #----------------------------------------------------------#
 
-if [ -n "$DNS_SYSTEM" ] && command -v named >/dev/null 2>&1; then
-	version=$(named -v 2>/dev/null | awk 'NR==1{print $2}')
+if [ -n "$DNS_SYSTEM" ] && [ "$DNS_SYSTEM" != "no" ] && command -v named > /dev/null 2>&1; then
+	version=$(named -v 2> /dev/null | awk 'NR==1{print $2}')
 	if [ -n "$version" ] && version_ge '9.16.18' $version; then
 		SUPPORT_DNSSEC="no"
 	else

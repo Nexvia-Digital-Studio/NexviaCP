@@ -12,18 +12,26 @@ if (($_SESSION["userContext"] ?? "") !== "admin") {
 	exit();
 }
 
-$is_tr = (($_SESSION['language'] ?? '') === 'tr' || ($_SESSION['LANGUAGE'] ?? '') === 'tr');
+$is_tr = ($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr";
 
 // Action: Restart API / Backend App
 if (!empty($_GET["restart"]) && !empty($_GET["domain"]) && !empty($_GET["user"])) {
 	if (verify_csrf($_GET)) {
 		$v_domain = quoteshellarg($_GET["domain"]);
 		$v_user = quoteshellarg($_GET["user"]);
-		exec(HESTIA_CMD . "v-restart-web-domain-app " . $v_user . " " . $v_domain, $output, $return_var);
+		exec(
+			HESTIA_CMD . "v-restart-web-domain-app " . $v_user . " " . $v_domain,
+			$output,
+			$return_var,
+		);
 		if ($return_var == 0) {
-			$_SESSION["ok_msg"] = $is_tr ? "Servis başarıyla yeniden başlatıldı." : _("Service restarted successfully");
+			$_SESSION["ok_msg"] = $is_tr
+				? "Servis başarıyla yeniden başlatıldı."
+				: _("Service restarted successfully");
 		} else {
-			$_SESSION["error_msg"] = $is_tr ? "Servis başlatılırken hata oluştu." : _("Error restarting service");
+			$_SESSION["error_msg"] = $is_tr
+				? "Servis başlatılırken hata oluştu."
+				: _("Error restarting service");
 		}
 		header("Location: /list/api/");
 		exit();
@@ -40,11 +48,32 @@ if (!empty($_POST["deploy_repo"])) {
 		$v_mode = quoteshellarg($_POST["deploy_mode"] ?? "api");
 
 		if (!empty($_POST["deploy_domain"]) && !empty($_POST["deploy_repo_name"])) {
-			exec(HESTIA_CMD . "v-deploy-github-repo " . $v_user . " " . $v_domain . " " . $v_repo . " " . $v_branch . " " . $v_mode, $output, $return_var);
+			exec(
+				HESTIA_CMD .
+					"v-deploy-github-repo " .
+					$v_user .
+					" " .
+					$v_domain .
+					" " .
+					$v_repo .
+					" " .
+					$v_branch .
+					" " .
+					$v_mode,
+				$output,
+				$return_var,
+			);
 			if ($return_var == 0) {
-				$_SESSION["ok_msg"] = ($is_tr ? "API servisi başarıyla kuruldu ve canlıya alındı: " : _("API service deployed successfully: ")) . "https://" . $_POST["deploy_domain"];
+				$_SESSION["ok_msg"] =
+					($is_tr
+						? "API servisi başarıyla kuruldu ve canlıya alındı: "
+						: _("API service deployed successfully: ")) .
+					"https://" .
+					$_POST["deploy_domain"];
 			} else {
-				$_SESSION["error_msg"] = ($is_tr ? "Dağıtım hatası: " : _("Deployment error: ")) . implode(" ", array_slice($output, -3));
+				$_SESSION["error_msg"] =
+					($is_tr ? "Dağıtım hatası: " : _("Deployment error: ")) .
+					implode(" ", array_slice($output, -3));
 			}
 		}
 		header("Location: /list/api/");
@@ -55,10 +84,14 @@ if (!empty($_POST["deploy_repo"])) {
 // Fetch Running Backend Apps / Standalone APIs
 exec(HESTIA_CMD . "v-list-web-domain-apps json", $app_output, $return_var);
 $api_services = json_decode(implode("", $app_output), true) ?: [];
+$GLOBALS["_nx_web_domain_apps"] = $api_services;
 
-// Fetch GitHub Repositories
-exec(HESTIA_CMD . "v-list-github-repos json", $gh_output, $return_var);
-$github_repos = json_decode(implode("", $gh_output), true) ?: [];
+// Fetch GitHub Repositories (only when a token is configured)
+$github_repos = [];
+if (!empty($_SESSION["GITHUB_TOKEN_SET"])) {
+	exec(HESTIA_CMD . "v-list-github-repos json", $gh_output, $return_var);
+	$github_repos = json_decode(implode("", $gh_output), true) ?: [];
+}
 
 // Fetch Users List
 exec(HESTIA_CMD . "v-list-users json", $u_output, $return_var);
