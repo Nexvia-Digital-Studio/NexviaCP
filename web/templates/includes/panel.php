@@ -702,6 +702,18 @@ try {
 				<span><i class="fas fa-right-left"></i> <?= tohtml($nx_bw_used) ?> / <?= tohtml($nx_bw_quota) ?></span>
 			</div>
 
+			<!-- Instant Light / Dark Theme Toggle -->
+			<button
+				type="button"
+				class="nx-topbar-icon-btn nx-theme-toggle"
+				data-toggle-theme
+				title="<?= $nx_tr("Switch Light / Dark theme", "Açık / Koyu tema değiştir") ?>"
+				aria-label="<?= $nx_tr("Switch Light / Dark theme", "Açık / Koyu tema değiştir") ?>"
+			>
+				<i class="fas fa-sun nx-theme-icon-light"></i>
+				<i class="fas fa-moon nx-theme-icon-dark"></i>
+			</button>
+
 			<!-- Notifications Popover (preserves Alpine.js x-data="notifications") -->
 			<?php
 			$impersonatingAdmin = $_SESSION["userContext"] === "admin" && ($_SESSION["look"] !== "" && $user == "admin");

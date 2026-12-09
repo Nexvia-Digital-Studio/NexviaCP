@@ -1,31 +1,39 @@
-<div class="login">
-	<a href="/" class="u-block u-mb40">
-		<img src="/images/logo.webp" alt="<?= tohtml($_SESSION["APP_NAME"]) ?>" width="100" height="120">
-	</a>
-	<form method="get" action="/reset/">
+<?php
+$nx_auth_step = 0;
+require $_SERVER["HESTIA"] . "/web/templates/includes/login-shell-start.php";
+?>
+<form method="get" action="/reset/" class="nx-auth-form">
+	<div class="nx-auth-head">
 		<h1 class="login-title">
-			<?= tohtml( _("Forgot Password")) ?>
+			<?= tohtml(_("Forgot Password")) ?>
 		</h1>
-		<?php if (!empty($error)) { ?>
-			<p class="error"><?= tohtml($error) ?></p>
-		<?php } ?>
-		<p class="inline-success u-mb10">
-			<?= tohtml( _("Password reset code has been sent to your email address")) ?>
-		</p>
-		<div class="u-mb20">
-			<input type="hidden" name="action" value="confirm">
-			<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
-			<input type="hidden" name="user" value="<?= tohtml($_GET["user"]) ?>">
-			<label for="code" class="form-label"><?= tohtml( _("Reset Code")) ?></label>
-			<input type="text" class="form-control" name="code" id="code" required autofocus>
+	</div>
+	<?php if (!empty($error)) { ?>
+		<p class="error nx-auth-error"><i class="fas fa-circle-exclamation"></i><span><?= tohtml($error) ?></span></p>
+	<?php } ?>
+	<p class="inline-success nx-auth-success">
+		<i class="fas fa-circle-check"></i>
+		<span><?= tohtml(_("Password reset code has been sent to your email address")) ?></span>
+	</p>
+	<div class="nx-auth-field">
+		<input type="hidden" name="action" value="confirm">
+		<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
+		<input type="hidden" name="user" value="<?= tohtml($_GET["user"] ?? "") ?>">
+		<label for="code" class="form-label"><?= tohtml(_("Reset Code")) ?></label>
+		<div class="nx-input-wrap">
+			<i class="fas fa-key nx-input-icon" aria-hidden="true"></i>
+			<input type="text" class="form-control u-text-mono" name="code" id="code" required autofocus>
 		</div>
-		<div class="u-side-by-side">
-			<button type="submit" class="button">
-				<?= tohtml( _("Confirm")) ?>
-			</button>
-			<a href="/reset/" class="button button-secondary">
-				<?= tohtml( _("Back")) ?>
-			</a>
-		</div>
-	</form>
-</div>
+	</div>
+	<div class="nx-auth-actions">
+		<button type="submit" class="button nx-auth-submit">
+			<span><?= tohtml(_("Confirm")) ?></span>
+			<i class="fas fa-check"></i>
+		</button>
+		<a href="/reset/" class="button button-secondary nx-auth-back">
+			<i class="fas fa-arrow-left"></i>
+			<span><?= tohtml(_("Back")) ?></span>
+		</a>
+	</div>
+</form>
+<?php require $_SERVER["HESTIA"] . "/web/templates/includes/login-shell-end.php"; ?>

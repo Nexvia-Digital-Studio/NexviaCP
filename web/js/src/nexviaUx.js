@@ -412,6 +412,7 @@ function getPageRowIcon() {
 	if (cls.contains('page-backup')) return 'fa-box-archive';
 	if (cls.contains('page-api_services') || cls.contains('page-api')) return 'fa-bolt';
 	if (cls.contains('page-docker')) return 'fa-cubes';
+	if (cls.contains('page-demo')) return 'fa-flask';
 	if (cls.contains('page-server')) return 'fa-microchip';
 	if (cls.contains('page-firewall')) return 'fa-shield-halved';
 	if (cls.contains('page-ip')) return 'fa-network-wired';
@@ -528,8 +529,48 @@ function enhanceDataTables() {
 	});
 }
 
+function initThemeToggle() {
+	const applyTheme = (theme) => {
+		document.documentElement.setAttribute('data-theme', theme);
+		const darkLink = document.querySelector('link[href*="/css/themes/dark.min.css"]');
+		if (darkLink) {
+			darkLink.disabled = theme !== 'dark';
+		}
+		try {
+			localStorage.setItem('nx_theme', theme);
+		} catch (_e) {}
+	};
+
+	document.querySelectorAll('[data-toggle-theme]').forEach((btn) => {
+		btn.addEventListener('click', () => {
+			const current = document.documentElement.getAttribute('data-theme') || 'default';
+			applyTheme(current === 'dark' ? 'default' : 'dark');
+		});
+	});
+}
+
+function initPasswordToggles() {
+	document.querySelectorAll('[data-toggle-password]').forEach((btn) => {
+		btn.addEventListener('click', () => {
+			const targetId = btn.getAttribute('data-toggle-password');
+			const input = targetId ? document.getElementById(targetId) : null;
+			if (!input) return;
+			const reveal = input.type === 'password';
+			input.type = reveal ? 'text' : 'password';
+			const icon = btn.querySelector('i');
+			if (icon) {
+				icon.classList.toggle('fa-eye', !reveal);
+				icon.classList.toggle('fa-eye-slash', reveal);
+			}
+			input.focus();
+		});
+	});
+}
+
 export default function initNexviaUx() {
 	window.nexviaToast = showNexviaToast;
+	initThemeToggle();
+	initPasswordToggles();
 	initSidebar();
 	enhanceWorkspaceLayout();
 	enhanceDataTables();
