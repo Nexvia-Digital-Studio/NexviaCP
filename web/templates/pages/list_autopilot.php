@@ -70,6 +70,23 @@ $sev_tone = static function (string $s): string {
 			"cve" => __tr("CVE scan", "CVE taraması"),
 			"maintenance" => __tr("Maintenance", "Sistem bakımı"),
 		];
+		$engine_names = [
+			"v-ddos-guard" => __tr("DDoS Shield", "DDoS kalkanı"),
+			"v-monitor-sys-healing" => __tr("Self-healing", "Oto-onarım"),
+			"v-tune-sys-resources" => __tr("Resource tuning", "Kaynak yönetimi"),
+			"v-collect-domain-metrics" => __tr("Traffic measurement", "Trafik ölçümü"),
+			"v-detect-domain-anomalies" => __tr("Anomaly detection", "Anomali tespiti"),
+			"v-check-sys-certs" => __tr("SSL check", "SSL kontrolü"),
+			"v-check-sys-cves" => __tr("CVE scan", "CVE taraması"),
+		];
+		$engine_statuses = [
+			"ok" => __tr("Completed", "Tamamlandı"),
+			"error" => __tr("Failed", "Başarısız"),
+			"missing" => __tr("Command missing", "Komut bulunamadı"),
+			"timeout" => __tr("Timed out", "Zaman aşımı"),
+			"skipped" => __tr("Another run was already active", "Başka bir tur çalışıyordu"),
+			"dry_run" => __tr("Preview", "Önizleme"),
+		];
 		$job_statuses = [
 			"queued" => __tr("Queued", "Sırada"),
 			"running" => __tr("In progress", "Sürüyor"),
@@ -89,6 +106,22 @@ $sev_tone = static function (string $s): string {
 						<?= htmlspecialchars($job_names[$job["name"]] ?? $job["name"]) ?>
 						· <strong><?= htmlspecialchars($job_statuses[$job["status"]] ?? $job["status"]) ?></strong>
 						· <?= (new DateTimeImmutable("@" . (int) ($job["finished_at"] ?? $job["started_at"])))->setTimezone(new DateTimeZone("Europe/Istanbul"))->format("d.m H:i") ?>
+						<?php if (!empty($job["engines"])): ?>
+							<details <?= $job["status"] === "partial" ? "open" : "" ?>>
+								<summary><?= __tr("Individual checks", "Alt kontroller") ?></summary>
+								<ul>
+									<?php foreach ($job["engines"] as $engine): ?>
+										<li>
+											<?= htmlspecialchars($engine_names[$engine["script"]] ?? $engine["script"]) ?>
+											· <?= htmlspecialchars($engine_statuses[$engine["status"]] ?? $engine["status"]) ?>
+											<?php if (!empty($engine["rc"])): ?>
+												· <?= __tr("Exit code", "Çıkış kodu") ?> <?= (int) $engine["rc"] ?>
+											<?php endif; ?>
+										</li>
+									<?php endforeach; ?>
+								</ul>
+							</details>
+						<?php endif; ?>
 					</li>
 				<?php endforeach; ?>
 			</ul>
