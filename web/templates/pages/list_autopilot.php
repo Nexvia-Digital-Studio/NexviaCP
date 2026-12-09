@@ -361,8 +361,21 @@ $sev_tone = static function (string $s): string {
 						<p><?= __tr("Watches bin/, func/, lib/, web/, /etc/nginx, /etc/cron.d, systemd + OS & PHP CVEs.", "bin/, func/, lib/, web/, /etc/nginx, /etc/cron.d, systemd bütünlüğü + OS ve PHP CVE taraması.") ?></p>
 					</div>
 				</div>
+				<?php
+				$aide_st = strtolower((string) ($aide["status"] ?? "unconfigured"));
+				$aide_labels = [
+					"unconfigured" => __tr("NOT INSTALLED", "KURULU DEĞİL"),
+					"initializing" => __tr("INDEXING IN PROGRESS...", "HAZIRLANIYOR (TARANIYOR)..."),
+					"baseline_ready" => __tr("BASELINE READY", "TEMEL HAZIR"),
+					"pending_init" => __tr("PENDING INIT", "İLK KURULUM BEKLİYOR"),
+					"clean" => __tr("CLEAN", "TEMİZ"),
+					"ok" => __tr("CLEAN", "TEMİZ"),
+					"changed" => __tr("DRIFT DETECTED", "DEĞİŞİKLİK TESPİT EDİLDİ"),
+				];
+				$aide_label = $aide_labels[$aide_st] ?? strtoupper($aide_st);
+				?>
 				<div class="nx-ap-meta-row">
-					<span>AIDE: <strong><?= !empty($aide["installed"]) ? htmlspecialchars(strtoupper((string) ($aide["status"] ?? "OK"))) : __tr("NOT INSTALLED", "KURULU DEĞİL") ?></strong></span>
+					<span>AIDE: <strong><?= htmlspecialchars($aide_label) ?></strong></span>
 					<span><?= __tr("Drift:", "Sapma:") ?> <strong>+<?= (int) ($aide["added"] ?? 0) ?> / ~<?= (int) ($aide["changed"] ?? 0) ?> / -<?= (int) ($aide["removed"] ?? 0) ?></strong></span>
 					<span><?= __tr("OS Security Updates:", "OS Güvenlik Yaması:") ?> <strong><?= (int) ($cves["security_updates_count"] ?? 0) ?></strong></span>
 					<span><?= __tr("Vulnerable PHP:", "Açıklı PHP:") ?> <strong><?= (int) ($cves["php_vulnerable_count"] ?? 0) ?></strong></span>
