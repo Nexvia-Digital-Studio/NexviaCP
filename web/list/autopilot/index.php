@@ -21,6 +21,12 @@ if (!in_array($active_tab, $valid_tabs, true)) {
 
 $redirect_url = "/list/autopilot/?tab=" . urlencode($active_tab);
 
+// Detached background launcher: prevents long-running root tasks (AIDE, maintenance, CVE, cycle)
+// from holding PHP's exclusive session file lock and freezing all browser tabs.
+$launch_bg = static function (string $cmd): void {
+	exec("nohup " . $cmd . " >/dev/null 2>&1 </dev/null &");
+};
+
 // ---------------------------------------------------------------------------
 // POST Action Handlers (All CSRF-verified + PRG redirect)
 // ---------------------------------------------------------------------------
@@ -106,13 +112,15 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 			? $_POST["cycle"]
 			: "normal";
 		$dry = !empty($_POST["dry_run"]) ? " --dry-run" : "";
-		exec(HESTIA_CMD . "v-autopilot run --cycle " . quoteshellarg($cycle) . $dry, $out, $rc);
-		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
-			$rc === 0
-				? __tr("Autopilot cycle completed: ", "Otopilot döngüsü tamamlandı: ") .
-					strtoupper($cycle) .
-					($dry ? " (Dry-Run)" : "")
-				: implode(" ", $out);
+		$launch_bg(HESTIA_CMD . "v-autopilot run --cycle " . quoteshellarg($cycle) . $dry);
+		$_SESSION["ok_msg"] =
+			__tr(
+				"Autopilot cycle started in background: ",
+				"Otopilot döngüsü arka planda başlatıldı: ",
+			) .
+			strtoupper($cycle) .
+			($dry ? " (Dry-Run)" : "");
+		session_write_close();
 		header("Location: " . $redirect_url);
 		exit();
 	}
@@ -359,40 +367,42 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
 	if ($act === "aide_check" || $act === "aide_rebaseline" || $act === "aide_setup") {
 		if ($act === "aide_check") {
-			exec(HESTIA_CMD . "v-run-sys-aide-check", $out, $rc);
+			$launch_bg(HESTIA_CMD . "v-run-sys-aide-check");
+			$_SESSION["ok_msg"] = __tr(
+				"AIDE integrity check started in background. Refresh in 1–2 minutes to see results.",
+				"AIDE dosya bütünlüğü taraması arka planda başlatıldı. Sonuçlar için 1–2 dakika sonra sayfayı yenileyin.",
+			);
 		} elseif ($act === "aide_rebaseline") {
-			exec(HESTIA_CMD . "v-add-sys-aide reinit", $out, $rc);
+			$launch_bg(HESTIA_CMD . "v-add-sys-aide reinit");
+			$_SESSION["ok_msg"] = __tr(
+				"AIDE baseline rebuild started in background (takes 2–5 min; panel stays responsive).",
+				"AIDE yeni temel veritabanı oluşturma arka planda başlatıldı (2–5 dk sürer; paneli normal kullanabilirsiniz).",
+			);
 		} else {
-			exec(HESTIA_CMD . "v-add-sys-aide", $out, $rc);
+			$launch_bg(HESTIA_CMD . "v-add-sys-aide");
+			$_SESSION["ok_msg"] = __tr(
+				"AIDE installation & initial hash indexing started in background (takes 2–5 min; panel stays responsive).",
+				"AIDE kurulumu ve ilk dosya özetleme arka planda başlatıldı (2–5 dk sürer; paneli normal kullanabilirsiniz).",
+			);
 		}
-		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
-			$rc === 0
-				? __tr(
-					"AIDE integrity operation completed.",
-					"AIDE dosya bütünlüğü işlemi tamamlandı.",
-				)
-				: htmlspecialchars(implode(" ", array_slice($out, -3)));
+		session_write_close();
 		header("Location: /list/autopilot/?tab=security");
 		exit();
 	}
 
 	if ($act === "cve_rescan") {
 		$upd = !empty($_POST["refresh_apt"]) ? "--update" : "";
-		exec(
+		$launch_bg(
 			HESTIA_CMD .
 				"v-check-sys-cves " .
 				($upd !== "" ? quoteshellarg($upd) . " " : "") .
 				"json",
-			$out,
-			$rc,
 		);
-		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
-			$rc === 0
-				? __tr(
-					"CVE & PHP security audit refreshed.",
-					"CVE ve PHP güvenlik taraması güncellendi.",
-				)
-				: implode(" ", $out);
+		$_SESSION["ok_msg"] = __tr(
+			"CVE & PHP security audit started in background. Refresh shortly.",
+			"CVE ve PHP güvenlik taraması arka planda başlatıldı. Kısa süre sonra sayfayı yenileyin.",
+		);
+		session_write_close();
 		header("Location: /list/autopilot/?tab=security");
 		exit();
 	}
@@ -644,11 +654,12 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 	if ($act === "run_maintenance") {
 		$sec = !empty($_POST["security_updates"]) ? " --security-updates" : "";
 		$keep_cache = !empty($_POST["skip_cache_purge"]) ? " --skip-cache-purge" : "";
-		exec(HESTIA_CMD . "v-run-sys-maintenance" . $sec . $keep_cache . " json", $out, $rc);
-		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
-			$rc === 0
-				? __tr("System maintenance pass completed.", "Sistem bakım turu tamamlandı.")
-				: implode(" ", $out);
+		$launch_bg(HESTIA_CMD . "v-run-sys-maintenance" . $sec . $keep_cache . " json");
+		$_SESSION["ok_msg"] = __tr(
+			"System maintenance pass started in background. Refresh in a minute for the report.",
+			"Sistem bakım turu arka planda başlatıldı. Rapor için bir dakika sonra sayfayı yenileyin.",
+		);
+		session_write_close();
 		header("Location: /list/autopilot/?tab=operations");
 		exit();
 	}
@@ -805,9 +816,8 @@ $services_data = [];
 $docker_apps = [];
 $slow_queries_data = [];
 $anomalies_data = [];
-$anom_period = in_array($_GET["period"] ?? "7d", ["24h", "7d", "30d", "90d", "all"], true)
-	? $_GET["period"]
-	: "7d";
+$raw_period = (string) ($_GET["period"] ?? "7d");
+$anom_period = in_array($raw_period, ["24h", "7d", "30d", "90d", "all"], true) ? $raw_period : "7d";
 $heartbeat_status = "";
 $certs_data = [];
 $maintenance_data = [];

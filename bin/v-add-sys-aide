@@ -106,16 +106,16 @@ mkdir -p "$DATA_DIR"
 AIDE_RULES='
 # BEGIN NexviaCP AIDE (managed block, do not edit)
 # NexviaCP file-integrity watch rules (managed by v-add-sys-aide)
-NEXVIACP_CONTENT = p+i+n+u+g+sha256
+NexviaContent = p+i+n+u+g+sha256
 
-/usr/local/hestia/bin  NEXVIACP_CONTENT
-/usr/local/hestia/func NEXVIACP_CONTENT
-/usr/local/hestia/lib  NEXVIACP_CONTENT
-/usr/local/hestia/web  NEXVIACP_CONTENT
-/etc/nginx             NEXVIACP_CONTENT
-/etc/hestiacp          NEXVIACP_CONTENT
-/etc/cron.d            NEXVIACP_CONTENT
-/etc/systemd/system    NEXVIACP_CONTENT
+/usr/local/hestia/bin  NexviaContent
+/usr/local/hestia/func NexviaContent
+/usr/local/hestia/lib  NexviaContent
+/usr/local/hestia/web  NexviaContent
+/etc/nginx             NexviaContent
+/etc/hestiacp          NexviaContent
+/etc/cron.d            NexviaContent
+/etc/systemd/system    NexviaContent
 # END NexviaCP AIDE'
 
 deployed="none"
