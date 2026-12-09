@@ -4295,6 +4295,51 @@ body.page-reset2fa .app {
 	color: var(--nx-text-heading);
 }
 
+.nx-ap-filter-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 14px 18px;
+}
+
+.nx-ap-filter-form {
+	margin: 0;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.nx-ap-filter-field {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--nx-text-heading);
+}
+
+.nx-ap-filter-field select {
+	min-width: 240px;
+}
+
+.nx-ap-chart-box {
+	position: relative;
+	height: 260px;
+	width: 100%;
+}
+
+.nx-ap-domain-link {
+	color: var(--color-text-link);
+	text-decoration: none;
+	font-weight: 600;
+}
+
+.nx-ap-domain-link:hover {
+	text-decoration: underline;
+}
+
 /* Reduced Motion Accessibility
    ========================================================================== */
 

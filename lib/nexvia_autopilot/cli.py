@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
+from .analytics import build_analytics
 from .correlator import build_unified_status, correlate_and_react
 from .executor import (
     approve_queued_action,
@@ -182,6 +183,10 @@ def _build_parser() -> argparse.ArgumentParser:
     sp_not.add_argument("message")
     sp_not.add_argument("--tag", default="autopilot")
 
+    sp_ana = sub.add_parser("analytics", help="Return global or per-domain statistical analytics JSON")
+    sp_ana.add_argument("--domain", default="all")
+    sp_ana.add_argument("--period", default="24h", choices=["1h", "24h", "7d", "30d"])
+
     return p
 
 
@@ -295,6 +300,11 @@ def main(argv: List[str] | None = None) -> int:
 
         if args.cmd == "notify":
             res = notify_unified(args.level, args.title, args.message, event_tag=args.tag)
+            print(json.dumps(res, ensure_ascii=False))
+            return 0
+
+        if args.cmd == "analytics":
+            res = build_analytics(domain=args.domain, period=args.period)
             print(json.dumps(res, ensure_ascii=False))
             return 0
 

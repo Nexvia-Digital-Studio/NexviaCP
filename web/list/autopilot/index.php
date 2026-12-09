@@ -13,7 +13,15 @@ if ($_SESSION["userContext"] !== "admin") {
 }
 
 $is_tr = ($_SESSION["language"] ?? ($_SESSION["LANGUAGE"] ?? "")) === "tr";
-$valid_tabs = ["overview", "security", "healing", "resources", "anomalies", "operations"];
+$valid_tabs = [
+	"overview",
+	"analytics",
+	"security",
+	"healing",
+	"resources",
+	"anomalies",
+	"operations",
+];
 $active_tab = strtolower(trim((string) ($_GET["tab"] ?? ($_POST["active_tab"] ?? "overview"))));
 if (!in_array($active_tab, $valid_tabs, true)) {
 	$active_tab = "overview";
@@ -338,6 +346,39 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 					: implode(" ", $out);
 		}
 		header("Location: /list/autopilot/?tab=security");
+		exit();
+	}
+
+	if ($act === "ban_ip_quick") {
+		$ip = trim((string) ($_POST["ban_ip"] ?? ""));
+		$chain = trim((string) ($_POST["ban_chain"] ?? "WEB"));
+		$ret_dom = trim((string) ($_POST["analytics_domain"] ?? "all"));
+		$ret_per = trim((string) ($_POST["analytics_period"] ?? "24h"));
+		if ($ip !== "" && filter_var($ip, FILTER_VALIDATE_IP)) {
+			exec(
+				HESTIA_CMD .
+					"v-add-firewall-ban " .
+					quoteshellarg($ip) .
+					" " .
+					quoteshellarg($chain),
+				$out,
+				$rc,
+			);
+			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+				$rc === 0
+					? __tr("IP banned in firewall: ", "IP güvenlik duvarında yasaklandı: ") .
+						htmlspecialchars($ip)
+					: implode(" ", $out);
+		} else {
+			$_SESSION["error_msg"] = __tr("Invalid IP address.", "Geçersiz IP adresi.");
+		}
+		session_write_close();
+		header(
+			"Location: /list/autopilot/?tab=analytics&domain=" .
+				urlencode($ret_dom) .
+				"&period=" .
+				urlencode($ret_per),
+		);
 		exit();
 	}
 
@@ -818,12 +859,30 @@ $slow_queries_data = [];
 $anomalies_data = [];
 $raw_period = (string) ($_GET["period"] ?? "7d");
 $anom_period = in_array($raw_period, ["24h", "7d", "30d", "90d", "all"], true) ? $raw_period : "7d";
+$analytics_domain = preg_replace("/[^a-zA-Z0-9._-]/", "", (string) ($_GET["domain"] ?? "all"));
+if ($analytics_domain === "") {
+	$analytics_domain = "all";
+}
+$raw_aperiod = (string) ($_GET["period"] ?? "24h");
+$analytics_period = in_array($raw_aperiod, ["1h", "24h", "7d", "30d"], true) ? $raw_aperiod : "24h";
+$analytics_data = [];
 $heartbeat_status = "";
 $certs_data = [];
 $maintenance_data = [];
 $notify_channels = [];
 
-if ($active_tab === "security") {
+if ($active_tab === "analytics") {
+	exec(
+		HESTIA_CMD .
+			"v-autopilot analytics --domain " .
+			quoteshellarg($analytics_domain) .
+			" --period " .
+			quoteshellarg($analytics_period),
+		$o_ana,
+		$r_ana,
+	);
+	$analytics_data = json_decode(implode("\n", $o_ana), true) ?: [];
+} elseif ($active_tab === "security") {
 	exec(HESTIA_CMD . "v-list-sys-security-threats all json", $o_sec, $r_sec);
 	$security_data = json_decode(implode("", $o_sec), true) ?: [];
 	exec(HESTIA_CMD . "v-set-sys-global-whitelist list", $o_wl, $r_wl);

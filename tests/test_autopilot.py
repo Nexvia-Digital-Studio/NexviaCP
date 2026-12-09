@@ -18,6 +18,7 @@ LIB_DIR = REPO_ROOT / "lib"
 if str(LIB_DIR) not in sys.path:
     sys.path.insert(0, str(LIB_DIR))
 
+from nexvia_autopilot.analytics import build_analytics
 from nexvia_autopilot.correlator import build_unified_status, compute_scores, correlate_and_react
 from nexvia_autopilot.executor import (
     approve_queued_action,
@@ -269,6 +270,45 @@ class TestAutopilotCore(unittest.TestCase):
         self.assertIn("attack_lock_capped", res["REASONS"])
         self.assertTrue(res["ATTACK_LOCKED"])
         clear_attack_lock("victim.test")
+
+    def test_analytics_global_and_domain_filtered(self) -> None:
+        gov_dir = Path(self._tmp.name) / "gov"
+        log_dir = Path(self._tmp.name) / "logs"
+        anom_dir = Path(self._tmp.name) / "anom"
+        gov_dir.mkdir(parents=True, exist_ok=True)
+        log_dir.mkdir(parents=True, exist_ok=True)
+        anom_dir.mkdir(parents=True, exist_ok=True)
+
+        tz_plus3 = timezone(timedelta(hours=3))
+        now_str = datetime.now(tz_plus3).strftime("%d/%b/%Y:%H:%M:%S %z")
+        (log_dir / "site-a.test.log").write_text(
+            f'198.51.100.10 - - [{now_str}] "GET /wp-login.php HTTP/2.0" "403" "128" "-" "sqlmap/1.7"\n'
+            f'198.51.100.11 - - [{now_str}] "GET /pricing HTTP/2.0" "200" "4096" "-" "Mozilla/5.0"\n',
+            encoding="utf-8",
+        )
+        (log_dir / "site-b.test.log").write_text(
+            f'198.51.100.22 - - [{now_str}] "GET /api/health HTTP/2.0" "502" "64" "-" "Mozilla/5.0"\n',
+            encoding="utf-8",
+        )
+        (gov_dir / "ddos-history.jsonl").write_text(
+            json.dumps({"ts": int(time.time()) - 60, "req": 120, "score": 68.5, "err_rate": 0.4, "load1": 1.5, "syn_recv": 2}) + "\n",
+            encoding="utf-8",
+        )
+
+        # Global scope aggregates both domains
+        glob_res = build_analytics(domain="all", period="24h", gov_dir=gov_dir, nginx_log_dir=log_dir, anom_dir=anom_dir)
+        self.assertEqual(glob_res["kpis"]["total_requests"], 3)
+        self.assertEqual(glob_res["status_distribution"]["403"], 1)
+        self.assertEqual(glob_res["status_distribution"]["5xx"], 1)
+        self.assertAlmostEqual(glob_res["kpis"]["peak_ddos_score"], 68.5)
+        self.assertEqual(len(glob_res["leaderboard"]), 2)
+
+        # Domain-filtered scope isolates site-a.test only
+        dom_res = build_analytics(domain="site-a.test", period="24h", gov_dir=gov_dir, nginx_log_dir=log_dir, anom_dir=anom_dir)
+        self.assertEqual(dom_res["kpis"]["total_requests"], 2)
+        self.assertEqual(dom_res["status_distribution"]["403"], 1)
+        self.assertEqual(dom_res["status_distribution"]["5xx"], 0)
+        self.assertEqual(dom_res["top_paths"][0]["path"] in ("/wp-login.php", "/pricing"), True)
 
     def test_cli_status_json(self) -> None:
         env = dict(os.environ)

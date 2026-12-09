@@ -65,6 +65,7 @@ $sev_tone = static function (string $s): string {
 		<?php
 		$tab_defs = [
 			"overview" => ["icon" => "fa-gauge-high", "label" => __tr("Overview", "Genel Bakış"), "badge" => (int) ($counts["pending_approvals"] ?? 0) + (int) ($counts["active_incidents"] ?? 0)],
+			"analytics" => ["icon" => "fa-chart-area", "label" => __tr("Statistics & Analytics", "İstatistik & Analitik"), "badge" => 0],
 			"security" => ["icon" => "fa-shield-halved", "label" => __tr("Auto-Security", "Oto-Güvenlik"), "badge" => (int) ($subs["malware"]["total_threats"] ?? 0) + (!empty($subs["ddos"]["active_attack"]) ? 1 : 0)],
 			"healing" => ["icon" => "fa-heart-pulse", "label" => __tr("Self-Healing", "Oto-Onarım"), "badge" => (int) ($counts["open_breakers"] ?? 0)],
 			"resources" => ["icon" => "fa-microchip", "label" => __tr("Resources & DB", "Kaynak & DB"), "badge" => (int) ($counts["attack_locks"] ?? 0)],
@@ -313,6 +314,362 @@ $sev_tone = static function (string $s): string {
 				</table>
 			</div>
 		</section>
+
+	<?php elseif ($active_tab === "analytics"): ?>
+		<!-- ==================== TAB 1B: STATISTICS & ANALYTICS ==================== -->
+		<?php
+		$ana = $analytics_data ?? [];
+		$ak = $ana["kpis"] ?? [];
+		$avail_doms = $ana["available_domains"] ?? [];
+		$cur_dom = (string) ($ana["domain"] ?? ($analytics_domain ?? "all"));
+		$cur_per = (string) ($ana["period"] ?? ($analytics_period ?? "24h"));
+		$status_dist = $ana["status_distribution"] ?? ["2xx" => 0, "3xx" => 0, "403" => 0, "404" => 0, "4xx_other" => 0, "5xx" => 0];
+		$top_ips = $ana["top_ips"] ?? [];
+		$top_paths = $ana["top_paths"] ?? [];
+		$board = $ana["leaderboard"] ?? [];
+		$tl = $ana["timeline"] ?? [];
+		$is_global_scope = ($cur_dom === "all");
+		?>
+
+		<!-- Filter Bar: Global vs Per-Domain + Period -->
+		<section class="nx-ap-card nx-ap-filter-bar">
+			<form method="get" action="/list/autopilot/" class="nx-ap-filter-form">
+				<input type="hidden" name="tab" value="analytics">
+				<input type="hidden" name="period" value="<?= htmlspecialchars($cur_per) ?>">
+				<label class="nx-ap-filter-field">
+					<span><i class="fas fa-filter"></i> <?= __tr("Scope / Site", "Kapsam / Site Filtresi") ?></span>
+					<select name="domain" class="form-select" onchange="this.form.submit()">
+						<option value="all" <?= $is_global_scope ? "selected" : "" ?>><?= __tr("All Sites (Server-Wide)", "Tüm Sunucu (Genel)") ?></option>
+						<?php foreach ($avail_doms as $ad): ?>
+							<option value="<?= htmlspecialchars((string) $ad) ?>" <?= $cur_dom === $ad ? "selected" : "" ?>><?= htmlspecialchars((string) $ad) ?></option>
+						<?php endforeach; ?>
+					</select>
+				</label>
+			</form>
+			<div class="nx-ap-btn-row">
+				<?php foreach (["1h" => __tr("1 Hour", "1 Saat"), "24h" => __tr("24 Hours", "24 Saat"), "7d" => __tr("7 Days", "7 Gün"), "30d" => __tr("30 Days", "30 Gün")] as $pk => $pl): ?>
+					<a class="button <?= $cur_per === $pk ? "" : "button-secondary" ?> nx-ap-btn-xs"
+					   href="/list/autopilot/?tab=analytics&domain=<?= urlencode($cur_dom) ?>&period=<?= $pk ?>">
+						<?= htmlspecialchars($pl) ?>
+					</a>
+				<?php endforeach; ?>
+				<?php if (!$is_global_scope): ?>
+					<a class="button button-secondary nx-ap-btn-xs" href="/list/autopilot/?tab=analytics&domain=all&period=<?= urlencode($cur_per) ?>">
+						<i class="fas fa-globe"></i> <?= __tr("Back to Global", "Genele Dön") ?>
+					</a>
+				<?php endif; ?>
+			</div>
+		</section>
+
+		<!-- Scoped KPI Strip -->
+		<section class="nx-ap-kpi-grid" aria-label="<?= htmlspecialchars(__tr("Analytics summary", "Analitik özeti")) ?>">
+			<article class="nx-ap-card nx-ap-kpi">
+				<div class="nx-ap-kpi-head">
+					<span><?= __tr("Total Requests", "Toplam İstek") ?></span>
+					<span class="nx-ap-badge nx-ap-badge--muted"><?= htmlspecialchars($is_global_scope ? __tr("GLOBAL", "GENEL") : $cur_dom) ?></span>
+				</div>
+				<div class="nx-ap-kpi-val"><?= number_format((int) ($ak["total_requests"] ?? 0)) ?></div>
+				<div class="nx-ap-kpi-sub">
+					<?= sprintf(__tr("%s unique IPs · Bot share %.1f%%", "%s tekil IP · Bot oranı %%%.1f"), number_format((int) ($ak["unique_ips"] ?? 0)), (float) ($ak["bot_share_pct"] ?? 0)) ?>
+				</div>
+			</article>
+
+			<article class="nx-ap-card nx-ap-kpi">
+				<div class="nx-ap-kpi-head">
+					<span><?= __tr("Error & Block Rate", "Hata & Engel Oranı") ?></span>
+					<span class="nx-ap-badge nx-ap-badge--<?= ((float) ($ak["err_rate_pct"] ?? 0)) >= 15 ? "crit" : (((float) ($ak["err_rate_pct"] ?? 0)) >= 5 ? "warn" : "ok") ?>">
+						<?= number_format((float) ($ak["err_rate_pct"] ?? 0), 1) ?>%
+					</span>
+				</div>
+				<div class="nx-ap-kpi-val"><?= number_format((int) ($ak["err_4xx"] ?? 0)) ?><span> 4xx</span> · <?= number_format((int) ($ak["err_5xx"] ?? 0)) ?><span> 5xx</span></div>
+				<div class="nx-ap-kpi-sub">
+					<?= sprintf(__tr("403 WAF Blocks: %s · Avg RT: %.0f ms", "403 WAF Engeli: %s · Ort. Yanıt: %.0f ms"), number_format((int) ($status_dist["403"] ?? 0)), (float) ($ak["avg_rt_ms"] ?? 0)) ?>
+				</div>
+			</article>
+
+			<article class="nx-ap-card nx-ap-kpi">
+				<div class="nx-ap-kpi-head">
+					<span><?= __tr("Peak DDoS Score", "Zirve DDoS Skoru") ?></span>
+					<span class="nx-ap-badge nx-ap-badge--<?= ((float) ($ak["peak_ddos_score"] ?? 0)) >= 55 ? "crit" : (((float) ($ak["peak_ddos_score"] ?? 0)) >= 25 ? "warn" : "ok") ?>">
+						<?= (int) ($ak["attack_ticks"] ?? 0) ?> <?= __tr("spikes", "dalga") ?>
+					</span>
+				</div>
+				<div class="nx-ap-kpi-val"><?= number_format((float) ($ak["peak_ddos_score"] ?? 0), 1) ?><span>/100</span></div>
+				<div class="nx-ap-kpi-sub"><?= __tr("Threshold >= 55 triggers targeted shield", ">= 55 eşiği hedefli kalkanı tetikler") ?></div>
+			</article>
+
+			<article class="nx-ap-card nx-ap-kpi">
+				<div class="nx-ap-kpi-head">
+					<span><?= __tr("Autonomous Events", "Otonom Olaylar") ?></span>
+					<i class="fas fa-bolt" aria-hidden="true"></i>
+				</div>
+				<div class="nx-ap-kpi-val"><?= (int) ($ak["anomalies_count"] ?? 0) + (int) ($ak["healing_count"] ?? 0) + (int) ($ak["actions_count"] ?? 0) ?></div>
+				<div class="nx-ap-kpi-sub">
+					<?= sprintf(__tr("%d anomalies · %d heals · %d actions", "%d anomali · %d onarım · %d aksiyon"), (int) ($ak["anomalies_count"] ?? 0), (int) ($ak["healing_count"] ?? 0), (int) ($ak["actions_count"] ?? 0)) ?>
+				</div>
+			</article>
+		</section>
+
+		<!-- Interactive Charts (Local Chart.js bundle) -->
+		<div class="nx-ap-two-col">
+			<section class="nx-ap-card">
+				<div class="nx-ap-sec-head">
+					<div>
+						<h2><i class="fas fa-chart-line"></i> <?= $is_global_scope ? __tr("Traffic Waves & DDoS Score Trend", "Trafik Dalgaları & DDoS Skor Trendi") : sprintf(__tr("Traffic & Response Time — %s", "Trafik & Yanıt Süresi — %s"), htmlspecialchars($cur_dom)) ?></h2>
+					</div>
+				</div>
+				<div class="nx-ap-chart-box">
+					<canvas id="nx-ap-chart-main" aria-label="<?= htmlspecialchars(__tr("Traffic trend chart", "Trafik trend grafiği")) ?>"></canvas>
+				</div>
+			</section>
+
+			<section class="nx-ap-card">
+				<div class="nx-ap-sec-head">
+					<div>
+						<h2><i class="fas fa-chart-pie"></i> <?= __tr("HTTP Status & Block Distribution", "HTTP Durum & Engel Dağılımı") ?></h2>
+					</div>
+				</div>
+				<div class="nx-ap-chart-box">
+					<canvas id="nx-ap-chart-status" aria-label="<?= htmlspecialchars(__tr("HTTP status distribution chart", "HTTP durum dağılımı grafiği")) ?>"></canvas>
+				</div>
+			</section>
+		</div>
+
+		<!-- Top Offending / High-Volume IPs + Top Targeted Pages/Paths -->
+		<div class="nx-ap-two-col">
+			<section class="nx-ap-card">
+				<div class="nx-ap-sec-head">
+					<h2><i class="fas fa-user-shield"></i> <?= __tr("Top Client & Offending IPs", "En Yoğun & Saldırgan IP'ler") ?></h2>
+				</div>
+				<div class="nx-ap-table-wrap" tabindex="0" role="region" aria-label="<?= htmlspecialchars(__tr("Top IPs", "En yoğun IP'ler")) ?>">
+					<table class="nx-ap-table">
+						<thead>
+							<tr>
+								<th>IP</th>
+								<th><?= __tr("Hits", "İstek") ?></th>
+								<th>403/429</th>
+								<th>5xx</th>
+								<th><?= __tr("Action", "İşlem") ?></th>
+							</tr>
+						</thead>
+						<tbody>
+							<?php if (empty($top_ips)): ?>
+								<tr><td colspan="5" class="nx-ap-empty"><?= __tr("No IP telemetry in this window.", "Bu aralıkta IP kaydı yok.") ?></td></tr>
+							<?php else: foreach ($top_ips as $tip): ?>
+								<tr>
+									<th>
+										<code><?= htmlspecialchars((string) $tip["ip"]) ?></code>
+										<?php if ((int) ($tip["bot_hits"] ?? 0) > 0): ?><span class="nx-ap-badge nx-ap-badge--warn">BOT</span><?php endif; ?>
+										<?php if ($is_global_scope && !empty($tip["domains"])): ?>
+											<div><small class="nx-ap-muted"><?= htmlspecialchars(implode(", ", $tip["domains"])) ?></small></div>
+										<?php endif; ?>
+									</th>
+									<td><strong><?= number_format((int) $tip["requests"]) ?></strong></td>
+									<td><span class="nx-ap-badge nx-ap-badge--<?= (int) $tip["blocked"] > 0 ? "crit" : "muted" ?>"><?= (int) $tip["blocked"] ?></span></td>
+									<td><?= (int) $tip["err_5xx"] ?></td>
+									<td>
+										<form method="post" action="/list/autopilot/?tab=analytics">
+											<input type="hidden" name="token" value="<?= htmlspecialchars($token) ?>">
+											<input type="hidden" name="ap_action" value="ban_ip_quick">
+											<input type="hidden" name="ban_ip" value="<?= htmlspecialchars((string) $tip["ip"]) ?>">
+											<input type="hidden" name="ban_chain" value="WEB">
+											<input type="hidden" name="analytics_domain" value="<?= htmlspecialchars($cur_dom) ?>">
+											<input type="hidden" name="analytics_period" value="<?= htmlspecialchars($cur_per) ?>">
+											<button type="submit" class="button button-secondary nx-ap-btn-xs"><?= __tr("Ban IP", "Yasakla") ?></button>
+										</form>
+									</td>
+								</tr>
+							<?php endforeach; endif; ?>
+						</tbody>
+					</table>
+				</div>
+			</section>
+
+			<section class="nx-ap-card">
+				<div class="nx-ap-sec-head">
+					<h2><i class="fas fa-route"></i> <?= __tr("Top Targeted Pages / Endpoints", "En Çok Hedef Alınan Sayfalar / URL'ler") ?></h2>
+				</div>
+				<div class="nx-ap-table-wrap" tabindex="0" role="region" aria-label="<?= htmlspecialchars(__tr("Top paths", "En yoğun sayfalar")) ?>">
+					<table class="nx-ap-table">
+						<thead>
+							<tr>
+								<th><?= __tr("Path / Endpoint", "Sayfa / Yol") ?></th>
+								<th><?= __tr("Hits", "İstek") ?></th>
+								<th><?= __tr("Errors", "Hata") ?></th>
+							</tr>
+						</thead>
+						<tbody>
+							<?php if (empty($top_paths)): ?>
+								<tr><td colspan="3" class="nx-ap-empty"><?= __tr("No path data in this window.", "Bu aralıkta sayfa verisi yok.") ?></td></tr>
+							<?php else: foreach ($top_paths as $tp): ?>
+								<tr>
+									<td><code><?= htmlspecialchars((string) $tp["path"]) ?></code></td>
+									<td><strong><?= number_format((int) $tp["hits"]) ?></strong></td>
+									<td><span class="nx-ap-badge nx-ap-badge--<?= (int) $tp["errors"] > 0 ? "warn" : "ok" ?>"><?= (int) $tp["errors"] ?></span></td>
+								</tr>
+							<?php endforeach; endif; ?>
+						</tbody>
+					</table>
+				</div>
+			</section>
+		</div>
+
+		<!-- Per-Domain Comparative Leaderboard (Click any domain to filter!) -->
+		<section class="nx-ap-card">
+			<div class="nx-ap-sec-head">
+				<div>
+					<h2><i class="fas fa-ranking-star"></i> <?= __tr("Per-Site Comparative Statistics", "Site Bazlı Karşılaştırmalı İstatistikler") ?></h2>
+					<p><?= __tr("Click any domain to filter all charts, IPs, paths and events to that site.", "Herhangi bir siteye tıklayarak tüm grafikleri, IP'leri, sayfaları ve olayları o siteye filtreleyin.") ?></p>
+				</div>
+			</div>
+			<div class="nx-ap-table-wrap" tabindex="0" role="region" aria-label="<?= htmlspecialchars(__tr("Site comparison", "Site karşılaştırması")) ?>">
+				<table class="nx-ap-table">
+					<thead>
+						<tr>
+							<th><?= __tr("Domain", "Site") ?></th>
+							<th><?= __tr("Requests", "İstek") ?></th>
+							<th><?= __tr("Unique IPs", "Tekil IP") ?></th>
+							<th><?= __tr("403 / 5xx", "403 / 5xx") ?></th>
+							<th><?= __tr("Error %", "Hata %") ?></th>
+							<th><?= __tr("Bot %", "Bot %") ?></th>
+							<th><?= __tr("Avg RT", "Ort. Yanıt") ?></th>
+							<th><?= __tr("State / RAM", "Durum / RAM") ?></th>
+						</tr>
+					</thead>
+					<tbody>
+						<?php if (empty($board)): ?>
+							<tr><td colspan="8" class="nx-ap-empty"><?= __tr("No domains indexed yet.", "Henüz site verisi yok.") ?></td></tr>
+						<?php else: foreach ($board as $row): ?>
+							<tr>
+								<th>
+									<a class="nx-ap-domain-link" href="/list/autopilot/?tab=analytics&domain=<?= urlencode((string) $row["domain"]) ?>&period=<?= urlencode($cur_per) ?>">
+										<?= htmlspecialchars((string) $row["domain"]) ?>
+									</a>
+									<?php if (!empty($row["attack_locked"])): ?><span class="nx-ap-badge nx-ap-badge--crit">LOCKED</span><?php endif; ?>
+								</th>
+								<td><strong><?= number_format((int) $row["requests"]) ?></strong></td>
+								<td><?= number_format((int) $row["unique_ips"]) ?></td>
+								<td><?= (int) $row["err_403"] ?> / <?= (int) $row["err_5xx"] ?></td>
+								<td><span class="nx-ap-badge nx-ap-badge--<?= ((float) $row["err_rate_pct"]) >= 15 ? "crit" : (((float) $row["err_rate_pct"]) >= 5 ? "warn" : "ok") ?>"><?= number_format((float) $row["err_rate_pct"], 1) ?>%</span></td>
+								<td><?= number_format((float) $row["bot_pct"], 1) ?>%</td>
+								<td><?= number_format((float) $row["avg_rt_ms"], 0) ?> ms</td>
+								<td><span class="nx-ap-badge nx-ap-badge--muted"><?= htmlspecialchars(strtoupper((string) $row["status"])) ?></span> <code><?= htmlspecialchars((string) $row["ram_max"]) ?></code></td>
+							</tr>
+						<?php endforeach; endif; ?>
+					</tbody>
+				</table>
+			</div>
+		</section>
+
+		<!-- Filtered Unified Events Timeline -->
+		<section class="nx-ap-card">
+			<div class="nx-ap-sec-head">
+				<h2><i class="fas fa-clock-rotate-left"></i> <?= __tr("Filtered Security, Healing & Anomaly Timeline", "Filtrelenmiş Güvenlik, Onarım & Anomali Akışı") ?></h2>
+			</div>
+			<div class="nx-ap-table-wrap" tabindex="0" role="region" aria-label="<?= htmlspecialchars(__tr("Event timeline", "Olay akışı")) ?>">
+				<table class="nx-ap-table">
+					<thead>
+						<tr>
+							<th><?= __tr("Time", "Zaman") ?></th>
+							<th><?= __tr("Type", "Tür") ?></th>
+							<th><?= __tr("Target", "Hedef") ?></th>
+							<th><?= __tr("Event", "Olay") ?></th>
+							<th><?= __tr("Detail", "Detay") ?></th>
+						</tr>
+					</thead>
+					<tbody>
+						<?php if (empty($tl)): ?>
+							<tr><td colspan="5" class="nx-ap-empty"><?= __tr("No events recorded in this period.", "Bu dönemde kayıtlı olay yok.") ?></td></tr>
+						<?php else: foreach ($tl as $ev): ?>
+							<tr>
+								<td><code><?= htmlspecialchars(substr((string) ($ev["time"] ?? ""), 0, 19)) ?></code></td>
+								<td><span class="nx-ap-badge nx-ap-badge--<?= $sev_tone((string) ($ev["severity"] ?? "info")) ?>"><?= htmlspecialchars(strtoupper((string) ($ev["category"] ?? ""))) ?></span></td>
+								<th><?= htmlspecialchars((string) ($ev["domain"] ?? "")) ?></th>
+								<td><strong><?= htmlspecialchars((string) ($ev["title"] ?? "")) ?></strong></td>
+								<td><?= htmlspecialchars((string) ($ev["detail"] ?? "")) ?></td>
+							</tr>
+						<?php endforeach; endif; ?>
+					</tbody>
+				</table>
+			</div>
+		</section>
+
+		<script type="module">
+		const anaPayload = <?= json_encode([
+			"isGlobal" => $is_global_scope,
+			"ddosSeries" => $ana["ddos_series"] ?? [],
+			"domainSeries" => $ana["domain_series"] ?? [],
+			"statusDist" => $status_dist,
+			"labels" => [
+				"reqs" => __tr("Requests", "İstek"),
+				"ddos" => __tr("DDoS Score", "DDoS Skoru"),
+				"dyn" => __tr("Dynamic Reqs", "Dinamik İstek"),
+				"rt" => __tr("Avg RT (ms)", "Ort. Yanıt (ms)"),
+			],
+		], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+
+		(async () => {
+			try {
+				const { Chart } = await import("/js/dist/chart.js-auto.min.js");
+				const cs = getComputedStyle(document.documentElement);
+				const labelColor = cs.getPropertyValue("--chart-label-color").trim() || "#64748b";
+				const gridColor = cs.getPropertyValue("--chart-grid-color").trim() || "rgba(100,116,139,0.16)";
+
+				const mainCtx = document.getElementById("nx-ap-chart-main");
+				if (mainCtx) {
+					const series = anaPayload.isGlobal ? anaPayload.ddosSeries : anaPayload.domainSeries;
+					const xLabels = series.map((p) => p.label);
+					const datasets = anaPayload.isGlobal
+						? [
+							{ label: anaPayload.labels.reqs, data: series.map((p) => p.req), borderColor: "#0284c7", backgroundColor: "rgba(2,132,199,0.16)", fill: true, tension: 0.35, yAxisID: "y" },
+							{ label: anaPayload.labels.ddos, data: series.map((p) => p.score), borderColor: "#e11d48", backgroundColor: "rgba(225,29,72,0.12)", fill: false, tension: 0.35, yAxisID: "y1" },
+						]
+						: [
+							{ label: anaPayload.labels.reqs, data: series.map((p) => p.req), borderColor: "#0284c7", backgroundColor: "rgba(2,132,199,0.16)", fill: true, tension: 0.35, yAxisID: "y" },
+							{ label: anaPayload.labels.rt, data: series.map((p) => p.rt_ms || 0), borderColor: "#d97706", backgroundColor: "rgba(217,119,6,0.12)", fill: false, tension: 0.35, yAxisID: "y1" },
+						];
+					new Chart(mainCtx, {
+						type: "line",
+						data: { labels: xLabels, datasets },
+						options: {
+							responsive: true,
+							maintainAspectRatio: false,
+							interaction: { mode: "index", intersect: false },
+							plugins: { legend: { labels: { color: labelColor } } },
+							scales: {
+								x: { ticks: { color: labelColor, maxTicksLimit: 8 }, grid: { display: false } },
+								y: { beginAtZero: true, position: "left", ticks: { color: labelColor }, grid: { color: gridColor } },
+								y1: { beginAtZero: true, position: "right", ticks: { color: labelColor }, grid: { drawOnChartArea: false } },
+							},
+						},
+					});
+				}
+
+				const stCtx = document.getElementById("nx-ap-chart-status");
+				if (stCtx) {
+					const sd = anaPayload.statusDist || {};
+					new Chart(stCtx, {
+						type: "doughnut",
+						data: {
+							labels: ["2xx OK", "3xx Redirect", "403 WAF/Block", "404 Not Found", "4xx Other", "5xx Error"],
+							datasets: [{
+								data: [sd["2xx"] || 0, sd["3xx"] || 0, sd["403"] || 0, sd["404"] || 0, sd["4xx_other"] || 0, sd["5xx"] || 0],
+								backgroundColor: ["#16a34a", "#0284c7", "#e11d48", "#d97706", "#9333ea", "#dc2626"],
+								borderWidth: 0,
+							}],
+						},
+						options: {
+							responsive: true,
+							maintainAspectRatio: false,
+							plugins: { legend: { position: "right", labels: { color: labelColor, boxWidth: 12 } } },
+						},
+					});
+				}
+			} catch (err) {
+				console.warn("Autopilot analytics chart init failed:", err);
+			}
+		})();
+		</script>
 
 	<?php elseif ($active_tab === "security"): ?>
 		<!-- ==================== TAB 2: AUTO-SECURITY ==================== -->
