@@ -27,6 +27,8 @@ fi
 
 DATA_DIR="$HESTIA/data/aide"
 REPORT_JSON="$DATA_DIR/last-check.json"
+REPORT_TEXT="$DATA_DIR/last-check.txt"
+MAIL_FINGERPRINT="$DATA_DIR/last-notified-drift.sha256"
 LOG_FILE="$HESTIA/log/aide.log"
 
 #----------------------------------------------------------#
@@ -65,11 +67,11 @@ mkdir -p "$DATA_DIR"
 #                       Action                             #
 #----------------------------------------------------------#
 
-out_tmp="$(mktemp)"
+out_tmp="$(mktemp "$DATA_DIR/.aide-check.XXXXXX")" || exit 1
 trap 'rm -f "$out_tmp"' EXIT
 chmod 600 "$out_tmp" 2> /dev/null
 
-timeout 3600 "${check_cmd[@]}" > "$out_tmp" 2>&1
+LC_ALL=C timeout 3600 "${check_cmd[@]}" > "$out_tmp" 2>&1
 check_rc=$?
 
 # Parse summary lines (e.g. "added entries: 3")
@@ -82,7 +84,6 @@ changed=$(grep -iE '^[[:space:]]*changed[[:space:]]+entries:[[:space:]]*[0-9]+[[
 added=$((added + 0))
 removed=$((removed + 0))
 changed=$((changed + 0))
-total_changes=$((added + removed + changed))
 
 # timeout(1) returns 124 on timeout; aide returns a bitmask 1..7 when
 # differences were found, which is not an error for this check.
@@ -93,7 +94,7 @@ elif [ "$check_rc" -gt 7 ]; then
 	ok="false"
 	status="error"
 else
-	if [ "$total_changes" -eq 0 ] && [ "$check_rc" -eq 0 ]; then
+	if [ "$((added + removed + changed))" -eq 0 ] && [ "$check_rc" -eq 0 ]; then
 		ok="true"
 		status="clean"
 	else
@@ -137,11 +138,31 @@ PYEOF
 # Log summary line
 echo "$check_date status=$status ok=$ok added=$added removed=$removed changed=$changed rc=$check_rc" >> "$LOG_FILE"
 
-# Notify the configured administrators after a completed integrity check.
-if [ "$status" = "changes" ] && [ -x "$BIN/v-send-sys-notification" ]; then
-	"$BIN/v-send-sys-notification" "[NexviaCP] AIDE dosya bütünlüğü uyarısı" \
-		"Dosya bütünlüğü kontrolü değişiklik buldu: $added eklenen, $removed silinen, $changed değişen. Ayrıntılar Otopilot güvenlik ekranında." \
-		"CRITICAL" "" "aide" >> "$LOG_FILE" 2>&1
+# Keep the full evidence restricted to administrators.
+mv -f -- "$out_tmp" "$REPORT_TEXT" || exit 1
+
+# Suppress repeat email only after the same findings were accepted for delivery.
+# Exclude run timestamps, but keep file paths, attributes, and old/new hashes.
+if [ "$status" = "clean" ]; then
+	rm -f -- "$MAIL_FINGERPRINT"
+elif [ "$status" = "changes" ] && [ -x "$BIN/v-send-sys-notification" ]; then
+	fingerprint=$(sed -E '/^(Start|End) timestamp:/d' "$REPORT_TEXT" | sha256sum)
+	fingerprint=${fingerprint%% *}
+	if [ -n "$fingerprint" ] && [ "$fingerprint" = "$(cat "$MAIL_FINGERPRINT" 2> /dev/null)" ]; then
+		echo "AIDE email skipped: findings already sent." >> "$LOG_FILE"
+	else
+		if mail_result=$("$BIN/v-send-sys-notification" "[NexviaCP] AIDE dosya bütünlüğü uyarısı" \
+			"Dosya bütünlüğü kontrolü değişiklik buldu: $added eklenen, $removed silinen, $changed değişen. Ayrıntılar Otopilot güvenlik ekranında." \
+			"CRITICAL" "" "aide" 2>&1); then
+			if [ -n "$fingerprint" ] && [[ "$mail_result" == *"[+] SUCCESS:"* ]]; then
+				(
+					umask 077
+					printf '%s\n' "$fingerprint" > "$MAIL_FINGERPRINT"
+				)
+			fi
+		fi
+		printf '%s\n' "$mail_result" >> "$LOG_FILE"
+	fi
 fi
 
 # Guarded alert when changes were detected
