@@ -472,7 +472,7 @@ $sev_tone = static function (string $s): string {
 		</div>
 
 		<!-- Top Offending / High-Volume IPs + Top Targeted Pages/Paths -->
-		<div class="nx-ap-two-col">
+		<div class="nx-ap-stack">
 			<section class="nx-ap-card">
 				<div class="nx-ap-sec-head">
 					<div>
@@ -1425,7 +1425,12 @@ $sev_tone = static function (string $s): string {
 		<!-- Unified Notification Channels (Email + Telegram/Discord/Slack/Webhook) -->
 		<div class="nx-ap-two-col">
 			<section class="nx-ap-card">
-				<div class="nx-ap-sec-head"><h2><?= __tr("Email Alert Settings", "E-posta Bildirim Ayarları") ?></h2></div>
+				<div class="nx-ap-sec-head">
+					<div>
+						<h2><?= __tr("Email Alert Settings", "E-posta Bildirim Ayarları") ?></h2>
+						<p><?= __tr("Daily digest at 09:00 Istanbul time. Critical events and repair results arrive as they happen.", "Günlük özet Türkiye saatiyle 09.00’da gelir. Kritik olaylar ve onarım sonuçları anında bildirilir.") ?></p>
+					</div>
+				</div>
 				<form method="post" action="/list/autopilot/?tab=operations" class="nx-ap-form-grid">
 					<input type="hidden" name="token" value="<?= htmlspecialchars($token) ?>">
 					<input type="hidden" name="ap_action" value="save_email_notify">
@@ -1434,13 +1439,18 @@ $sev_tone = static function (string $s): string {
 						<span><?= __tr("Alert Level", "Seviye") ?></span>
 						<select name="notify_level" class="form-select">
 							<?php $cl = strtolower((string) ($h_cfg["SYS_NOTIFY_LEVEL"] ?? "warning")); ?>
-							<option value="all" <?= $cl === "all" ? "selected" : "" ?>>ALL</option>
+							<option value="all" <?= in_array($cl, ["all", "info"], true) ? "selected" : "" ?>><?= __tr("All eligible alerts", "Tüm uygun uyarılar") ?></option>
 							<option value="warning" <?= $cl === "warning" ? "selected" : "" ?>>WARNING+</option>
 							<option value="critical" <?= $cl === "critical" ? "selected" : "" ?>>CRITICAL ONLY</option>
 						</select>
 					</label>
 					<label class="nx-ap-check"><input type="checkbox" name="notify_enabled" value="1" <?= ($h_cfg["SYS_NOTIFY_ENABLED"] ?? "yes") === "yes" ? "checked" : "" ?>> <span><?= __tr("Enable Email Alerts", "E-posta Uyarılarını Etkinleştir") ?></span></label>
 					<div><button type="submit" class="button"><?= __tr("Save Email Policy", "Kaydet") ?></button></div>
+				</form>
+				<form method="post" action="/list/autopilot/?tab=operations" class="nx-ap-mt-sm">
+					<input type="hidden" name="token" value="<?= htmlspecialchars($token) ?>">
+					<input type="hidden" name="ap_action" value="test_email_notify">
+					<button type="submit" class="button button-secondary"><?= __tr("Send test to saved recipients", "Kayıtlı alıcılara test gönder") ?></button>
 				</form>
 			</section>
 

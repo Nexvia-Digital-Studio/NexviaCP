@@ -790,6 +790,38 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 		exit();
 	}
 
+	if ($act === "test_email_notify") {
+		exec(
+			HESTIA_CMD .
+				"v-send-sys-notification " .
+				quoteshellarg(
+					__tr("[NexviaCP] Email notification test", "[NexviaCP] E-posta bildirim testi"),
+				) .
+				" " .
+				quoteshellarg(
+					__tr(
+						"This message verifies your Autopilot notification settings.",
+						"Bu mesaj Otopilot bildirim ayarlarını doğrulamak için gönderildi.",
+					),
+				) .
+				" INFO '' test 2>&1",
+			$out,
+			$rc,
+		);
+		$accepted = $rc === 0 && str_starts_with(implode("\n", $out), "[+] SUCCESS:");
+		$_SESSION[$accepted ? "ok_msg" : "error_msg"] = $accepted
+			? __tr(
+				"The mail service accepted the test for delivery.",
+				"Test e-postası teslim edilmek üzere posta hizmetine iletildi.",
+			)
+			: __tr(
+				"The mail service could not accept the test. Check recipient settings.",
+				"Posta hizmeti testi kabul etmedi. Alıcı ayarlarını kontrol edin.",
+			);
+		header("Location: /list/autopilot/?tab=operations");
+		exit();
+	}
+
 	if ($act === "add_notify_channel") {
 		$cname = trim((string) ($_POST["ch_name"] ?? ""));
 		$ctype = in_array(
