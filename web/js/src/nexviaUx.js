@@ -60,18 +60,29 @@ function collectNavigationItems() {
 	const items = [];
 	const seen = new Set();
 
-	const addFromLinks = (selector, groupLabel) => {
+	const addFromLinks = (selector, fallbackGroup) => {
 		document.querySelectorAll(selector).forEach((link) => {
 			const href = link.getAttribute('href');
 			if (!href || href === '#' || href.startsWith('javascript:') || seen.has(href)) return;
-			const labelEl = link.querySelector('.main-menu-item-label, .top-bar-menu-link-label');
-			const rawLabel = (labelEl?.textContent || link.getAttribute('title') || link.textContent || '')
+			const labelEl = link.querySelector(
+				'.nx-nav-label, .main-menu-item-label, .top-bar-menu-link-label',
+			);
+			const rawLabel = (
+				labelEl?.textContent ||
+				link.getAttribute('title') ||
+				link.textContent ||
+				''
+			)
 				.replace(/\s+/g, ' ')
 				.trim();
 			if (!rawLabel) return;
 			const cleanLabel = rawLabel.split('\n')[0].trim();
 			const iconEl = link.querySelector('i.fas, i.fab, i.fa');
-			const iconClass = iconEl ? iconEl.className : 'fas fa-arrow-right';
+			const iconClass = iconEl
+				? iconEl.className.replace(/\bnx-nav-icon\b/g, '').trim()
+				: 'fas fa-arrow-right';
+			const groupEl = link.closest('.nx-nav-group');
+			const groupLabel = groupEl?.getAttribute('data-group-label') || fallbackGroup;
 			seen.add(href);
 			items.push({
 				label: cleanLabel,
@@ -83,7 +94,8 @@ function collectNavigationItems() {
 		});
 	};
 
-	addFromLinks('.main-menu-item-link', 'Ana Menü');
+	addFromLinks('.nx-sidebar .nx-nav-link[href]', 'Ana Menü');
+	addFromLinks('.main-menu-item-link[href]', 'Ana Menü');
 	addFromLinks('.top-bar-menu-link[href]', 'Araçlar & Yönetim');
 	addFromLinks('.toolbar-buttons a.button[href]', 'Bu Sayfa');
 
@@ -160,7 +172,10 @@ function initCommandPalette() {
 		const q = input.value.trim().toLowerCase();
 		filtered = q
 			? allItems.filter(
-					(it) => it.label.toLowerCase().includes(q) || it.group.toLowerCase().includes(q) || it.href.toLowerCase().includes(q),
+					(it) =>
+						it.label.toLowerCase().includes(q) ||
+						it.group.toLowerCase().includes(q) ||
+						it.href.toLowerCase().includes(q),
 				)
 			: allItems;
 		activeIdx = 0;
@@ -221,8 +236,303 @@ function enhanceDialogBackdropDismiss() {
 	});
 }
 
+function initSidebar() {
+	const sidebar = document.getElementById('nx-sidebar');
+	if (!sidebar) return;
+
+	const backdrop = document.querySelector('.nx-sidebar-backdrop');
+	const openBtns = document.querySelectorAll('[data-open-sidebar]');
+	const closeBtns = document.querySelectorAll('[data-close-sidebar]');
+	const toggleBtns = document.querySelectorAll('[data-toggle-sidebar]');
+	const desktopMq = window.matchMedia('(min-width: 1024px)');
+	const mainContent = document.querySelector('.app-content');
+	const topbar = document.querySelector('.nx-topbar');
+
+	const syncSidebarAria = () => {
+		const isDesktop = desktopMq.matches;
+		const isOpen = sidebar.classList.contains('is-open');
+		if (isDesktop) {
+			sidebar.removeAttribute('role');
+			sidebar.removeAttribute('aria-modal');
+			if (backdrop) {
+				backdrop.hidden = true;
+				backdrop.classList.remove('is-visible');
+			}
+			if (mainContent) mainContent.inert = false;
+			if (topbar) topbar.inert = false;
+			openBtns.forEach((b) => {
+				b.setAttribute('aria-expanded', 'false');
+			});
+		} else {
+			sidebar.setAttribute('role', 'dialog');
+			if (isOpen) {
+				sidebar.setAttribute('aria-modal', 'true');
+			} else {
+				sidebar.removeAttribute('aria-modal');
+			}
+		}
+	};
+
+	const openDrawer = () => {
+		if (desktopMq.matches) return;
+		sidebar.classList.add('is-open');
+		sidebar.setAttribute('role', 'dialog');
+		sidebar.setAttribute('aria-modal', 'true');
+		if (backdrop) {
+			backdrop.hidden = false;
+			requestAnimationFrame(() => backdrop.classList.add('is-visible'));
+		}
+		if (mainContent) mainContent.inert = true;
+		if (topbar) topbar.inert = true;
+		openBtns.forEach((b) => {
+			b.setAttribute('aria-expanded', 'true');
+		});
+		const closeTarget = sidebar.querySelector('[data-close-sidebar]');
+		if (closeTarget) closeTarget.focus({ preventScroll: true });
+	};
+
+	const closeDrawer = (restoreFocus = true) => {
+		if (!sidebar.classList.contains('is-open')) return;
+		sidebar.classList.remove('is-open');
+		sidebar.removeAttribute('aria-modal');
+		if (backdrop) {
+			backdrop.classList.remove('is-visible');
+			window.setTimeout(() => {
+				if (!sidebar.classList.contains('is-open')) backdrop.hidden = true;
+			}, 220);
+		}
+		if (mainContent) mainContent.inert = false;
+		if (topbar) topbar.inert = false;
+		openBtns.forEach((b) => {
+			b.setAttribute('aria-expanded', 'false');
+		});
+		if (restoreFocus && openBtns[0]) {
+			openBtns[0].focus({ preventScroll: true });
+		}
+	};
+
+	openBtns.forEach((btn) => {
+		btn.addEventListener('click', openDrawer);
+	});
+	closeBtns.forEach((btn) => {
+		btn.addEventListener('click', () => closeDrawer(true));
+	});
+
+	toggleBtns.forEach((btn) => {
+		btn.addEventListener('click', () => {
+			if (!desktopMq.matches) {
+				closeDrawer(true);
+				return;
+			}
+			const collapsed = document.documentElement.classList.toggle('nx-sidebar-collapsed');
+			try {
+				localStorage.setItem('nx_sidebar_collapsed', collapsed ? '1' : '0');
+			} catch (_e) {}
+		});
+	});
+
+	document.addEventListener('keydown', (e) => {
+		if (e.key === 'Escape' && sidebar.classList.contains('is-open')) {
+			closeDrawer(true);
+		}
+		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b' && desktopMq.matches) {
+			const tag = (e.target?.tagName || '').toLowerCase();
+			if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return;
+			e.preventDefault();
+			const collapsed = document.documentElement.classList.toggle('nx-sidebar-collapsed');
+			try {
+				localStorage.setItem('nx_sidebar_collapsed', collapsed ? '1' : '0');
+			} catch (_err) {}
+		}
+	});
+
+	desktopMq.addEventListener('change', () => {
+		if (desktopMq.matches) {
+			sidebar.classList.remove('is-open');
+		}
+		syncSidebarAria();
+	});
+
+	syncSidebarAria();
+}
+
+function enhanceWorkspaceLayout() {
+	const pageHead = document.querySelector('.nx-page-head');
+	const actionsSlot = pageHead?.querySelector('.nx-page-head-actions');
+	const toolbar = document.querySelector('.app-content > .toolbar');
+
+	if (pageHead && actionsSlot && toolbar) {
+		// Remove legacy mobile-only H1 inside .container so accessibility sees strictly one H1 per page
+		document.querySelectorAll('.app-content > .container > h1.u-hide-desktop').forEach((h1) => {
+			h1.remove();
+		});
+
+		const toolbarInner = toolbar.querySelector('.toolbar-inner');
+		const toolbarButtons = toolbarInner?.querySelector('.toolbar-buttons');
+		const toolbarRight = toolbarInner?.querySelector('.toolbar-right');
+		const hasExtraButtonGroup =
+			toolbarInner && toolbarInner.querySelectorAll(':scope > .toolbar-buttons').length > 1;
+
+		// Dock primary & secondary action buttons cleanly into the right side of the page header (Coolify-style)
+		if (toolbarButtons && !hasExtraButtonGroup) {
+			actionsSlot.appendChild(toolbarButtons);
+		}
+
+		// Collapse empty toolbar bar when all controls moved into the header
+		if (toolbarInner) {
+			const remainingChildren = Array.from(toolbarInner.children).filter(
+				(el) => el.textContent.trim() !== '' || el.querySelector('input, select, button, a'),
+			);
+			if (remainingChildren.length === 0) {
+				toolbar.classList.add('nx-toolbar-empty');
+			} else if (toolbarRight) {
+				toolbar.classList.add('nx-toolbar-filterbar');
+			}
+		}
+	}
+
+	// Ensure search inputs always have a clean placeholder (never an unlabeled blank box)
+	const isTr =
+		document.documentElement.lang?.toLowerCase().startsWith('tr') ||
+		document.body.classList.contains('lang-tr');
+	document.querySelectorAll('.toolbar-search .js-search-input').forEach((input) => {
+		if (!input.getAttribute('placeholder')) {
+			input.setAttribute('placeholder', isTr ? 'Kaynaklarda ara...' : 'Search resources...');
+		}
+	});
+}
+
+function getPageRowIcon() {
+	const cls = document.body.classList;
+	if (cls.contains('page-web')) return 'fa-globe';
+	if (cls.contains('page-mail')) return 'fa-envelope';
+	if (cls.contains('page-dns')) return 'fa-book-atlas';
+	if (cls.contains('page-db')) return 'fa-database';
+	if (cls.contains('page-cron')) return 'fa-clock';
+	if (cls.contains('page-backup')) return 'fa-box-archive';
+	if (cls.contains('page-api_services') || cls.contains('page-api')) return 'fa-bolt';
+	if (cls.contains('page-docker')) return 'fa-cubes';
+	if (cls.contains('page-server')) return 'fa-microchip';
+	if (cls.contains('page-firewall')) return 'fa-shield-halved';
+	if (cls.contains('page-ip')) return 'fa-network-wired';
+	if (cls.contains('page-package')) return 'fa-box-open';
+	if (cls.contains('page-log')) return 'fa-clock-rotate-left';
+	if (cls.contains('page-updates')) return 'fa-arrows-rotate';
+	if (cls.contains('page-search')) return 'fa-magnifying-glass';
+	return 'fa-cube';
+}
+
+function enhanceDataTables() {
+	const isUserPage = document.body.classList.contains('page-user');
+	const rowIconClass = getPageRowIcon();
+
+	document.querySelectorAll('.units-table').forEach((table) => {
+		// Wrap wide tables in a safe horizontal scroll frame so they never clip the fixed sidebar
+		if (!table.parentElement?.classList.contains('nx-table-scroll')) {
+			const shell = document.createElement('div');
+			shell.className = 'nx-table-shell';
+			const scroll = document.createElement('div');
+			scroll.className = 'nx-table-scroll';
+			table.parentNode.insertBefore(shell, table);
+			scroll.appendChild(table);
+			shell.appendChild(scroll);
+
+			// Attach immediate .units-table-footer seamlessly into the bottom of the card shell
+			const nextEl = shell.nextElementSibling;
+			if (nextEl?.classList.contains('units-table-footer')) {
+				nextEl.classList.add('nx-table-footer-attached');
+				shell.appendChild(nextEl);
+			}
+		}
+
+		// Prepend Coolify-style resource icon tile (or user initial avatar) inside primary heading cells
+		table.querySelectorAll('.units-table-row .units-table-heading-cell').forEach((cell) => {
+			if (cell.querySelector('.nx-row-icon, .nx-row-avatar')) return;
+			// Remove redundant inline status icon in heading cell (e.g. list_api.php) since status has its own pill column
+			cell
+				.querySelectorAll(':scope > i.fas.fa-circle-check, :scope > i.fas.fa-circle-xmark')
+				.forEach((ic) => {
+					ic.remove();
+				});
+			const anchor = cell.querySelector('a');
+			const labelText = (anchor?.textContent || cell.textContent || '').trim();
+			const badge = document.createElement('span');
+			if (isUserPage) {
+				badge.className = 'nx-row-avatar';
+				badge.setAttribute('aria-hidden', 'true');
+				badge.textContent = (labelText.charAt(0) || 'U').toUpperCase();
+			} else {
+				badge.className = 'nx-row-icon';
+				badge.setAttribute('aria-hidden', 'true');
+				badge.innerHTML = `<i class="fas ${rowIconClass}"></i>`;
+			}
+			const wrap = document.createElement('div');
+			wrap.className = 'nx-row-title-wrap';
+			const textBox = document.createElement('div');
+			textBox.className = 'nx-row-title-text';
+
+			const nodesToMove = [];
+			cell.childNodes.forEach((node) => {
+				if (node.nodeType === 1 && node.classList.contains('u-hide-desktop')) return;
+				nodesToMove.push(node);
+			});
+			nodesToMove.forEach((node) => {
+				textBox.appendChild(node);
+			});
+
+			wrap.append(badge, textBox);
+			cell.appendChild(wrap);
+		});
+
+		// Upgrade standalone legacy status check/cross/minus icons inside data cells to Coolify status pills
+		table.querySelectorAll('.units-table-row .units-table-cell').forEach((cell) => {
+			if (
+				cell.classList.contains('units-table-heading-cell') ||
+				cell.querySelector('.units-table-row-actions, input, button, select')
+			) {
+				return;
+			}
+			const icons = cell.querySelectorAll(':scope > i.fas');
+			if (icons.length !== 1) return;
+			const icon = icons[0];
+			// Ensure no other meaningful text besides hidden mobile label
+			const nonHiddenText = Array.from(cell.childNodes)
+				.filter((n) => n.nodeType === 3)
+				.map((n) => n.textContent.trim())
+				.join('');
+			if (nonHiddenText.length > 0) return;
+
+			const title = (icon.getAttribute('title') || '').trim();
+			if (icon.classList.contains('fa-circle-check')) {
+				const pill = document.createElement('span');
+				pill.className = 'nx-status-pill is-ok';
+				pill.title = title;
+				pill.innerHTML = '<span class="nx-status-dot"></span><span class="nx-status-text"></span>';
+				pill.querySelector('.nx-status-text').textContent = title || 'Active';
+				icon.replaceWith(pill);
+			} else if (icon.classList.contains('fa-circle-xmark')) {
+				const pill = document.createElement('span');
+				pill.className = 'nx-status-pill is-off';
+				pill.title = title;
+				pill.innerHTML = '<span class="nx-status-dot"></span><span class="nx-status-text"></span>';
+				pill.querySelector('.nx-status-text').textContent = title || 'Disabled';
+				icon.replaceWith(pill);
+			} else if (icon.classList.contains('fa-circle-minus')) {
+				const dash = document.createElement('span');
+				dash.className = 'nx-status-dash';
+				dash.title = title;
+				dash.textContent = '—';
+				icon.replaceWith(dash);
+			}
+		});
+	});
+}
+
 export default function initNexviaUx() {
 	window.nexviaToast = showNexviaToast;
+	initSidebar();
+	enhanceWorkspaceLayout();
+	enhanceDataTables();
 	initCommandPalette();
 	enhanceClipboardFeedback();
 	enhanceDialogBackdropDismiss();
