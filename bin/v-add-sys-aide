@@ -179,7 +179,7 @@ if [ -x "$AIDEINIT_BIN" ]; then
 else
 	# Fallback: manual init with plain aide
 	AIDE_BIN="$(command -v aide 2> /dev/null || echo /usr/sbin/aide)"
-	timeout 1800 "$AIDE_BIN" --init
+	timeout 1800 "$AIDE_BIN" --config="$AIDE_MAIN_CONF" --init
 	aideinit_rc=$?
 	[ -f /var/lib/aide/aide.db.new ] && mv -f /var/lib/aide/aide.db.new /var/lib/aide/aide.db
 fi

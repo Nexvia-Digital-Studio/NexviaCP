@@ -53,7 +53,7 @@ AIDE_BIN="$(command -v aide 2> /dev/null || echo /usr/sbin/aide)"
 if [ -x "$AIDE_WRAPPER" ]; then
 	check_cmd=("$AIDE_WRAPPER" --check)
 elif [ -x "$AIDE_BIN" ]; then
-	check_cmd=("$AIDE_BIN" --check)
+	check_cmd=("$AIDE_BIN" --config=/etc/aide/aide.conf --check)
 else
 	echo "ERROR: aide binary not found."
 	exit "$E_NOTEXIST"
