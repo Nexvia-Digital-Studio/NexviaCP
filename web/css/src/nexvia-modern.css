@@ -97,34 +97,35 @@
 html[data-theme="dark"] {
 	color-scheme: dark;
 
-	/* Luminous Twilight Indigo-Glass Palette (Matched to Nexvia Prism Artwork) */
-	--nx-bg: #101625;
-	--nx-sidebar-bg: #141c2e;
-	--nx-surface: #192238;
-	--nx-surface-2: #202b45;
-	--nx-surface-hover: #283654;
-	--nx-border: rgba(148, 185, 235, 0.14);
-	--nx-border-strong: rgba(148, 185, 235, 0.26);
-	--nx-text: #d7e2f2;
-	--nx-text-heading: #f5f8ff;
-	--nx-text-muted: #8ea3c4;
+	/* Pure Neutral Obsidian Base + Dual Rose-Crimson & Sapphire-Blue Prism Undertones */
+	--nx-bg: #0c0d10;
+	--nx-sidebar-bg: #101115;
+	--nx-surface: #15161b;
+	--nx-surface-2: #1c1e24;
+	--nx-surface-hover: #23262e;
+	--nx-border: rgba(255, 255, 255, 0.085);
+	--nx-border-strong: rgba(255, 255, 255, 0.16);
+	--nx-text: #d6d9e0;
+	--nx-text-heading: #f8fafc;
+	--nx-text-muted: #8b909e;
 
 	--nx-accent: #f43f5e;
 	--nx-accent-hover: #fb7185;
-	--nx-accent-soft: rgba(244, 63, 94, 0.16);
+	--nx-accent-soft: rgba(244, 63, 94, 0.14);
 	--nx-accent-2: #38bdf8;
+	--nx-accent-2-soft: rgba(56, 189, 248, 0.13);
 	--nx-primary: #38bdf8;
 	--nx-primary-hover: #60a5fa;
-	--nx-focus-ring: rgba(56, 189, 248, 0.34);
+	--nx-focus-ring: rgba(56, 189, 248, 0.3);
 
-	--nx-topbar-bg: rgba(16, 22, 37, 0.78);
+	--nx-topbar-bg: rgba(12, 13, 16, 0.82);
 	--nx-menu-bg: var(--nx-sidebar-bg);
-	--nx-menu-border: rgba(148, 185, 235, 0.12);
+	--nx-menu-border: rgba(255, 255, 255, 0.075);
 
-	--nx-shadow-xs: 0 1px 2px rgba(4, 9, 20, 0.25);
-	--nx-shadow-sm: 0 4px 14px rgba(4, 9, 20, 0.28);
-	--nx-shadow-md: 0 12px 32px rgba(4, 9, 20, 0.42);
-	--nx-shadow-lg: 0 28px 72px rgba(4, 9, 20, 0.64);
+	--nx-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+	--nx-shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.34);
+	--nx-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.48);
+	--nx-shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.72);
 
 	--color-background: var(--nx-bg);
 	--color-background-card: var(--nx-surface);
@@ -133,22 +134,22 @@ html[data-theme="dark"] {
 	--color-text: var(--nx-text);
 	--color-text-heading: var(--nx-text-heading);
 	--color-text-muted: var(--nx-text-muted);
-	--color-text-link: #60a5fa;
+	--color-text-link: #38bdf8;
 	--color-text-link-hover: #fb7185;
 	--top-bar-background: var(--nx-topbar-bg);
 
-	--chart-label-color: #9bb0cf;
-	--chart-grid-color: rgba(148, 185, 235, 0.1);
+	--chart-label-color: #9ca3af;
+	--chart-grid-color: rgba(255, 255, 255, 0.08);
 	--chart-line-1-color: #38bdf8;
 	--chart-line-2-color: #f43f5e;
 	--chart-line-3-color: #34d399;
 	--chart-line-4-color: #fbbf24;
 
-	/* Refined Semantic Icon Palette (Luminous Dark) */
+	/* Refined Semantic Icon Palette (Dark) */
 	--icon-color-green: #34d399;
 	--icon-color-red: #fb7185;
-	--icon-color-blue: #60a5fa;
-	--icon-color-lightblue: #38bdf8;
+	--icon-color-blue: #38bdf8;
+	--icon-color-lightblue: #60a5fa;
 	--icon-color-orange: #fbbf24;
 	--icon-color-purple: #a78bfa;
 	--icon-color-maroon: #f43f5e;
@@ -228,8 +229,8 @@ a {
 
 html[data-theme="dark"] .app {
 	background-image:
-		radial-gradient(ellipse 78% 42% at 72% -10%, rgba(56, 189, 248, 0.14), transparent 65%),
-		radial-gradient(ellipse 58% 36% at 18% -12%, rgba(244, 63, 94, 0.09), transparent 62%);
+		radial-gradient(ellipse 62% 30% at 76% -6%, rgba(56, 189, 248, 0.085), transparent 60%),
+		radial-gradient(ellipse 52% 28% at 24% -8%, rgba(244, 63, 94, 0.08), transparent 58%);
 }
 
 /* Theme Toggle Sun/Moon Visibility */
@@ -564,11 +565,11 @@ html[data-theme="dark"] .nx-sidebar .main-menu-item-link.active {
 	content: "";
 	position: absolute;
 	left: -1px;
-	top: 7px;
-	bottom: 7px;
+	top: 6px;
+	bottom: 6px;
 	width: 2.5px;
 	border-radius: 99px;
-	background: var(--nx-accent);
+	background: linear-gradient(180deg, #f43f5e 0%, #38bdf8 100%);
 }
 
 .nx-nav-icon {
