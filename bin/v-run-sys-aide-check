@@ -73,9 +73,9 @@ timeout 3600 "${check_cmd[@]}" > "$out_tmp" 2>&1
 check_rc=$?
 
 # Parse summary lines (e.g. "added entries: 3")
-added=$(grep -iE '^[[:space:]]*added[[:space:]]+entries:' "$out_tmp" | tail -1 | grep -oE '[0-9]+' | tail -1)
-removed=$(grep -iE '^[[:space:]]*removed[[:space:]]+entries:' "$out_tmp" | tail -1 | grep -oE '[0-9]+' | tail -1)
-changed=$(grep -iE '^[[:space:]]*changed[[:space:]]+entries:' "$out_tmp" | tail -1 | grep -oE '[0-9]+' | tail -1)
+added=$(grep -iE '^[[:space:]]*added[[:space:]]+entries:[[:space:]]*[0-9]+[[:space:]]*$' "$out_tmp" | tail -1 | grep -oE '[0-9]+' | tail -1)
+removed=$(grep -iE '^[[:space:]]*removed[[:space:]]+entries:[[:space:]]*[0-9]+[[:space:]]*$' "$out_tmp" | tail -1 | grep -oE '[0-9]+' | tail -1)
+changed=$(grep -iE '^[[:space:]]*changed[[:space:]]+entries:[[:space:]]*[0-9]+[[:space:]]*$' "$out_tmp" | tail -1 | grep -oE '[0-9]+' | tail -1)
 [ -z "$added" ] && added=0
 [ -z "$removed" ] && removed=0
 [ -z "$changed" ] && changed=0
@@ -93,7 +93,7 @@ elif [ "$check_rc" -gt 7 ]; then
 	ok="false"
 	status="error"
 else
-	if [ "$total_changes" -eq 0 ]; then
+	if [ "$total_changes" -eq 0 ] && [ "$check_rc" -eq 0 ]; then
 		ok="true"
 		status="clean"
 	else
@@ -147,7 +147,7 @@ fi
 # Guarded alert when changes were detected
 # (v-notify-sys-channel 'MESSAGE' [CHANNEL|all] [TITLE] — exits 0 if no
 # channels are configured, so failures stay silent by design)
-if [ "$total_changes" -gt 0 ] && [ -x "$HESTIA/bin/v-notify-sys-channel" ]; then
+if [ "$status" = "changes" ] && [ -x "$HESTIA/bin/v-notify-sys-channel" ]; then
 	"$HESTIA/bin/v-notify-sys-channel" \
 		"AIDE integrity check detected changes: added=$added removed=$removed changed=$changed (host: $(hostname))." \
 		"all" "AIDE Integrity Alert" \
