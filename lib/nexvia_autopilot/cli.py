@@ -13,6 +13,7 @@ from typing import Any, Dict, List
 from .analytics import build_analytics
 from .correlator import build_unified_status, correlate_and_react
 from .digest import run_digest
+from .edge_rate import tick as edge_rate_tick
 from .executor import (
     approve_queued_action,
     dispatch_action,
@@ -131,6 +132,9 @@ def _build_parser() -> argparse.ArgumentParser:
     sp_status = sub.add_parser("status", help="Return unified Autopilot status snapshot")
     sp_status.add_argument("format", nargs="?", default="json", choices=["json", "plain"])
 
+    sp_edge = sub.add_parser("edge-rate", help="Maintain temporary Cloudflare rate limits")
+    sp_edge.add_argument("--dry-run", action="store_true")
+
     sp_run = sub.add_parser("run", help="Run orchestrated Autopilot cycle")
     sp_run.add_argument("--cycle", default="normal", choices=["fast", "normal", "deep"])
     sp_run.add_argument("--dry-run", action="store_true")
@@ -225,6 +229,11 @@ def main(argv: List[str] | None = None) -> int:
                 )
             else:
                 print(json.dumps(snap, ensure_ascii=False))
+            return 0
+
+        if args.cmd == "edge-rate":
+            for event in edge_rate_tick(dry_run=args.dry_run):
+                print(json.dumps(event, ensure_ascii=False))
             return 0
 
         if args.cmd == "run":

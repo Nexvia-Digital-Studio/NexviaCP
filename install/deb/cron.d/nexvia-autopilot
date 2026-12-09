@@ -14,3 +14,6 @@ PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 
 # Daily administrator digest at 09:00 Istanbul, with retries during the same hour.
 */5 * * * * root if [ "$(TZ=Europe/Istanbul date +\%H)" = 09 ]; then /usr/local/hestia/bin/v-autopilot digest 2>&1 | logger -t nexvia-autopilot-digest; fi
+
+# Temporary Cloudflare rate limits and expiry (runs even when Otopilot is paused to release rules).
+* * * * * root /usr/local/hestia/bin/v-autopilot edge-rate 2>&1 | logger -t nexvia-edge-rate
