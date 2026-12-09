@@ -1,707 +1,824 @@
+<?php
+$nx_is_tr = (($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr");
+$nx_tr = static function (string $en, string $tr) use ($nx_is_tr): string {
+	return $nx_is_tr ? $tr : _($en);
+};
+$nx_ver = defined("NEXVIA_VERSION") ? NEXVIA_VERSION : ($_SESSION["VERSION"] ?? "2.2.0");
+$nx_is_admin = (($_SESSION["userContext"] ?? "") === "admin");
+$nx_is_impersonating = isset($_SESSION["look"]) && $_SESSION["look"] !== "";
+
+if ($nx_is_impersonating) {
+	$user_icon = "fa-binoculars";
+} elseif ($nx_is_admin) {
+	$user_icon = "fa-user-tie";
+} else {
+	$user_icon = "fa-user";
+}
+
+/* NexviaCP: docker-app backed API services & databases
+   (sidebar counters; --fast skips live container stats) */
+$nx_api_extra = 0;
+$nx_db_extra = 0;
+exec(HESTIA_CMD . "v-list-web-domain-apps --fast json 2>/dev/null", $nx_a_out, $nx_a_rc);
+if ($nx_a_rc === 0) {
+	$nx_a = json_decode(implode("", $nx_a_out) ?: "[]", true);
+	if (is_array($nx_a)) {
+		$nx_api_extra = count($nx_a);
+	}
+}
+unset($nx_a_out);
+exec(HESTIA_CMD . "v-list-docker-app-databases json 2>/dev/null", $nx_d_out, $nx_d_rc);
+if ($nx_d_rc === 0) {
+	$nx_d = json_decode(implode("", $nx_d_out) ?: "[]", true);
+	if (is_array($nx_d)) {
+		foreach ($nx_d as $nx_one) {
+			$nx_owners = array_map("trim", explode(",", (string) ($nx_one["OWNER"] ?? "")));
+			if ($nx_is_admin || in_array($user, $nx_owners, true)) {
+				$nx_db_extra++;
+			}
+		}
+	}
+}
+unset($nx_d_out);
+
+$nx_api_total = $panel[$user]["U_API_SERVICES"] ?? (count(glob("/etc/systemd/system/hestia-app-*.service") ?: []) + $nx_api_extra);
+
+$nx_disk_used = humanize_usage_size($panel[$user]["U_DISK"]) . " " . humanize_usage_measure($panel[$user]["U_DISK"]);
+$nx_disk_quota =
+	$panel[$user]["DISK_QUOTA"] == "unlimited" || $panel[$user]["DISK_QUOTA"] == "0"
+		? "∞"
+		: humanize_usage_size($panel[$user]["DISK_QUOTA"]) . " " . humanize_usage_measure($panel[$user]["DISK_QUOTA"]);
+$nx_bw_used = humanize_usage_size($panel[$user]["U_BANDWIDTH"]) . " " . humanize_usage_measure($panel[$user]["U_BANDWIDTH"]);
+$nx_bw_quota =
+	$panel[$user]["BANDWIDTH"] == "unlimited" || $panel[$user]["BANDWIDTH"] == "0"
+		? "∞"
+		: humanize_usage_size($panel[$user]["BANDWIDTH"]) . " " . humanize_usage_measure($panel[$user]["BANDWIDTH"]);
+
+/* Breadcrumb & standard list page header metadata */
+$nx_uri = $_SERVER["REQUEST_URI"] ?? "/";
+$nx_tab_meta = [
+	"USER" => [_("Users"), "/list/user/", _("Users"), $nx_tr("Manage accounts, packages, and quotas", "Hesapları, paketleri ve kotaları yönetin")],
+	"WEB" => [_("Web"), "/list/web/", _("Web Domains"), $nx_tr("Domains, SSL certificates, and web routing", "Alan adları, SSL sertifikaları ve web yönlendirme")],
+	"DNS" => [_("DNS"), "/list/dns/", _("DNS Zones"), $nx_tr("DNS zones and authoritative records", "DNS bölgeleri ve kayıt yönetimi")],
+	"MAIL" => [_("Mail"), "/list/mail/", _("Mail Domains"), $nx_tr("Mail domains, accounts, and anti-spam settings", "Posta alan adları, hesaplar ve yönlendirmeler")],
+	"DB" => [_("Databases"), "/list/db/", _("Databases"), $nx_tr("Database instances and user credentials", "Veritabanları ve erişim bilgileri")],
+	"CRON" => [_("Cron"), "/list/cron/", _("Cron Jobs"), $nx_tr("Scheduled tasks and background automation", "Zamanlanmış görevler ve otomasyon")],
+	"BACKUP" => [_("Backups"), "/list/backup/", _("Backups"), $nx_tr("Archives, snapshots, and restore points", "Yedekler ve geri yükleme noktaları")],
+	"API_SERVICES" => [_("API"), "/list/api/", $nx_tr("API & Backend Services", "API & Arka Plan Servisleri"), $nx_tr("Standalone backend services and runtime ports", "Bağımsız API servisleri ve çalışma portları")],
+	"API" => [_("API"), "/list/api/", $nx_tr("API & Backend Services", "API & Arka Plan Servisleri"), $nx_tr("Standalone backend services and runtime ports", "Bağımsız API servisleri ve çalışma portları")],
+	"DOCKER" => [_("Docker"), "/list/docker/", $nx_tr("Docker Manager", "Docker Yönetimi"), $nx_tr("Containers, stacks, and runtime orchestration", "Konteynerler ve servis orkestrasyonu")],
+	"RESOURCES" => [$nx_tr("Resources", "Kaynaklar"), "/list/resources/", $nx_tr("Resource Governance", "Kaynak Yönetimi"), $nx_tr("Live CPU/RAM monitoring and per-domain limits", "Anlık CPU/RAM izleme ve domain kaynak limitleri")],
+	"GOVERNANCE" => [$nx_tr("Resources", "Kaynaklar"), "/list/resources/", $nx_tr("Resource Governance", "Kaynak Yönetimi"), $nx_tr("Live CPU/RAM monitoring and per-domain limits", "Anlık CPU/RAM izleme ve domain kaynak limitleri")],
+	"CACHE" => [$nx_tr("Cache", "Önbellek"), "/list/cache/", $nx_tr("Cache & Performance", "Önbellek & Performans"), $nx_tr("Redis isolation, Nginx microcache, and SQL query insights", "Redis izolasyonu, Nginx önbelleği ve yavaş SQL analizi")],
+	"PERFORMANCE" => [$nx_tr("Cache", "Önbellek"), "/list/cache/", $nx_tr("Cache & Performance", "Önbellek & Performans"), $nx_tr("Redis isolation, Nginx microcache, and SQL query insights", "Redis izolasyonu, Nginx önbelleği ve yavaş SQL analizi")],
+	"WAF" => [$nx_tr("Security", "Güvenlik"), "/list/waf/", $nx_tr("Threat Shield & WAF", "Güvenlik & WAF"), $nx_tr("Web application firewall, malware scanning, and GeoIP rules", "WAF koruması, zararlı kod taraması ve GeoIP kuralları")],
+	"SECURITY" => [$nx_tr("Security", "Güvenlik"), "/list/waf/", $nx_tr("Threat Shield & WAF", "Güvenlik & WAF"), $nx_tr("Web application firewall, malware scanning, and GeoIP rules", "WAF koruması, zararlı kod taraması ve GeoIP kuralları")],
+	"THREATS" => [$nx_tr("Security", "Güvenlik"), "/list/waf/", $nx_tr("Threat Shield & WAF", "Güvenlik & WAF"), $nx_tr("Web application firewall, malware scanning, and GeoIP rules", "WAF koruması, zararlı kod taraması ve GeoIP kuralları")],
+	"AI_HEALING" => [$nx_tr("AI Healing", "AI Onarım"), "/list/ai-healing/", $nx_tr("AI Ops & Self-Healing", "AI Ops & Oto-Onarım"), $nx_tr("Automated anomaly remediation and incident notifications", "Otomatik arıza tespiti, oto-onarım ve bildirim merkezi")],
+	"HEALING" => [$nx_tr("AI Healing", "AI Onarım"), "/list/ai-healing/", $nx_tr("AI Ops & Self-Healing", "AI Ops & Oto-Onarım"), $nx_tr("Automated anomaly remediation and incident notifications", "Otomatik arıza tespiti, oto-onarım ve bildirim merkezi")],
+	"TEMPLATES" => [$nx_tr("Templates", "Şablonlar"), "/list/templates/", $nx_tr("Web & Proxy Templates", "Web & Proxy Şablonları"), ""],
+	"GITHUB" => ["GitHub & CI/CD", "/edit/server/github/", "GitHub & CI/CD", ""],
+	"ANOMALIES" => [$nx_tr("Anomalies", "Anomali İzleme"), "/list/anomalies/", $nx_tr("Domain Anomaly Monitor", "Domain Anomali İzleme"), $nx_tr("Traffic spikes, HTTP error bursts, and uptime anomalies", "Trafik sıçramaları, HTTP hata patlamaları ve anomali takibi")],
+	"HEALTH" => [$nx_tr("Health", "Sağlık"), "/list/health/", $nx_tr("Health & Certificates", "Sağlık ve Sertifikalar"), $nx_tr("Endpoint availability checks and SSL expiry monitoring", "Servis sağlığı, erişilebilirlik ve SSL sertifika takibi")],
+	"NOTIFY" => [$nx_tr("Notifications", "Bildirim Kanalları"), "/list/notify/", $nx_tr("Notification Channels", "Bildirim Kanalları"), $nx_tr("SMTP, Telegram, Slack, and webhook alert routing", "E-posta, Telegram, Slack ve webhook bildirim kanalları")],
+	"DOMAIN_EXPIRY" => [$nx_tr("Expirations", "Domain Süreleri"), "/list/domain-expiry/", $nx_tr("Domain Expirations", "Domain Süreleri"), ""],
+	"CVES" => [$nx_tr("CVE Scan", "CVE Taraması"), "/list/cves/", $nx_tr("Security & CVE Scan", "Güvenlik ve CVE Taraması"), $nx_tr("System package vulnerability audit and patch posture", "Sistem paket güvenlik açığı taraması ve yama durumu")],
+	"MAINTENANCE" => [$nx_tr("Maintenance", "Sistem Bakımı"), "/list/maintenance/", $nx_tr("System Maintenance", "Sistem Bakımı"), $nx_tr("Cleanup tasks, log rotation, and service diagnostics", "Temizlik görevleri, günlük döndürme ve sistem tanılama")],
+	"MAIL_QUEUE" => [$nx_tr("Mail Queue", "Mail Kuyruğu"), "/list/mail_queue/", $nx_tr("Mail Queue", "Mail Kuyruğu"), $nx_tr("Deferred outbound mail queue inspection and delivery", "Bekleyen giden e-posta kuyruğu ve teslimat yönetimi")],
+	"API_AUDIT" => [$nx_tr("API Audit", "API Denetimi"), "/list/api-audit/", $nx_tr("API Audit", "API Denetimi"), $nx_tr("Access keys, rate limits, and API request history", "Erişim anahtarları, hız limitleri ve API istek geçmişi")],
+	"SERVERS" => [$nx_tr("Remote Servers", "Uzak Sunucular"), "/list/servers/", $nx_tr("Remote Servers", "Uzak Sunucular"), $nx_tr("Connected cluster nodes and remote management", "Bağlı sunucu düğümleri ve uzak yönetim")],
+	"SERVER" => [_("Server"), "/list/server/", _("Server Settings"), $nx_tr("Services, system info, and configuration", "Servisler, sistem durumu ve yapılandırma")],
+	"IP" => [_("IP"), "/list/ip/", _("IP Addresses"), $nx_tr("Network interfaces and assigned IPs", "Ağ arayüzleri ve IP adresleri")],
+	"FIREWALL" => [_("Firewall"), "/list/firewall/", _("Firewall"), $nx_tr("Network rules, fail2ban, and IP sets", "Güvenlik duvarı kuralları ve yasaklı IP listeleri")],
+	"RRD" => [_("Graphs"), "/list/rrd/", _("Graphs"), $nx_tr("System resource telemetry", "Sistem kaynak grafikleri")],
+	"PACKAGE" => [_("Packages"), "/list/package/", _("Packages"), $nx_tr("Hosting plans and resource limits", "Barındırma paketleri ve limitler")],
+	"STATS" => [_("Statistics"), "/list/stats/", _("Statistics"), $nx_tr("Monthly disk, bandwidth, and service usage", "Aylık disk, trafik ve servis kullanımı")],
+	"LOG" => [_("Logs"), "/list/log/", _("Logs"), $nx_tr("Audit trail and account activity", "Denetim kayıtları ve hesap hareketleri")],
+	"LOG_SEARCH" => [$nx_tr("Log Search", "Log Arama"), "/list/log-search/", $nx_tr("Log Search", "Log Arama"), ""],
+	"DEMO" => [$nx_tr("Demo Sites", "Demo Siteler"), "/list/demo/", $nx_tr("Demo Sites", "Demo Siteler"), ""],
+	"FM" => [_("File manager"), "/fm/", _("File manager"), ""],
+	"TERMINAL" => [_("Web terminal"), "/list/terminal/", _("Web terminal"), ""],
+	"SEARCH" => [_("Search"), "/search/", _("Search Results"), $nx_tr("Matching resources across your account", "Hesabınızdaki eşleşen kaynaklar")],
+	"UPDATES" => [_("Updates"), "/list/updates/", _("Updates"), $nx_tr("System package versions and updates", "Sistem paket sürümleri ve güncellemeler")],
+];
+
+$nx_cur_meta = $nx_tab_meta[$TAB] ?? [ucfirst(strtolower((string) $TAB)), "/", ucfirst(strtolower((string) $TAB)), ""];
+$nx_section_label = $nx_cur_meta[0];
+$nx_section_href = $nx_cur_meta[1];
+$nx_page_title = $nx_cur_meta[2];
+$nx_page_subtitle = $nx_cur_meta[3];
+
+$nx_sub_context = "";
+foreach (["domain", "app", "backup", "database", "service", "user", "package", "ip", "q"] as $nx_param) {
+	if (!empty($_GET[$nx_param]) && is_string($_GET[$nx_param])) {
+		$nx_sub_context = trim($_GET[$nx_param]);
+		break;
+	}
+}
+
+/* Specific sub-view title refinement (e.g., Mail Accounts for a domain, DNS Records for a domain) */
+if ($TAB === "MAIL" && !empty($_GET["domain"])) {
+	if (isset($_GET["dns"])) {
+		$nx_page_title = _("DNS Records");
+		$nx_page_subtitle = $_GET["domain"];
+	} else {
+		$nx_page_title = $_GET["domain"];
+		$nx_page_subtitle = $nx_tr("Mail accounts, quotas, and forwarding", "Posta hesapları, kotalar ve yönlendirmeler");
+	}
+} elseif ($TAB === "DNS" && !empty($_GET["domain"])) {
+	$nx_page_title = $_GET["domain"];
+	$nx_page_subtitle = $nx_tr("DNS records for this zone", "Bu bölgeye ait DNS kayıtları");
+} elseif ($TAB === "BACKUP" && !empty($_GET["backup"])) {
+	$nx_page_title = $_GET["backup"];
+	$nx_page_subtitle = $nx_tr("Backup contents and selective restore", "Yedek içeriği ve seçici geri yükleme");
+}
+
+$nx_std_list_tabs = [
+	"USER",
+	"WEB",
+	"DNS",
+	"MAIL",
+	"DB",
+	"CRON",
+	"BACKUP",
+	"PACKAGE",
+	"IP",
+	"FIREWALL",
+	"SERVER",
+	"RRD",
+	"STATS",
+	"LOG",
+	"LOG_SEARCH",
+	"SEARCH",
+	"API_SERVICES",
+	"API",
+	"UPDATES",
+	"WAF",
+	"SECURITY",
+	"THREATS",
+	"CACHE",
+	"PERFORMANCE",
+	"AI_HEALING",
+	"HEALING",
+	"HEALTH",
+	"ANOMALIES",
+	"CVES",
+	"MAIL_QUEUE",
+	"API_AUDIT",
+	"NOTIFY",
+	"MAINTENANCE",
+	"SERVERS",
+];
+$nx_is_list_route = strpos($nx_uri, "/list/") === 0 || strpos($nx_uri, "/search/") === 0;
+$nx_is_docker_list = ($TAB === "DOCKER" && empty($_GET["app"]));
+$nx_show_page_head =
+	$nx_is_list_route &&
+	(in_array($TAB, $nx_std_list_tabs, true) || $nx_is_docker_list) &&
+	strpos($nx_uri, "/list/cloud-backup") !== 0 &&
+	strpos($nx_uri, "/list/logs") !== 0;
+
+$nx_user_initial = strtoupper(substr((string) $user, 0, 1) ?: "N");
+$nx_is_github_active = $TAB == "GITHUB" || ($TAB == "SERVER" && strpos($nx_uri, "/edit/server/github") !== false);
+?>
 <div id="token" token="<?= $_SESSION["token"] ?>"></div>
+<script>
+try {
+	if (window.innerWidth >= 1024 && localStorage.getItem('nx_sidebar_collapsed') === '1') {
+		document.documentElement.classList.add('nx-sidebar-collapsed');
+	}
+} catch (e) {}
+</script>
 
-<header class="app-header">
+<!-- Mobile Sidebar Backdrop -->
+<div class="nx-sidebar-backdrop" data-close-sidebar hidden></div>
 
-	<div class="top-bar">
-		<div class="container top-bar-inner">
+<!-- Persistent Collapsible Left Sidebar -->
+<aside id="nx-sidebar" class="nx-sidebar" aria-label="<?= $nx_tr("Primary Navigation", "Ana Navigasyon") ?>">
 
-			<!-- Logo / Usage Statistics wrapper -->
-			<div class="top-bar-left">
-
-				<!-- Logo / Home Button -->
-				<a href="/" class="top-bar-logo" title="<?= htmlentities($_SESSION["APP_NAME"]) ?>">
-					<img src="/images/logo.webp" alt="<?= htmlentities($_SESSION["APP_NAME"]) ?>" height="32">
-				</a>
-
-				<!-- Usage Statistics -->
-				<div class="top-bar-usage">
-					<?php if ($_SESSION["look"] !== "") {
-     	$user_icon = "fa-binoculars";
-     } elseif ($_SESSION["userContext"] === "admin") {
-     	$user_icon = "fa-user-tie";
-     } else {
-     	$user_icon = "fa-user";
-     } ?>
-					<div class="top-bar-usage-inner">
-						<span class="top-bar-usage-item" title="<?= _("Logged in as") ?>: <?= htmlspecialchars($panel[$user]["NAME"]) ?>">
-							<i class="fas <?= $user_icon ?>"></i>
-							<span class="u-text-bold"><?= htmlspecialchars($user) ?></span>
-						</span>
-						<span class="top-bar-usage-item" title="<?= _("Disk") ?>: <?= humanize_usage_size($panel[$user]["U_DISK"]) ?> <?= humanize_usage_measure($panel[$user]["U_DISK"]) ?>">
-							<i class="fas fa-hard-drive"></i>
-							<span class="u-text-bold"><?= humanize_usage_size($panel[$user]["U_DISK"]) ?></span> <?= humanize_usage_measure($panel[$user]["U_DISK"]) ?>
-							<span class="top-bar-usage-sep">/</span>
-							<span class="u-text-bold"><?= ($panel[$user]["DISK_QUOTA"] == "unlimited" || $panel[$user]["DISK_QUOTA"] == "0") ? "∞" : humanize_usage_size($panel[$user]["DISK_QUOTA"]) . " " . humanize_usage_measure($panel[$user]["DISK_QUOTA"]) ?></span>
-						</span>
-						<span class="top-bar-usage-item" title="<?= _("Bandwidth") ?>: <?= humanize_usage_size($panel[$user]["U_BANDWIDTH"]) ?> <?= humanize_usage_measure($panel[$user]["U_BANDWIDTH"]) ?>">
-							<i class="fas fa-right-left"></i>
-							<span class="u-text-bold"><?= humanize_usage_size($panel[$user]["U_BANDWIDTH"]) ?></span> <?= humanize_usage_measure($panel[$user]["U_BANDWIDTH"]) ?>
-							<span class="top-bar-usage-sep">/</span>
-							<span class="u-text-bold"><?= ($panel[$user]["BANDWIDTH"] == "unlimited" || $panel[$user]["BANDWIDTH"] == "0") ? "∞" : humanize_usage_size($panel[$user]["BANDWIDTH"]) . " " . humanize_usage_measure($panel[$user]["BANDWIDTH"]) ?></span>
-						</span>
-					</div>
-				</div>
-
-			</div>
-
-			<!-- Notifications / Menu wrapper -->
-			<div class="top-bar-right">
-
-				<!-- Quick Command Palette Trigger (Cmd+K / Ctrl+K) -->
-				<button
-					type="button"
-					class="nx-cmd-trigger"
-					data-open-cmd-palette
-					title="<?= function_exists('__tr') ? __tr("Quick Jump (Ctrl+K / ⌘K)", "Hızlı Geçiş (Ctrl+K / ⌘K)") : _("Quick Jump (Ctrl+K)") ?>"
-				>
-					<i class="fas fa-magnifying-glass"></i>
-					<span class="nx-cmd-trigger-text"><?= function_exists('__tr') ? __tr("Quick jump...", "Hızlı git...") : _("Quick jump...") ?></span>
-					<kbd class="nx-kbd">⌘K</kbd>
-				</button>
-
-				<!-- Notifications -->
-				<?php
-    $impersonatingAdmin = $_SESSION["userContext"] === "admin" && ($_SESSION["look"] !== "" && $user == "admin");
-    // Do not show notifications panel when impersonating 'admin' user
-    if (!$impersonatingAdmin) { ?>
-					<div x-data="notifications" class="top-bar-notifications">
-						<button
-							x-on:click="toggle()"
-							x-bind:class="open && 'active'"
-							class="top-bar-menu-link"
-							type="button"
-							title="<?= _("Notifications") ?>"
-						>
-							<i
-								x-bind:class="{
-									'animate__animated animate__swing icon-orange': (!initialized && <?= $panel[$user]["NOTIFICATIONS"] == "yes" ? "true" : "false" ?>) || notifications.length != 0,
-									'fas fa-bell': true
-								}"
-							></i>
-							<span class="u-hidden"><?= _("Notifications") ?></span>
-						</button>
-						<div
-							x-cloak
-							x-show="open"
-							x-on:click.outside="open = false"
-							class="top-bar-notifications-panel"
-						>
-							<template x-if="!initialized">
-								<div class="top-bar-notifications-empty">
-									<i class="fas fa-circle-notch fa-spin icon-dim"></i>
-									<p><?= _("Loading...") ?></p>
-								</div>
-							</template>
-							<template x-if="initialized && notifications.length == 0">
-								<div class="top-bar-notifications-empty">
-									<i class="fas fa-bell-slash icon-dim"></i>
-									<p><?= _("No notifications") ?></p>
-								</div>
-							</template>
-							<template x-if="initialized && notifications.length > 0">
-								<ul>
-									<template x-for="notification in notifications" :key="notification.ID">
-										<li
-											x-bind:id="`notification-${notification.ID}`"
-											x-bind:class="notification.ACK && 'unseen'"
-											class="top-bar-notification-item"
-											x-data="{ open: true }"
-											x-show="open"
-											x-collapse
-										>
-											<div class="top-bar-notification-inner">
-												<div class="top-bar-notification-header">
-													<p x-text="notification.TOPIC" class="top-bar-notification-title"></p>
-													<button
-														x-on:click="open = false; setTimeout(() => remove(notification.ID), 300);"
-														type="button"
-														class="top-bar-notification-delete"
-														title="<?= _("Delete notification") ?>"
-													>
-														<i class="fas fa-xmark"></i>
-														<span class="u-hidden-visually"><?= _("Delete notification") ?></span>
-													</button>
-												</div>
-												<div class="top-bar-notification-content" x-html="notification.NOTICE"></div>
-												<p class="top-bar-notification-timestamp">
-													<time
-														:datetime="`${notification.TIMESTAMP_ISO}`"
-														x-bind:title="`${notification.TIMESTAMP_TITLE}`"
-														x-text="`${notification.TIMESTAMP_TEXT}`"
-													></time>
-												</p>
-											</div>
-										</li>
-									</template>
-								</ul>
-							</template>
-							<template x-if="initialized && notifications.length > 2">
-								<button
-									x-on:click="removeAll()"
-									type="button"
-									class="top-bar-notifications-delete-all"
-								>
-									<i class="fas fa-check"></i>
-									<?= _("Delete all notifications") ?>
-								</button>
-							</template>
-						</div>
-					</div>
-				<?php }
-    ?>
-
-				<!-- Menu -->
-				<nav class="top-bar-menu">
-					<div class="top-bar-menu-panel">
-						<ul class="top-bar-menu-list">
-
-							<!-- File Manager -->
-							<?php if (isset($_SESSION["FILE_MANAGER"]) && !empty($_SESSION["FILE_MANAGER"]) && $_SESSION["FILE_MANAGER"] == "true") { ?>
-								<?php if ($_SESSION["userContext"] === "admin" && $_SESSION["look"] === "admin" && $_SESSION["POLICY_SYSTEM_PROTECTED_ADMIN"] == "yes") { ?>
-									<!-- Hide file manager when impersonating admin-->
-								<?php } else { ?>
-									<li class="top-bar-menu-item">
-										<a title="<?= _("File manager") ?>" class="top-bar-menu-link <?php if ($TAB == "FM") {
-	echo "active";
-} ?>" href="/fm/">
-											<i class="fas fa-folder-open"></i>
-											<span class="top-bar-menu-link-label u-hide-desktop"><?= _("File manager") ?></span>
-										</a>
-									</li>
-								<?php } ?>
-							<?php } ?>
-
-							<!-- Web Terminal -->
-							<?php if (isset($_SESSION["WEB_TERMINAL"]) && !empty($_SESSION["WEB_TERMINAL"]) && $_SESSION["WEB_TERMINAL"] == "true") { ?>
-								<?php if ($_SESSION["userContext"] === "admin" && $_SESSION["look"] === "admin" && $_SESSION["POLICY_SYSTEM_PROTECTED_ADMIN"] == "yes") { ?>
-									<!-- Hide web terminal when impersonating admin -->
-								<?php } elseif ($_SESSION["login_shell"] != "nologin") { ?>
-									<li class="top-bar-menu-item">
-										<a title="<?= _("Web terminal") ?>" class="top-bar-menu-link <?php if ($TAB == "TERMINAL") {
-	echo "active";
-} ?>" href="/list/terminal/">
-											<i class="fas fa-terminal"></i>
-											<span class="top-bar-menu-link-label u-hide-desktop"><?= _("Web terminal") ?></span>
-										</a>
-									</li>
-								<?php } ?>
-							<?php } ?>
-
-							<!-- Log Search (all users; non-admin scope is limited to own domains) -->
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("Log Search", "Log Arama") : _("Log Search") ?>" class="top-bar-menu-link <?php if ($TAB == "LOG_SEARCH") {
-									echo "active";
-								} ?>" href="/list/log-search/">
-									<i class="fas fa-magnifying-glass"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("Log Search", "Log Arama") : _("Log Search") ?></span>
-								</a>
-							</li>
-
-							<!-- Demo Sites (secret demo URLs under the panel domain) — admin only -->
-							<?php if (($_SESSION["userContext"] ?? "") === "admin") { ?>
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("Demo Sites", "Demo Siteler") : _("Demo Sites") ?>" class="top-bar-menu-link <?php if ($TAB == "DEMO") {
-									echo "active";
-								} ?>" href="/list/demo/">
-									<i class="fas fa-flask icon-teal"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("Demo Sites", "Demo Siteler") : _("Demo Sites") ?></span>
-								</a>
-							</li>
-							<?php } ?>
-
-							<!-- GitHub & CI/CD Integration — admin only -->
-							<?php if (($_SESSION["userContext"] ?? "") === "admin") { ?>
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("GitHub & CI/CD Integration", "GitHub & CI/CD Entegrasyonu") : _("GitHub & CI/CD") ?>" class="top-bar-menu-link <?php if ($TAB == "GITHUB" || ($TAB == "SERVER" && strpos($_SERVER['REQUEST_URI'] ?? '', '/edit/server/github') !== false)) { echo "active"; } ?>" href="/edit/server/github/">
-									<svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" style="color: #38bdf8; display: inline-block; vertical-align: middle;">
-										<path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path>
-									</svg>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("GitHub & CI/CD", "GitHub & CI/CD") : _("GitHub & CI/CD") ?></span>
-								</a>
-							</li>
-							<!-- Docker Manager (Portainer) — admin only -->
-							<li class="top-bar-menu-item">
-								<a title="<?= _("Docker Manager (Portainer)") ?>" class="top-bar-menu-link <?php if ($TAB == "DOCKER") { echo "active"; } ?>" href="/list/docker/">
-									<i class="fas fa-cubes icon-blue"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= _("Docker Manager") ?></span>
-								</a>
-							</li>
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("Web & Proxy Templates", "Web & Proxy Şablonları") : _("Web & Proxy Templates") ?>" class="top-bar-menu-link <?php if ($TAB == "TEMPLATES") { echo "active"; } ?>" href="/list/templates/">
-									<i class="fas fa-layer-group icon-teal"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("Templates", "Şablonlar") : _("Templates") ?></span>
-								</a>
-							</li>
-
-							<!-- AI Ops & Self-Healing Hub — admin only -->
-							<li class="top-bar-menu-item">
-								<a title="<?= _("AI Ops & Self-Healing Hub") ?>" class="top-bar-menu-link <?php if ($TAB == "AI_HEALING") { echo "active"; } ?>" href="/list/ai-healing/">
-									<i class="fas fa-heart-pulse icon-green"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= _("AI Self-Healing") ?></span>
-								</a>
-							</li>
-
-							<!-- Domain Anomaly Monitor — admin only -->
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("Domain Anomaly Monitor", "Domain Anomali İzleme") : _("Domain Anomaly Monitor") ?>" class="top-bar-menu-link <?php if ($TAB == "ANOMALIES") {
-									echo "active";
-								} ?>" href="/list/anomalies/">
-									<i class="fas fa-satellite-dish icon-purple"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("Domain Anomaly Monitor", "Domain Anomali İzleme") : _("Domain Anomaly Monitor") ?></span>
-								</a>
-							</li>
-
-							<!-- Health Monitor & Certificates — admin only -->
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("Health & Certificates", "Sağlık ve Sertifikalar") : _("Health & Certificates") ?>" class="top-bar-menu-link <?php if ($TAB == "HEALTH") {
-									echo "active";
-								} ?>" href="/list/health/">
-									<i class="fas fa-tower-broadcast icon-lightblue"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("Health & Certificates", "Sağlık ve Sertifikalar") : _("Health & Certificates") ?></span>
-								</a>
-							</li>
-
-							<!-- Notification Channels — admin only -->
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("Notification Channels", "Bildirim Kanalları") : _("Notification Channels") ?>" class="top-bar-menu-link <?php if ($TAB == "NOTIFY") {
-									echo "active";
-								} ?>" href="/list/notify/">
-									<i class="fas fa-bell icon-orange"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("Notification Channels", "Bildirim Kanalları") : _("Notification Channels") ?></span>
-								</a>
-							</li>
-
-							<!-- Domain Expiry & Subscriptions -->
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("Domain Validity & Expiry Dashboard", "Domain Süreleri ve Lisans Takibi") : _("Domain Expirations") ?>" class="top-bar-menu-link <?php if ($TAB == "DOMAIN_EXPIRY") {
-									echo "active";
-								} ?>" href="/list/domain-expiry/">
-									<i class="fas fa-hourglass-half icon-yellow"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("Domain Expirations", "Domain Süreleri") : _("Domain Expirations") ?></span>
-								</a>
-							</li>
-
-							<!-- Security & CVE Scan — admin only -->
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("Security & CVE Scan", "Güvenlik ve CVE Taraması") : _("Security & CVE Scan") ?>" class="top-bar-menu-link <?php if ($TAB == "CVES") {
-									echo "active";
-								} ?>" href="/list/cves/">
-									<i class="fas fa-shield-halved icon-red"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("Security & CVE Scan", "Güvenlik ve CVE Taraması") : _("Security & CVE Scan") ?></span>
-								</a>
-							</li>
-
-							<!-- System Maintenance — admin only -->
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("System Maintenance", "Sistem Bakımı") : _("System Maintenance") ?>" class="top-bar-menu-link <?php if ($TAB == "MAINTENANCE") {
-									echo "active";
-								} ?>" href="/list/maintenance/">
-									<i class="fas fa-screwdriver-wrench icon-maroon"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("System Maintenance", "Sistem Bakımı") : _("System Maintenance") ?></span>
-								</a>
-							</li>
-
-							<!-- Mail Queue — admin only -->
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("Mail Queue", "Mail Kuyruğu") : _("Mail Queue") ?>" class="top-bar-menu-link <?php if ($TAB == "MAIL_QUEUE") {
-									echo "active";
-								} ?>" href="/list/mail_queue/">
-									<i class="fas fa-envelope icon-blue"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("Mail Queue", "Mail Kuyruğu") : _("Mail Queue") ?></span>
-								</a>
-							</li>
-
-							<!-- API Audit & Rate Limiting — admin only -->
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("API Audit", "API Denetimi") : _("API Audit") ?>" class="top-bar-menu-link <?php if ($TAB == "API_AUDIT") {
-									echo "active";
-								} ?>" href="/list/api-audit/">
-									<i class="fas fa-key icon-purple"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("API Audit", "API Denetimi") : _("API Audit") ?></span>
-								</a>
-							</li>
-
-							<!-- Remote Servers — admin only -->
-							<li class="top-bar-menu-item">
-								<a title="<?= function_exists('__tr') ? __tr("Remote Servers", "Uzak Sunucular") : _("Remote Servers") ?>" class="top-bar-menu-link <?php if ($TAB == "SERVERS") {
-									echo "active";
-								} ?>" href="/list/servers/">
-									<i class="fas fa-server icon-teal"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= function_exists('__tr') ? __tr("Remote Servers", "Uzak Sunucular") : _("Remote Servers") ?></span>
-								</a>
-							</li>
-							<?php } ?>
-
-							<!-- Server Settings -->
-							<?php if (($_SESSION["userContext"] === "admin" && $_SESSION["POLICY_SYSTEM_HIDE_SERVICES"] !== "yes") || $_SESSION["user"] === $_SESSION['ROOT_USER']) { ?>
-								<?php if ($_SESSION["userContext"] === "admin" && $_SESSION["look"] !== "") { ?>
-									<!-- Hide 'Server Settings' button when impersonating 'admin' or other users -->
-								<?php } else { ?>
-									<li class="top-bar-menu-item">
-										<a title="<?= _("Server settings") ?>" class="top-bar-menu-link <?php if (in_array($TAB, ["SERVER", "IP", "RRD", "FIREWALL"])) {
-	echo "active";
-} ?>" href="/list/server/">
-											<i class="fas fa-gear"></i>
-											<span class="top-bar-menu-link-label u-hide-desktop"><?= _("Server settings") ?></span>
-										</a>
-									</li>
-								<?php } ?>
-							<?php } ?>
-
-							<!-- Edit User -->
-							<?php if ($_SESSION["userContext"] === "admin" && ($_SESSION["look"] !== "" && $user == "admin")) { ?>
-								<!-- Hide 'edit user' entry point from other administrators for default 'admin' account-->
-								<li class="top-bar-menu-item">
-									<a title="<?= _("Logs") ?>" class="top-bar-menu-link <?php if ($TAB == "LOG") {
-	echo "active";
-} ?>" href="/list/log/">
-										<i class="fas fa-clock-rotate-left"></i>
-										<span class="top-bar-menu-link-label u-hide-desktop"><?= _("Logs") ?></span>
-									</a>
-								</li>
-								<li class="top-bar-menu-item">
-									<a title="<?= function_exists('__tr') ? __tr("Live Stream Logs", "Canlı Günlük Akışı") : _("Live Logs") ?>" class="top-bar-menu-link" href="/list/logs/">
-										<i class="fas fa-terminal icon-green"></i>
-										<span class="top-bar-menu-link-label u-hide-desktop"><?= _("Live Logs") ?></span>
-									</a>
-								</li>
-							<?php } else { ?>
-								<?php if ($panel[$user]["SUSPENDED"] === "no") { ?>
-									<li class="top-bar-menu-item">
-										<a title="<?= htmlspecialchars($user) ?> (<?= htmlspecialchars($panel[$user]["NAME"]) ?>)" class="top-bar-menu-link" href="/edit/user/?user=<?= $user ?>&token=<?= $_SESSION["token"] ?>">
-											<i class="fas fa-circle-user"></i>
-											<span class="top-bar-menu-link-label u-hide-desktop"><?= htmlspecialchars($user) ?> (<?= htmlspecialchars($panel[$user]["NAME"]) ?>)</span>
-										</a>
-									</li>
-								<?php } ?>
-							<?php } ?>
-
-							<!-- Statistics -->
-							<li class="top-bar-menu-item">
-								<a title="<?= _("Statistics") ?>" class="top-bar-menu-link <?php if ($TAB == "STATS") {
-	echo "active";
-} ?>" href="/list/stats/">
-									<i class="fas fa-chart-line"></i>
-									<span class="top-bar-menu-link-label u-hide-desktop"><?= _("Statistics") ?></span>
-								</a>
-							</li>
-							<?php if ($_SESSION["HIDE_DOCS"] !== "yes") { ?>
-								<!-- Help / Documentation -->
-								<li class="top-bar-menu-item">
-									<a title="<?= _("Help") ?>" class="top-bar-menu-link" href="https://hestiacp.com/docs/" target="_blank" rel="noopener">
-										<i class="fas fa-circle-question"></i>
-										<span class="top-bar-menu-link-label u-hide-desktop"><?= _("Help") ?></span>
-									</a>
-								</li>
-							<?php } ?>
-							<!-- Logout -->
-							<?php if (isset($_SESSION["look"]) && !empty($_SESSION["look"])) { ?>
-								<li class="top-bar-menu-item">
-									<a title="<?= _("Log out") ?> (<?= $user ?>)" class="top-bar-menu-link top-bar-menu-link-logout" href="/logout/?token=<?= $_SESSION["token"] ?>">
-										<i class="fas fa-circle-up"></i>
-										<span class="top-bar-menu-link-label u-hide-desktop"><?= _("Log out") ?> (<?= $user ?>)</span>
-									</a>
-								</li>
-							<?php } else { ?>
-								<li class="top-bar-menu-item">
-									<a title="<?= _("Log out") ?>" class="top-bar-menu-link top-bar-menu-link-logout" href="/logout/?token=<?= $_SESSION["token"] ?>">
-										<i class="fas fa-right-from-bracket"></i>
-										<span class="top-bar-menu-link-label u-hide-desktop"><?= _("Log out") ?></span>
-									</a>
-								</li>
-							<?php } ?>
-
-						</ul>
-					</div>
-				</nav>
-
-			</div>
-
-		</div>
+	<!-- Brand Header -->
+	<div class="nx-sidebar-brand">
+		<a href="/" class="nx-brand-link" title="<?= htmlentities($_SESSION["APP_NAME"]) ?>">
+			<img src="/images/logo.webp" alt="<?= htmlentities($_SESSION["APP_NAME"]) ?>" width="24" height="24">
+			<span class="nx-brand-name">Nexvia</span>
+			<span class="nx-brand-ver">v<?= tohtml($nx_ver) ?></span>
+		</a>
+		<button type="button" class="nx-sidebar-close-mobile" data-close-sidebar aria-label="<?= $nx_tr("Close menu", "Menüyü kapat") ?>">
+			<i class="fas fa-xmark"></i>
+		</button>
 	</div>
 
-	<style>
-		@font-face {
-			font-family: 'Font Awesome 6 Brands';
-			font-style: normal;
-			font-weight: 400;
-			src: url('/webfonts/fa-brands-400.woff2') format('woff2'),
-			     url('/webfonts/fa-brands-400.ttf') format('truetype');
-			font-display: swap;
-		}
-		.fab {
-			font-family: 'Font Awesome 6 Brands' !important;
-		}
-	</style>
+	<!-- Sidebar Search / Command Palette Trigger -->
+	<div class="nx-sidebar-search">
+		<button
+			type="button"
+			class="nx-cmd-trigger"
+			data-open-cmd-palette
+			title="<?= $nx_tr("Search (Ctrl+K / ⌘K)", "Ara (Ctrl+K / ⌘K)") ?>"
+		>
+			<i class="fas fa-magnifying-glass"></i>
+			<span class="nx-cmd-trigger-text"><?= $nx_tr("Search", "Ara") ?></span>
+			<kbd class="nx-kbd">⌘K</kbd>
+		</button>
+	</div>
 
-	<nav class="main-menu">
-		<div class="container">
-			<ul class="main-menu-list">
+	<!-- Grouped Navigation (keeps .main-menu & .main-menu-item on Workspace for keyboard shortcuts 1-7) -->
+	<nav class="nx-sidebar-nav main-menu" aria-label="<?= $nx_tr("Sidebar Navigation", "Kenar Çubuğu Menüsü") ?>">
 
-				<!-- 1. Users tab -->
+		<!-- Group 1: Workspace -->
+		<div class="nx-nav-group" data-group-label="<?= $nx_tr("Workspace", "Çalışma Alanı") ?>">
+			<div class="nx-nav-group-title"><?= $nx_tr("Workspace", "Çalışma Alanı") ?></div>
+			<ul class="nx-nav-list main-menu-list">
+
+				<!-- 1. Users -->
 				<?php if ($_SESSION["userContext"] == "admin" && $_SESSION["look"] === "") { ?>
 					<?php if ($_SESSION["user"] !== "admin" && $_SESSION["POLICY_SYSTEM_HIDE_ADMIN"] === "yes") {
-     	$user_count = $panel[$user]["U_USERS"] - 1;
-     } else {
-     	$user_count = $panel[$user]["U_USERS"];
-     } ?>
-					<li class="main-menu-item">
-						<a class="main-menu-item-link <?php if (in_array($TAB, ["USER", "LOG"])) {
-      	echo "active";
-      } ?>" href="/list/user/" title="<?= _("Users") ?>: <?= $user_count ?>&#13;<?= _("Suspended") ?>: <?= $panel[$user]["SUSPENDED_USERS"] ?>">
-							<p class="main-menu-item-label"><?= _("USER") ?><i class="fas fa-users"></i></p>
-							<ul class="main-menu-stats">
-								<li>
-									<?= _("Users") ?>: <?= htmlspecialchars($user_count) ?>
-								</li>
-								<li>
-									<?= _("Suspended") ?>: <?= $panel[$user]["SUSPENDED_USERS"] ?>
-								</li>
-							</ul>
+						$user_count = $panel[$user]["U_USERS"] - 1;
+					} else {
+						$user_count = $panel[$user]["U_USERS"];
+					} ?>
+					<li class="nx-nav-item main-menu-item">
+						<a
+							class="nx-nav-link main-menu-item-link <?php if (in_array($TAB, ["USER", "LOG"])) { echo "active"; } ?>"
+							href="/list/user/"
+							title="<?= _("Users") ?>: <?= $user_count ?> · <?= _("Suspended") ?>: <?= $panel[$user]["SUSPENDED_USERS"] ?>"
+							<?= in_array($TAB, ["USER", "LOG"]) ? 'aria-current="page"' : "" ?>
+						>
+							<i class="fas fa-users nx-nav-icon"></i>
+							<span class="nx-nav-label main-menu-item-label"><?= _("Users") ?></span>
+							<span class="nx-nav-badge"><?= htmlspecialchars((string) $user_count) ?></span>
 						</a>
 					</li>
 				<?php } ?>
 
-				<!-- 2. Web tab -->
+				<!-- 2. Web -->
 				<?php if (isset($_SESSION["WEB_SYSTEM"]) && !empty($_SESSION["WEB_SYSTEM"])) { ?>
 					<?php if ($panel[$user]["WEB_DOMAINS"] != "0") { ?>
-						<li class="main-menu-item">
-							<a class="main-menu-item-link <?php if ($TAB == "WEB") {
-       	echo "active";
-       } ?>" href="/list/web/" title="<?= _("Domains") ?>: <?= $panel[$user]["U_WEB_DOMAINS"] ?>&#13;<?= _("Aliases") ?>: <?= $panel[$user]["U_WEB_ALIASES"] ?>&#13;<?= _("Limit") ?>: <?= $panel[
-	$user
-]["WEB_DOMAINS"] == "unlimited"
-	? "∞"
-	: $panel[$user]["WEB_DOMAINS"] ?>&#13;<?= _("Suspended") ?>: <?= $panel[$user]["SUSPENDED_WEB"] ?>">
-								<p class="main-menu-item-label"><?= _("WEB") ?><i class="fas fa-earth-americas"></i></p>
-								<ul class="main-menu-stats">
-									<li>
-										<?= _("Domains") ?>: <?= $panel[$user]["U_WEB_DOMAINS"] ?> / <?= $panel[$user]["WEB_DOMAINS"] == "unlimited" ? "<span class=\"u-text-bold\">∞</span>" : $panel[$user]["WEB_DOMAINS"] ?>
-									</li>
-									<li>
-										<?= _("Aliases") ?>: <?= $panel[$user]["U_WEB_ALIASES"] ?>
-									</li>
-								</ul>
+						<li class="nx-nav-item main-menu-item">
+							<a
+								class="nx-nav-link main-menu-item-link <?php if ($TAB == "WEB") { echo "active"; } ?>"
+								href="/list/web/"
+								title="<?= _("Web Domains") ?>: <?= $panel[$user]["U_WEB_DOMAINS"] ?> / <?= $panel[$user]["WEB_DOMAINS"] == "unlimited" ? "∞" : $panel[$user]["WEB_DOMAINS"] ?>"
+								<?= $TAB == "WEB" ? 'aria-current="page"' : "" ?>
+							>
+								<i class="fas fa-globe nx-nav-icon"></i>
+								<span class="nx-nav-label main-menu-item-label"><?= _("Web") ?></span>
+								<span class="nx-nav-badge"><?= $panel[$user]["U_WEB_DOMAINS"] ?></span>
 							</a>
 						</li>
 					<?php } ?>
 				<?php } ?>
 
-				<!-- 3. DNS tab -->
+				<!-- 3. DNS -->
 				<?php if (isset($_SESSION["DNS_SYSTEM"]) && !empty($_SESSION["DNS_SYSTEM"]) && $_SESSION["DNS_SYSTEM"] !== "no") { ?>
 					<?php if ($panel[$user]["DNS_DOMAINS"] != "0") { ?>
-						<li class="main-menu-item">
-							<a class="main-menu-item-link <?php if ($TAB == "DNS") {
-       	echo "active";
-       } ?>" href="/list/dns/" title="<?= _("Domains") ?>: <?= $panel[$user]["U_DNS_DOMAINS"] ?>&#13;<?= _("Limit") ?>: <?= $panel[$user]["DNS_DOMAINS"] == "unlimited"
-	? "∞"
-	: $panel[$user]["DNS_DOMAINS"] ?>&#13;<?= _("Suspended") ?>: <?= $panel[$user]["SUSPENDED_DNS"] ?>">
-								<p class="main-menu-item-label"><?= _("DNS") ?><i class="fas fa-book-atlas"></i></p>
-								<ul class="main-menu-stats">
-									<li>
-										<?= _("Zones") ?>: <?= $panel[$user]["U_DNS_DOMAINS"] ?> / <?= $panel[$user]["DNS_DOMAINS"] == "unlimited" ? "<span class=\"u-text-bold\">∞</span>" : $panel[$user]["DNS_DOMAINS"] ?>
-									</li>
-									<li>
-										<?= _("Records") ?>: <?= $panel[$user]["U_DNS_RECORDS"] ?>
-									</li>
-								</ul>
+						<li class="nx-nav-item main-menu-item">
+							<a
+								class="nx-nav-link main-menu-item-link <?php if ($TAB == "DNS") { echo "active"; } ?>"
+								href="/list/dns/"
+								title="<?= _("DNS") ?>: <?= $panel[$user]["U_DNS_DOMAINS"] ?> / <?= $panel[$user]["DNS_DOMAINS"] == "unlimited" ? "∞" : $panel[$user]["DNS_DOMAINS"] ?>"
+								<?= $TAB == "DNS" ? 'aria-current="page"' : "" ?>
+							>
+								<i class="fas fa-book-atlas nx-nav-icon"></i>
+								<span class="nx-nav-label main-menu-item-label"><?= _("DNS") ?></span>
+								<span class="nx-nav-badge"><?= $panel[$user]["U_DNS_DOMAINS"] ?></span>
 							</a>
 						</li>
 					<?php } ?>
 				<?php } ?>
 
-				<!-- 4. Mail tab -->
+				<!-- 4. Mail -->
 				<?php if (isset($_SESSION["MAIL_SYSTEM"]) && !empty($_SESSION["MAIL_SYSTEM"])) { ?>
 					<?php if ($panel[$user]["MAIL_DOMAINS"] != "0") { ?>
-						<li class="main-menu-item">
-							<a class="main-menu-item-link <?php if ($TAB == "MAIL") {
-       	echo "active";
-       } ?>" href="/list/mail/" title="<?= _("Domains") ?>: <?= $panel[$user]["U_MAIL_DOMAINS"] ?>&#13;<?= _("Limit") ?>: <?= $panel[$user]["MAIL_DOMAINS"] == "unlimited"
-	? "∞"
-	: $panel[$user]["MAIL_DOMAINS"] ?>&#13;<?= _("Suspended") ?>: <?= $panel[$user]["SUSPENDED_MAIL"] ?>">
-								<p class="main-menu-item-label"><?= _("MAIL") ?><i class="fas fa-envelopes-bulk"></i></p>
-								<ul class="main-menu-stats">
-									<li>
-										<?= _("Domains") ?>: <?= $panel[$user]["U_MAIL_DOMAINS"] ?> / <?= $panel[$user]["MAIL_DOMAINS"] == "unlimited" ? "<span class=\"u-text-bold\">∞</span>" : $panel[$user]["MAIL_DOMAINS"] ?>
-									</li>
-									<li>
-										<?= _("Accounts") ?>: <?= $panel[$user]["U_MAIL_ACCOUNTS"] ?>
-									</li>
-								</ul>
+						<li class="nx-nav-item main-menu-item">
+							<a
+								class="nx-nav-link main-menu-item-link <?php if ($TAB == "MAIL") { echo "active"; } ?>"
+								href="/list/mail/"
+								title="<?= _("Mail") ?>: <?= $panel[$user]["U_MAIL_DOMAINS"] ?> · <?= _("Accounts") ?>: <?= $panel[$user]["U_MAIL_ACCOUNTS"] ?>"
+								<?= $TAB == "MAIL" ? 'aria-current="page"' : "" ?>
+							>
+								<i class="fas fa-envelope nx-nav-icon"></i>
+								<span class="nx-nav-label main-menu-item-label"><?= _("Mail") ?></span>
+								<span class="nx-nav-badge"><?= $panel[$user]["U_MAIL_DOMAINS"] ?></span>
 							</a>
 						</li>
 					<?php } ?>
 				<?php } ?>
 
-				<?php
-					/* NexviaCP: docker-app backed API services & databases
-					   (sidebar counters; --fast skips live container stats) */
-					$nx_api_extra = 0;
-					$nx_db_extra = 0;
-					exec(HESTIA_CMD . "v-list-web-domain-apps --fast json 2>/dev/null", $nx_a_out, $nx_a_rc);
-					if ($nx_a_rc === 0) {
-						$nx_a = json_decode(implode("", $nx_a_out) ?: "[]", true);
-						if (is_array($nx_a)) {
-							$nx_api_extra = count($nx_a);
-						}
-					}
-					unset($nx_a_out);
-					exec(HESTIA_CMD . "v-list-docker-app-databases json 2>/dev/null", $nx_d_out, $nx_d_rc);
-					if ($nx_d_rc === 0) {
-						$nx_d = json_decode(implode("", $nx_d_out) ?: "[]", true);
-						if (is_array($nx_d)) {
-							foreach ($nx_d as $nx_one) {
-								$nx_owners = array_map("trim", explode(",", (string)($nx_one["OWNER"] ?? "")));
-								if (($_SESSION["userContext"] ?? "") === "admin" || in_array($user, $nx_owners, true)) {
-									$nx_db_extra++;
-								}
-							}
-						}
-					}
-					unset($nx_d_out);
-				?>
-
-				<!-- 5. Databases tab -->
+				<!-- 5. Databases -->
 				<?php if (isset($_SESSION["DB_SYSTEM"]) && !empty($_SESSION["DB_SYSTEM"])) { ?>
 					<?php if ($panel[$user]["DATABASES"] != "0") { ?>
-						<li class="main-menu-item">
-							<a class="main-menu-item-link <?php if ($TAB == "DB") {
-       	echo "active";
-       } ?>" href="/list/db/" title="<?= _("Databases") ?>: <?= (int)$panel[$user]["U_DATABASES"] + $nx_db_extra ?>&#13;<?= _("Limit") ?>: <?= $panel[$user]["DATABASES"] == "unlimited"
-	? "∞"
-	: $panel[$user]["DATABASES"] ?>&#13;<?= _("Suspended") ?>: <?= $panel[$user]["SUSPENDED_DB"] ?>">
-								<p class="main-menu-item-label"><?= _("DB") ?><i class="fas fa-database"></i></p>
-								<ul class="main-menu-stats">
-									<li>
-										<?= _("Databases") ?>: <?= (int)$panel[$user]["U_DATABASES"] + $nx_db_extra ?> / <?= $panel[$user]["DATABASES"] == "unlimited" ? "<span class=\"u-text-bold\">∞</span>" : $panel[$user]["DATABASES"] ?>
-									</li>
-								</ul>
+						<li class="nx-nav-item main-menu-item">
+							<a
+								class="nx-nav-link main-menu-item-link <?php if ($TAB == "DB") { echo "active"; } ?>"
+								href="/list/db/"
+								title="<?= _("Databases") ?>: <?= (int) $panel[$user]["U_DATABASES"] + $nx_db_extra ?>"
+								<?= $TAB == "DB" ? 'aria-current="page"' : "" ?>
+							>
+								<i class="fas fa-database nx-nav-icon"></i>
+								<span class="nx-nav-label main-menu-item-label"><?= _("Databases") ?></span>
+								<span class="nx-nav-badge"><?= (int) $panel[$user]["U_DATABASES"] + $nx_db_extra ?></span>
 							</a>
 						</li>
 					<?php } ?>
 				<?php } ?>
 
-				<!-- 6. Cron tab -->
+				<!-- 6. Cron -->
 				<?php if (isset($_SESSION["CRON_SYSTEM"]) && !empty($_SESSION["CRON_SYSTEM"])) { ?>
 					<?php if ($panel[$user]["CRON_JOBS"] != "0") { ?>
-						<li class="main-menu-item">
-							<a class="main-menu-item-link <?php if ($TAB == "CRON") {
-       	echo "active";
-       } ?>" href="/list/cron/" title="<?= _("Jobs") ?>: <?= $panel[$user]["U_WEB_DOMAINS"] ?>&#13;<?= _("Limit") ?>: <?= $panel[$user]["CRON_JOBS"] == "unlimited"
-	? "∞"
-	: $panel[$user]["CRON_JOBS"] ?>&#13;<?= _("Suspended") ?>: <?= $panel[$user]["SUSPENDED_CRON"] ?>">
-								<p class="main-menu-item-label"><?= _("CRON") ?><i class="fas fa-clock"></i></p>
-								<ul class="main-menu-stats">
-									<li>
-										<?= _("Jobs") ?>: <?= $panel[$user]["U_CRON_JOBS"] ?> / <?= $panel[$user]["CRON_JOBS"] == "unlimited" ? "<span class=\"u-text-bold\">∞</span>" : $panel[$user]["CRON_JOBS"] ?>
-									</li>
-								</ul>
+						<li class="nx-nav-item main-menu-item">
+							<a
+								class="nx-nav-link main-menu-item-link <?php if ($TAB == "CRON") { echo "active"; } ?>"
+								href="/list/cron/"
+								title="<?= _("Cron Jobs") ?>: <?= $panel[$user]["U_CRON_JOBS"] ?>"
+								<?= $TAB == "CRON" ? 'aria-current="page"' : "" ?>
+							>
+								<i class="fas fa-clock nx-nav-icon"></i>
+								<span class="nx-nav-label main-menu-item-label"><?= _("Cron") ?></span>
+								<span class="nx-nav-badge"><?= $panel[$user]["U_CRON_JOBS"] ?></span>
 							</a>
 						</li>
 					<?php } ?>
 				<?php } ?>
 
-				<!-- 7. Backups tab -->
+				<!-- 7. Backups -->
 				<?php if (isset($_SESSION["BACKUP_SYSTEM"]) && !empty($_SESSION["BACKUP_SYSTEM"])) { ?>
 					<?php if ($panel[$user]["BACKUPS"] != "0" || $panel[$user]["U_BACKUPS"] != "0" || $panel[$user]["BACKUPS_INCREMENTAL"] == "yes") { ?>
-						<li class="main-menu-item">
-							<a class="main-menu-item-link <?php if ($TAB == "BACKUP") {
-       	echo "active";
-       } ?>" href="/list/backup/" title="<?= _("Backups") ?>: <?= $panel[$user]["U_BACKUPS"] ?>&#13;<?= _("Limit") ?>: <?= $panel[$user]["BACKUPS"] == "unlimited" ? "∞" : $panel[$user]["BACKUPS"] ?>">
-								<p class="main-menu-item-label"><?= _("BACKUP") ?><i class="fas fa-file-zipper"></i></p>
-								<ul class="main-menu-stats">
-									<li>
-										<?= _("Backups") ?>: <?= $panel[$user]["U_BACKUPS"] ?> / <?= $panel[$user]["BACKUPS"] == "unlimited" ? "<span class=\"u-text-bold\">∞</span>" : $panel[$user]["BACKUPS"] ?>
-									</li>
-								</ul>
+						<li class="nx-nav-item main-menu-item">
+							<a
+								class="nx-nav-link main-menu-item-link <?php if ($TAB == "BACKUP") { echo "active"; } ?>"
+								href="/list/backup/"
+								title="<?= _("Backups") ?>: <?= $panel[$user]["U_BACKUPS"] ?> / <?= $panel[$user]["BACKUPS"] == "unlimited" ? "∞" : $panel[$user]["BACKUPS"] ?>"
+								<?= $TAB == "BACKUP" ? 'aria-current="page"' : "" ?>
+							>
+								<i class="fas fa-box-archive nx-nav-icon"></i>
+								<span class="nx-nav-label main-menu-item-label"><?= _("Backups") ?></span>
+								<span class="nx-nav-badge"><?= $panel[$user]["U_BACKUPS"] ?><?= $panel[$user]["BACKUPS"] == "unlimited" ? "" : "/" . $panel[$user]["BACKUPS"] ?></span>
 							</a>
 						</li>
 					<?php } ?>
 				<?php } ?>
 
-				<!-- 8. API tab (Admin Only) -->
-				<?php if (($_SESSION["userContext"] ?? "") === "admin") {
-					$is_panel_tr = (($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr");
-				?>
-					<li class="main-menu-item">
-						<a class="main-menu-item-link <?php if ($TAB == "API_SERVICES" || $TAB == "API") { echo "active"; } ?>" href="/list/api/" title="<?= $is_panel_tr ? "API ve Arka Plan Servisleri" : _("API & Backend Services") ?>">
-							<p class="main-menu-item-label"><?= _("API") ?><i class="fas fa-bolt"></i></p>
-							<ul class="main-menu-stats">
-								<li>
-									<?= $is_panel_tr ? "servisler" : _("Services") ?>: <?= htmlspecialchars($panel[$user]["U_API_SERVICES"] ?? (count(glob('/etc/systemd/system/hestia-app-*.service') ?: []) + $nx_api_extra)) ?> / <span class="u-text-bold">∞</span>
-								</li>
-								<li>
-									<?= $is_panel_tr ? "durum" : _("Status") ?>: <?= $is_panel_tr ? "aktif" : _("Active") ?>
-								</li>
-							</ul>
+			</ul>
+		</div>
+
+		<!-- Group 2: Tools -->
+		<div class="nx-nav-group" data-group-label="<?= $nx_tr("Tools", "Araçlar") ?>">
+			<div class="nx-nav-group-title"><?= $nx_tr("Tools", "Araçlar") ?></div>
+			<ul class="nx-nav-list">
+
+				<!-- File Manager -->
+				<?php if (isset($_SESSION["FILE_MANAGER"]) && !empty($_SESSION["FILE_MANAGER"]) && $_SESSION["FILE_MANAGER"] == "true") { ?>
+					<?php if (!($_SESSION["userContext"] === "admin" && $_SESSION["look"] === "admin" && $_SESSION["POLICY_SYSTEM_PROTECTED_ADMIN"] == "yes")) { ?>
+						<li class="nx-nav-item">
+							<a class="nx-nav-link <?php if ($TAB == "FM") { echo "active"; } ?>" href="/fm/" title="<?= _("File manager") ?>" <?= $TAB == "FM" ? 'aria-current="page"' : "" ?>>
+								<i class="fas fa-folder-open nx-nav-icon"></i>
+								<span class="nx-nav-label"><?= _("File manager") ?></span>
+							</a>
+						</li>
+					<?php } ?>
+				<?php } ?>
+
+				<!-- Web Terminal -->
+				<?php if (isset($_SESSION["WEB_TERMINAL"]) && !empty($_SESSION["WEB_TERMINAL"]) && $_SESSION["WEB_TERMINAL"] == "true") { ?>
+					<?php if (!($_SESSION["userContext"] === "admin" && $_SESSION["look"] === "admin" && $_SESSION["POLICY_SYSTEM_PROTECTED_ADMIN"] == "yes") && ($_SESSION["login_shell"] ?? "") != "nologin") { ?>
+						<li class="nx-nav-item">
+							<a class="nx-nav-link <?php if ($TAB == "TERMINAL") { echo "active"; } ?>" href="/list/terminal/" title="<?= _("Web terminal") ?>" <?= $TAB == "TERMINAL" ? 'aria-current="page"' : "" ?>>
+								<i class="fas fa-terminal nx-nav-icon"></i>
+								<span class="nx-nav-label"><?= _("Web terminal") ?></span>
+							</a>
+						</li>
+					<?php } ?>
+				<?php } ?>
+
+				<!-- Log Search -->
+				<li class="nx-nav-item">
+					<a class="nx-nav-link <?php if ($TAB == "LOG_SEARCH") { echo "active"; } ?>" href="/list/log-search/" title="<?= $nx_tr("Log Search", "Log Arama") ?>" <?= $TAB == "LOG_SEARCH" ? 'aria-current="page"' : "" ?>>
+						<i class="fas fa-file-lines nx-nav-icon"></i>
+						<span class="nx-nav-label"><?= $nx_tr("Log Search", "Log Arama") ?></span>
+					</a>
+				</li>
+
+				<!-- Demo Sites (admin only) -->
+				<?php if ($nx_is_admin) { ?>
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "DEMO") { echo "active"; } ?>" href="/list/demo/" title="<?= $nx_tr("Demo Sites", "Demo Siteler") ?>" <?= $TAB == "DEMO" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-flask nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Demo Sites", "Demo Siteler") ?></span>
 						</a>
 					</li>
+				<?php } ?>
 
-					<!-- 9. Smart Resource Governance Tab (Admin Only) -->
-					<li class="main-menu-item">
-						<a class="main-menu-item-link <?php if ($TAB == "RESOURCES" || $TAB == "GOVERNANCE") { echo "active"; } ?>" href="/list/resources/" title="<?= $is_panel_tr ? "Akıllı Kaynak Yönetişimi & Öncelik Matrisi" : _("Smart Resource Governance & Priority Matrix") ?>">
-							<p class="main-menu-item-label"><?= $is_panel_tr ? "KAYNAK" : _("RESOURCES") ?><i class="fas fa-microchip"></i></p>
-							<ul class="main-menu-stats">
-								<li>
-									<?= $is_panel_tr ? "öncelik" : _("Priority") ?>: <?= $is_panel_tr ? "5 Kademe" : _("5-Tier") ?>
-								</li>
-								<li>
-									<?= $is_panel_tr ? "akıllı" : _("Auto-Tune") ?>: <?= $is_panel_tr ? "aktif" : _("Active") ?>
-								</li>
-							</ul>
+				<!-- Statistics -->
+				<li class="nx-nav-item">
+					<a class="nx-nav-link <?php if ($TAB == "STATS") { echo "active"; } ?>" href="/list/stats/" title="<?= _("Statistics") ?>" <?= $TAB == "STATS" ? 'aria-current="page"' : "" ?>>
+						<i class="fas fa-chart-line nx-nav-icon"></i>
+						<span class="nx-nav-label"><?= _("Statistics") ?></span>
+					</a>
+				</li>
+
+				<?php if ($_SESSION["userContext"] === "admin" && ($_SESSION["look"] !== "" && $user == "admin")) { ?>
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "LOG") { echo "active"; } ?>" href="/list/log/" title="<?= _("Logs") ?>" <?= $TAB == "LOG" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-clock-rotate-left nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= _("Logs") ?></span>
 						</a>
 					</li>
-
-					<!-- 10. Cache & Performance Optimizer Tab (Admin Only) -->
-					<li class="main-menu-item">
-						<a class="main-menu-item-link <?php if ($TAB == "CACHE" || $TAB == "PERFORMANCE") { echo "active"; } ?>" href="/list/cache/" title="<?= $is_panel_tr ? "Performans, Redis & Veritabanı Optimize Edici" : _("Performance, Cache & Database Optimizer") ?>">
-							<p class="main-menu-item-label"><?= $is_panel_tr ? "ÖNBELLEK" : _("CACHE") ?><i class="fas fa-gauge-high"></i></p>
-							<ul class="main-menu-stats">
-								<li>
-									<?= $is_panel_tr ? "redis" : _("Redis") ?>: <?= $is_panel_tr ? "izole" : _("Isolated") ?>
-								</li>
-								<li>
-									<?= $is_panel_tr ? "ai sql" : _("AI SQL") ?>: <span class="u-text-bold">⚡</span>
-								</li>
-							</ul>
-						</a>
-					</li>
-
-					<!-- 11. Threat Shield & WAF Security Tab (Admin Only) -->
-					<li class="main-menu-item">
-						<a class="main-menu-item-link <?php if ($TAB == "WAF" || $TAB == "SECURITY" || $TAB == "THREATS") { echo "active"; } ?>" href="/list/waf/" title="<?= $is_panel_tr ? "Kurumsal Tehdit Kalkanı, WAF & Zararlı Kod Tarayıcı" : _("Enterprise Threat Shield, WAF & Malware Scanner") ?>">
-							<p class="main-menu-item-label"><?= $is_panel_tr ? "GÜVENLİK" : _("SECURITY") ?><i class="fas fa-shield-halved"></i></p>
-							<ul class="main-menu-stats">
-								<li>
-									<?= $is_panel_tr ? "waf" : _("WAF") ?>: <?= $is_panel_tr ? "aktif" : _("Active") ?>
-								</li>
-								<li>
-									<?= $is_panel_tr ? "tarayıcı" : _("Scanner") ?>: <?= $is_panel_tr ? "hazır" : _("Ready") ?>
-								</li>
-							</ul>
-						</a>
-					</li>
-
-					<!-- 12. AI Ops & Self-Healing Hub Tab (Admin Only) -->
-					<li class="main-menu-item">
-						<a class="main-menu-item-link <?php if ($TAB == "AI_HEALING" || $TAB == "HEALING") { echo "active"; } ?>" href="/list/ai-healing/" title="<?= $is_panel_tr ? "AI Ops, Oto-Onarım & E-Posta Bildirim Merkezi" : _("AI Ops, Self-Healing Engine & HTML Notification Hub") ?>">
-							<p class="main-menu-item-label"><?= $is_panel_tr ? "AI ONARIM" : _("AI HEALING") ?><i class="fas fa-heart-pulse"></i></p>
-							<ul class="main-menu-stats">
-								<li>
-									<?= $is_panel_tr ? "durum" : _("Status") ?>: <?= $is_panel_tr ? "aktif" : _("Active") ?>
-								</li>
-								<li>
-									<?= $is_panel_tr ? "bildirim" : _("Alerts") ?>: <?= $is_panel_tr ? "HTML" : _("HTML") ?>
-								</li>
-							</ul>
+					<li class="nx-nav-item">
+						<a class="nx-nav-link" href="/list/logs/" title="<?= $nx_tr("Live Stream Logs", "Canlı Günlük Akışı") ?>">
+							<i class="fas fa-wave-square nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Live Logs", "Canlı Loglar") ?></span>
 						</a>
 					</li>
 				<?php } ?>
 
 			</ul>
 		</div>
+
+		<!-- Group 3: Infrastructure (Admin Only) -->
+		<?php if ($nx_is_admin) { ?>
+			<div class="nx-nav-group" data-group-label="<?= $nx_tr("Infrastructure", "Altyapı") ?>">
+				<div class="nx-nav-group-title"><?= $nx_tr("Infrastructure", "Altyapı") ?></div>
+				<ul class="nx-nav-list">
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "API_SERVICES" || $TAB == "API") { echo "active"; } ?>" href="/list/api/" title="<?= $nx_tr("API & Backend Services", "API ve Arka Plan Servisleri") ?>" <?= ($TAB == "API_SERVICES" || $TAB == "API") ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-bolt nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("API Services", "API Servisleri") ?></span>
+							<span class="nx-nav-badge"><?= htmlspecialchars((string) $nx_api_total) ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "DOCKER") { echo "active"; } ?>" href="/list/docker/" title="<?= _("Docker Manager (Portainer)") ?>" <?= $TAB == "DOCKER" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-cubes nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Docker", "Docker") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "SERVERS") { echo "active"; } ?>" href="/list/servers/" title="<?= $nx_tr("Remote Servers", "Uzak Sunucular") ?>" <?= $TAB == "SERVERS" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-server nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Remote Servers", "Uzak Sunucular") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "RESOURCES" || $TAB == "GOVERNANCE") { echo "active"; } ?>" href="/list/resources/" title="<?= $nx_tr("Smart Resource Governance", "Akıllı Kaynak Yönetimi") ?>" <?= ($TAB == "RESOURCES" || $TAB == "GOVERNANCE") ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-microchip nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Resources", "Kaynak") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "CACHE" || $TAB == "PERFORMANCE") { echo "active"; } ?>" href="/list/cache/" title="<?= $nx_tr("Cache & Performance Optimizer", "Önbellek & Performans") ?>" <?= ($TAB == "CACHE" || $TAB == "PERFORMANCE") ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-gauge-high nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Cache", "Önbellek") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "TEMPLATES") { echo "active"; } ?>" href="/list/templates/" title="<?= $nx_tr("Web & Proxy Templates", "Web & Proxy Şablonları") ?>" <?= $TAB == "TEMPLATES" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-layer-group nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Templates", "Şablonlar") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($nx_is_github_active) { echo "active"; } ?>" href="/edit/server/github/" title="<?= $nx_tr("GitHub & CI/CD Integration", "GitHub & CI/CD Entegrasyonu") ?>" <?= $nx_is_github_active ? 'aria-current="page"' : "" ?>>
+							<i class="fab fa-github nx-nav-icon"></i>
+							<span class="nx-nav-label">GitHub & CI/CD</span>
+						</a>
+					</li>
+
+				</ul>
+			</div>
+
+			<!-- Group 4: Manage & Security (Admin Only) -->
+			<div class="nx-nav-group" data-group-label="<?= $nx_tr("Manage", "Yönetim") ?>">
+				<div class="nx-nav-group-title"><?= $nx_tr("Manage", "Yönetim") ?></div>
+				<ul class="nx-nav-list">
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "WAF" || $TAB == "SECURITY" || $TAB == "THREATS") { echo "active"; } ?>" href="/list/waf/" title="<?= $nx_tr("Threat Shield & WAF", "Güvenlik & WAF") ?>" <?= ($TAB == "WAF" || $TAB == "SECURITY" || $TAB == "THREATS") ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-shield-halved nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Security & WAF", "Güvenlik & WAF") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "AI_HEALING" || $TAB == "HEALING") { echo "active"; } ?>" href="/list/ai-healing/" title="<?= $nx_tr("AI Ops & Self-Healing Hub", "AI Onarım Merkezi") ?>" <?= ($TAB == "AI_HEALING" || $TAB == "HEALING") ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-heart-pulse nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("AI Healing", "AI Onarım") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "HEALTH") { echo "active"; } ?>" href="/list/health/" title="<?= $nx_tr("Health & Certificates", "Sağlık ve Sertifikalar") ?>" <?= $TAB == "HEALTH" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-tower-broadcast nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Health & SSL", "Sağlık & SSL") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "ANOMALIES") { echo "active"; } ?>" href="/list/anomalies/" title="<?= $nx_tr("Domain Anomaly Monitor", "Domain Anomali İzleme") ?>" <?= $TAB == "ANOMALIES" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-satellite-dish nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Anomalies", "Anomali İzleme") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "DOMAIN_EXPIRY") { echo "active"; } ?>" href="/list/domain-expiry/" title="<?= $nx_tr("Domain Validity & Expiry", "Domain Süreleri") ?>" <?= $TAB == "DOMAIN_EXPIRY" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-hourglass-half nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Expirations", "Domain Süreleri") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "CVES") { echo "active"; } ?>" href="/list/cves/" title="<?= $nx_tr("Security & CVE Scan", "Güvenlik ve CVE Taraması") ?>" <?= $TAB == "CVES" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-bug-slash nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("CVE Scan", "CVE Taraması") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "MAIL_QUEUE") { echo "active"; } ?>" href="/list/mail_queue/" title="<?= $nx_tr("Mail Queue", "Mail Kuyruğu") ?>" <?= $TAB == "MAIL_QUEUE" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-inbox nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Mail Queue", "Mail Kuyruğu") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "API_AUDIT") { echo "active"; } ?>" href="/list/api-audit/" title="<?= $nx_tr("API Audit", "API Denetimi") ?>" <?= $TAB == "API_AUDIT" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-key nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("API Audit", "API Denetimi") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "NOTIFY") { echo "active"; } ?>" href="/list/notify/" title="<?= $nx_tr("Notification Channels", "Bildirim Kanalları") ?>" <?= $TAB == "NOTIFY" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-bell nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Notifications", "Bildirim Kanalları") ?></span>
+						</a>
+					</li>
+
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "MAINTENANCE") { echo "active"; } ?>" href="/list/maintenance/" title="<?= $nx_tr("System Maintenance", "Sistem Bakımı") ?>" <?= $TAB == "MAINTENANCE" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-screwdriver-wrench nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Maintenance", "Sistem Bakımı") ?></span>
+						</a>
+					</li>
+
+					<?php if (($_SESSION["POLICY_SYSTEM_HIDE_SERVICES"] !== "yes" || $_SESSION["user"] === ($_SESSION["ROOT_USER"] ?? "admin")) && !$nx_is_impersonating) { ?>
+						<li class="nx-nav-item">
+							<a class="nx-nav-link <?php if (in_array($TAB, ["SERVER", "IP", "RRD", "FIREWALL"]) && !$nx_is_github_active) { echo "active"; } ?>" href="/list/server/" title="<?= _("Server settings") ?>" <?= (in_array($TAB, ["SERVER", "IP", "RRD", "FIREWALL"]) && !$nx_is_github_active) ? 'aria-current="page"' : "" ?>>
+								<i class="fas fa-gear nx-nav-icon"></i>
+								<span class="nx-nav-label"><?= _("Server settings") ?></span>
+							</a>
+						</li>
+					<?php } ?>
+
+				</ul>
+			</div>
+		<?php } ?>
+
 	</nav>
 
+	<!-- Sidebar Footer: Compact Quota + User Pill + Logout + Collapse Toggle -->
+	<div class="nx-sidebar-footer">
+		<div class="nx-sidebar-usage" title="<?= _("Disk") ?>: <?= tohtml($nx_disk_used) ?> / <?= tohtml($nx_disk_quota) ?> · <?= _("Bandwidth") ?>: <?= tohtml($nx_bw_used) ?> / <?= tohtml($nx_bw_quota) ?>">
+			<span class="nx-usage-chip">
+				<i class="fas fa-hard-drive"></i>
+				<span><strong><?= tohtml($nx_disk_used) ?></strong> <span class="nx-usage-dim">/ <?= tohtml($nx_disk_quota) ?></span></span>
+			</span>
+			<span class="nx-usage-chip">
+				<i class="fas fa-right-left"></i>
+				<span><strong><?= tohtml($nx_bw_used) ?></strong> <span class="nx-usage-dim">/ <?= tohtml($nx_bw_quota) ?></span></span>
+			</span>
+		</div>
+
+		<div class="nx-sidebar-user-row">
+			<?php if (!($_SESSION["userContext"] === "admin" && ($_SESSION["look"] !== "" && $user == "admin")) && ($panel[$user]["SUSPENDED"] ?? "no") === "no") { ?>
+				<a
+					class="nx-user-pill"
+					href="/edit/user/?user=<?= urlencode((string) $user) ?>&token=<?= $_SESSION["token"] ?>"
+					title="<?= htmlspecialchars((string) $user) ?> (<?= htmlspecialchars((string) ($panel[$user]["NAME"] ?? "")) ?>)"
+				>
+					<span class="nx-user-avatar"><?= tohtml($nx_user_initial) ?></span>
+					<span class="nx-user-meta">
+						<span class="nx-user-name"><?= htmlspecialchars((string) $user) ?></span>
+						<span class="nx-user-role">
+							<?= $nx_is_impersonating ? $nx_tr("Viewing as", "Görüntülenen") : ($nx_is_admin ? "Admin" : $nx_tr("Account", "Hesap")) ?>
+						</span>
+					</span>
+				</a>
+			<?php } else { ?>
+				<div class="nx-user-pill is-static" title="<?= htmlspecialchars((string) $user) ?>">
+					<span class="nx-user-avatar"><?= tohtml($nx_user_initial) ?></span>
+					<span class="nx-user-meta">
+						<span class="nx-user-name"><?= htmlspecialchars((string) $user) ?></span>
+						<span class="nx-user-role"><?= $nx_is_impersonating ? $nx_tr("Viewing as", "Görüntülenen") : "Admin" ?></span>
+					</span>
+				</div>
+			<?php } ?>
+
+			<?php if ($nx_is_impersonating) { ?>
+				<a
+					class="nx-footer-icon-btn nx-logout-btn"
+					href="/logout/?token=<?= $_SESSION["token"] ?>"
+					title="<?= _("Log out") ?> (<?= htmlspecialchars((string) $user) ?>)"
+					aria-label="<?= _("Log out") ?> (<?= htmlspecialchars((string) $user) ?>)"
+				>
+					<i class="fas fa-arrow-up-from-bracket"></i>
+				</a>
+			<?php } else { ?>
+				<a
+					class="nx-footer-icon-btn nx-logout-btn"
+					href="/logout/?token=<?= $_SESSION["token"] ?>"
+					title="<?= _("Log out") ?>"
+					aria-label="<?= _("Log out") ?>"
+				>
+					<i class="fas fa-right-from-bracket"></i>
+				</a>
+			<?php } ?>
+
+			<button
+				type="button"
+				class="nx-footer-icon-btn nx-collapse-btn"
+				data-toggle-sidebar
+				title="<?= $nx_tr("Toggle sidebar", "Kenar çubuğunu daralt/genişlet") ?>"
+				aria-label="<?= $nx_tr("Toggle sidebar", "Kenar çubuğunu daralt/genişlet") ?>"
+			>
+				<i class="fas fa-table-columns"></i>
+			</button>
+		</div>
+	</div>
+
+</aside>
+
+<!-- Slim Sticky Top Breadcrumb Header -->
+<header class="app-header top-bar nx-topbar">
+	<div class="nx-topbar-inner">
+
+		<div class="nx-topbar-left">
+			<button
+				type="button"
+				class="nx-mobile-menu-btn"
+				data-open-sidebar
+				aria-label="<?= $nx_tr("Open menu", "Menüyü aç") ?>"
+				aria-expanded="false"
+				aria-controls="nx-sidebar"
+			>
+				<i class="fas fa-bars"></i>
+			</button>
+
+			<nav class="nx-breadcrumb" aria-label="Breadcrumb">
+				<span class="nx-crumb nx-crumb-user" title="<?= _("Logged in as") ?>: <?= htmlspecialchars((string) ($panel[$user]["NAME"] ?? $user)) ?>">
+					<i class="fas <?= $user_icon ?>"></i>
+					<span><?= htmlspecialchars((string) $user) ?></span>
+				</span>
+				<span class="nx-crumb-sep" aria-hidden="true">/</span>
+				<a class="nx-crumb <?= empty($nx_sub_context) ? "is-current" : "" ?>" href="<?= tohtml($nx_section_href) ?>">
+					<?= tohtml($nx_section_label) ?>
+				</a>
+				<?php if (!empty($nx_sub_context)) { ?>
+					<span class="nx-crumb-sep" aria-hidden="true">/</span>
+					<span class="nx-crumb is-current"><?= tohtml($nx_sub_context) ?></span>
+				<?php } ?>
+			</nav>
+		</div>
+
+		<div class="nx-topbar-right">
+
+			<?php if ($nx_is_impersonating) { ?>
+				<a class="nx-impersonate-pill" href="/logout/?token=<?= $_SESSION["token"] ?>" title="<?= $nx_tr("Exit user view", "Kullanıcı görünümünden çık") ?>">
+					<i class="fas fa-arrow-left"></i>
+					<span><?= $nx_tr("Exit", "Çık") ?>: <?= htmlspecialchars((string) $user) ?></span>
+				</a>
+			<?php } ?>
+
+			<!-- Compact Metrics (visible on desktop when sidebar is collapsed) -->
+			<div class="nx-topbar-metrics" aria-hidden="true">
+				<span><i class="fas fa-hard-drive"></i> <?= tohtml($nx_disk_used) ?> / <?= tohtml($nx_disk_quota) ?></span>
+				<span><i class="fas fa-right-left"></i> <?= tohtml($nx_bw_used) ?> / <?= tohtml($nx_bw_quota) ?></span>
+			</div>
+
+			<!-- Notifications Popover (preserves Alpine.js x-data="notifications") -->
+			<?php
+			$impersonatingAdmin = $_SESSION["userContext"] === "admin" && ($_SESSION["look"] !== "" && $user == "admin");
+			if (!$impersonatingAdmin) { ?>
+				<div x-data="notifications" class="top-bar-notifications">
+					<button
+						x-on:click="toggle()"
+						x-bind:class="open && 'active'"
+						class="nx-topbar-icon-btn"
+						type="button"
+						title="<?= _("Notifications") ?>"
+						aria-label="<?= _("Notifications") ?>"
+					>
+						<i
+							x-bind:class="{
+								'animate__animated animate__swing icon-orange': (!initialized && <?= $panel[$user]["NOTIFICATIONS"] == "yes" ? "true" : "false" ?>) || notifications.length != 0,
+								'fas fa-bell': true
+							}"
+						></i>
+					</button>
+					<div
+						x-cloak
+						x-show="open"
+						x-on:click.outside="open = false"
+						class="top-bar-notifications-panel"
+					>
+						<template x-if="!initialized">
+							<div class="top-bar-notifications-empty">
+								<i class="fas fa-circle-notch fa-spin icon-dim"></i>
+								<p><?= _("Loading...") ?></p>
+							</div>
+						</template>
+						<template x-if="initialized && notifications.length == 0">
+							<div class="top-bar-notifications-empty">
+								<i class="fas fa-bell-slash icon-dim"></i>
+								<p><?= _("No notifications") ?></p>
+							</div>
+						</template>
+						<template x-if="initialized && notifications.length > 0">
+							<ul>
+								<template x-for="notification in notifications" :key="notification.ID">
+									<li
+										x-bind:id="`notification-${notification.ID}`"
+										x-bind:class="notification.ACK && 'unseen'"
+										class="top-bar-notification-item"
+										x-data="{ open: true }"
+										x-show="open"
+										x-collapse
+									>
+										<div class="top-bar-notification-inner">
+											<div class="top-bar-notification-header">
+												<p x-text="notification.TOPIC" class="top-bar-notification-title"></p>
+												<button
+													x-on:click="open = false; setTimeout(() => remove(notification.ID), 300);"
+													type="button"
+													class="top-bar-notification-delete"
+													title="<?= _("Delete notification") ?>"
+												>
+													<i class="fas fa-xmark"></i>
+													<span class="u-hidden-visually"><?= _("Delete notification") ?></span>
+												</button>
+											</div>
+											<div class="top-bar-notification-content" x-html="notification.NOTICE"></div>
+											<p class="top-bar-notification-timestamp">
+												<time
+													:datetime="`${notification.TIMESTAMP_ISO}`"
+													x-bind:title="`${notification.TIMESTAMP_TITLE}`"
+													x-text="`${notification.TIMESTAMP_TEXT}`"
+												></time>
+											</p>
+										</div>
+									</li>
+								</template>
+							</ul>
+						</template>
+						<template x-if="initialized && notifications.length > 2">
+							<button
+								x-on:click="removeAll()"
+								type="button"
+								class="top-bar-notifications-delete-all"
+							>
+								<i class="fas fa-check"></i>
+								<?= _("Delete all notifications") ?>
+							</button>
+						</template>
+					</div>
+				</div>
+			<?php } ?>
+
+			<?php if (($_SESSION["HIDE_DOCS"] ?? "") !== "yes") { ?>
+				<a
+					title="<?= _("Help") ?>"
+					aria-label="<?= _("Help") ?>"
+					class="nx-topbar-icon-btn"
+					href="https://hestiacp.com/docs/"
+					target="_blank"
+					rel="noopener"
+				>
+					<i class="fas fa-circle-question"></i>
+				</a>
+			<?php } ?>
+
+		</div>
+	</div>
 </header>
 
 <main class="app-content">
+<?php if ($nx_show_page_head) { ?>
+	<div class="nx-page-head">
+		<div class="nx-page-head-inner">
+			<div class="nx-page-head-copy">
+				<h1 class="nx-page-title"><?= tohtml($nx_page_title) ?></h1>
+				<?php if (!empty($nx_page_subtitle)) { ?>
+					<p class="nx-page-subtitle"><?= tohtml($nx_page_subtitle) ?></p>
+				<?php } ?>
+			</div>
+			<div class="nx-page-head-actions"></div>
+		</div>
+	</div>
+<?php } ?>
