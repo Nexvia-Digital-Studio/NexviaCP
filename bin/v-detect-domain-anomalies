@@ -184,6 +184,18 @@ def _median(vals):
     mid = n // 2
     return (s[mid - 1] + s[mid]) / 2.0 if n % 2 == 0 else float(s[mid])
 
+cur_requests = float(current.get('requests', 0) or 0)
+cur_err4 = float(current.get('error_4xx', 0) or 0)
+cur_err5 = float(current.get('error_5xx', 0) or 0)
+cur_unique = float(current.get('unique_ips', 0) or 0)
+is_scanner_4xx = (
+    cur_err5 == 0
+    and cur_requests > 0
+    and (cur_err4 / cur_requests) >= 0.70
+    and cur_unique <= 15
+    and cur_requests < 1000
+)
+
 for field, label_tr, label_en in check_fields:
     values = [float(m.get(field, 0)) for m in active_baseline if m.get(field) is not None]
     current_val = float(current.get(field, 0))
@@ -193,19 +205,35 @@ for field, label_tr, label_en in check_fields:
 
     mean = sum(values) / len(values)
     variance = sum((x - mean) ** 2 for x in values) / len(values)
-    std_dev = math.sqrt(variance) if variance > 0 else 0.001
+    std_dev = math.sqrt(variance) if variance > 0 else 0.0
 
     median = _median(values)
     abs_devs = [abs(x - median) for x in values]
     mad = _median(abs_devs)
 
-    # Robust Modified Z-score using seasonal median & MAD (resistant to outlier contamination)
-    if mad > 1e-6:
-        z_score = 0.6745 * abs(current_val - median) / mad
-        ref_center = median
+    ref_center = median if mad > 1e-6 else mean
+
+    # Per-metric minimum dispersion floors prevent zero-variance explosions (e.g. Z=93750)
+    if field == 'requests':
+        min_scale = max(25.0, abs(ref_center) * 0.25)
+    elif field == 'error_rate':
+        min_scale = 5.0
+    elif field == 'error_5xx':
+        min_scale = 2.0
+    elif field == 'bandwidth_kb':
+        min_scale = max(1024.0, abs(ref_center) * 0.25)
+    elif field == 'unique_ips':
+        min_scale = max(10.0, abs(ref_center) * 0.25)
     else:
-        z_score = abs(current_val - mean) / std_dev if std_dev > 0 else 0.0
-        ref_center = mean
+        min_scale = 1.0
+
+    # Robust Modified Z-score using seasonal median & MAD with realistic dispersion floor
+    if mad > 1e-6:
+        eff_scale = max(mad / 0.6745, min_scale)
+    else:
+        eff_scale = max(std_dev, min_scale)
+
+    z_score = min(99.9, abs(current_val - ref_center) / eff_scale)
 
     if z_score < sensitivity:
         continue
@@ -217,6 +245,32 @@ for field, label_tr, label_en in check_fields:
     # Zero-baseline guard: ignore tiny 0->1 noise
     if ref_center == 0 and current_val < 3:
         continue
+
+    # Materiality & scanner-noise guards for low-traffic boxes
+    is_drop = current_val < ref_center
+    if field == 'requests':
+        if is_drop and ref_center < 50:
+            continue
+        if not is_drop and (current_val < 200 or (current_val - ref_center) < 150 or is_scanner_4xx):
+            continue
+    elif field == 'error_rate':
+        if is_drop:
+            continue
+        if cur_requests < 50 or current_val < 15.0 or (current_val - ref_center) < 10.0 or is_scanner_4xx:
+            continue
+    elif field == 'error_5xx':
+        if is_drop or current_val < 5:
+            continue
+    elif field == 'bandwidth_kb':
+        if is_drop and ref_center < 10240:
+            continue
+        if not is_drop and (current_val < 20480 or (current_val - ref_center) < 10240):
+            continue
+    elif field == 'unique_ips':
+        if is_drop and ref_center < 30:
+            continue
+        if not is_drop and (current_val < 100 or (current_val - ref_center) < 50):
+            continue
 
     # Determine severity
     if z_score >= max(3.5, sensitivity + 1.0):

@@ -359,6 +359,86 @@ class TestAutopilotCore(unittest.TestCase):
         self.assertIn("policy", data)
         self.assertEqual(data["scores"]["health_score"], 100)
 
+    def test_anomaly_detector_ignores_low_volume_and_4xx_scanner_noise(self) -> None:
+        fake_hestia = Path(self._tmp.name) / "hestia"
+        dom_dir = fake_hestia / "data" / "anomalies" / "scan.test"
+        dom_dir.mkdir(parents=True, exist_ok=True)
+        now = int(time.time())
+        base_rows = [
+            {
+                "timestamp": datetime.fromtimestamp(now - (i + 1) * 86400).strftime("%Y-%m-%dT%H:00:00"),
+                "epoch": now - (i + 1) * 86400,
+                "requests": 4,
+                "error_4xx": 0,
+                "error_5xx": 0,
+                "error_rate": 0.0,
+                "bandwidth_kb": 32.0,
+                "unique_ips": 2,
+            }
+            for i in range(6)
+        ]
+
+        def run_detector(current_row: dict) -> list[dict]:
+            (dom_dir / "metrics.json").write_text(json.dumps(base_rows + [current_row]), encoding="utf-8")
+            alerts_p = dom_dir / "alerts.json"
+            if alerts_p.exists():
+                alerts_p.unlink()
+            env = dict(os.environ)
+            env["HESTIA"] = str(fake_hestia)
+            proc = subprocess.run(
+                ["bash", str(REPO_ROOT / "bin" / "v-detect-domain-anomalies"), "scan.test", "3.5"],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(alerts_p.read_text(encoding="utf-8")) if alerts_p.exists() else []
+
+        # 1) Micro-traffic drop (4 -> 1 with 100% 404) must NOT trigger alerts
+        alerts_drop = run_detector({
+            "timestamp": datetime.fromtimestamp(now).strftime("%Y-%m-%dT%H:00:00"),
+            "epoch": now,
+            "requests": 1,
+            "error_4xx": 1,
+            "error_5xx": 0,
+            "error_rate": 100.0,
+            "bandwidth_kb": 1.0,
+            "unique_ips": 1,
+        })
+        self.assertEqual(alerts_drop, [])
+
+        # 2) Single-bot 404 scanner burst (309 req, 301x 404, 0x 5xx, 1.1 MB) must NOT trigger alerts
+        alerts_scan = run_detector({
+            "timestamp": datetime.fromtimestamp(now).strftime("%Y-%m-%dT%H:00:00"),
+            "epoch": now,
+            "requests": 309,
+            "error_4xx": 301,
+            "error_5xx": 0,
+            "error_rate": 97.41,
+            "bandwidth_kb": 1168.0,
+            "unique_ips": 7,
+        })
+        self.assertEqual(alerts_scan, [])
+
+        # 3) Real 5xx outage (120 req, 45x 5xx) MUST trigger bounded Z-score alerts (not Z=93750!)
+        alerts_5xx = run_detector({
+            "timestamp": datetime.fromtimestamp(now).strftime("%Y-%m-%dT%H:00:00"),
+            "epoch": now,
+            "requests": 120,
+            "error_4xx": 0,
+            "error_5xx": 45,
+            "error_rate": 37.5,
+            "bandwidth_kb": 500.0,
+            "unique_ips": 40,
+        })
+        metrics_flagged = {a["metric"] for a in alerts_5xx}
+        self.assertIn("error_5xx", metrics_flagged)
+        self.assertIn("error_rate", metrics_flagged)
+        for a in alerts_5xx:
+            self.assertLessEqual(a["z_score"], 99.9)
+
 
 if __name__ == "__main__":
     unittest.main()
