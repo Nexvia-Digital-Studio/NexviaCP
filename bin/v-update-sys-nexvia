@@ -38,12 +38,12 @@ fi
 echo "[*] Cloning latest NexviaCP code..."
 if [ -n "$askpass" ]; then
 	if ! GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 git -c credential.helper= \
-		clone --depth 1 -b "$branch" "$repo_url" "$src_dir" 2>/dev/null; then
+		clone --depth 1 -b "$branch" "$repo_url" "$src_dir" 2> /dev/null; then
 		echo "[-] Error: Failed to fetch updates from GitHub."
 		exit 1
 	fi
 else
-	if ! git clone --depth 1 -b "$branch" "$repo_url" "$src_dir" 2>/dev/null; then
+	if ! git clone --depth 1 -b "$branch" "$repo_url" "$src_dir" 2> /dev/null; then
 		echo "[-] Error: Failed to fetch updates from GitHub."
 		exit 1
 	fi
@@ -51,49 +51,65 @@ fi
 
 echo "[*] Applying core updates to $HESTIA..."
 # Copy bin
-cp -rf "$src_dir/bin"/* "$HESTIA/bin/" 2>/dev/null || true
+cp -rf "$src_dir/bin"/* "$HESTIA/bin/" 2> /dev/null || true
 chmod +x "$HESTIA/bin"/*
 chown -R root:root "$HESTIA/bin"
 
 # Rebuild frontend JS/CSS bundles if Node/npm is present so UI updates apply immediately
-if [ -f "$src_dir/package.json" ] && command -v npm >/dev/null 2>&1; then
+if [ -f "$src_dir/package.json" ] && command -v npm > /dev/null 2>&1; then
 	echo "[*] Building NexviaCP web UI assets..."
 	(
-		cd "$src_dir" && \
-		if [ -f package-lock.json ]; then npm ci --no-audit --no-fund >/dev/null 2>&1 || npm install --no-audit --no-fund >/dev/null 2>&1; else npm install --no-audit --no-fund >/dev/null 2>&1; fi && \
-		npm run build >/dev/null 2>&1
+		cd "$src_dir" \
+			&& if [ -f package-lock.json ]; then npm ci --no-audit --no-fund > /dev/null 2>&1 || npm install --no-audit --no-fund > /dev/null 2>&1; else npm install --no-audit --no-fund > /dev/null 2>&1; fi \
+			&& npm run build > /dev/null 2>&1
 	) || echo "[!] Warning: npm run build failed; existing compiled UI assets will remain."
 fi
 
 # Copy web
-cp -rf "$src_dir/web"/* "$HESTIA/web/" 2>/dev/null || true
+cp -rf "$src_dir/web"/* "$HESTIA/web/" 2> /dev/null || true
 
-# Copy func / install
-[ -d "$src_dir/func" ] && cp -rf "$src_dir/func"/* "$HESTIA/func/" 2>/dev/null || true
-[ -d "$src_dir/install" ] && cp -rf "$src_dir/install"/* "$HESTIA/install/" 2>/dev/null || true
+# Copy func / install / lib
+[ -d "$src_dir/func" ] && cp -rf "$src_dir/func"/* "$HESTIA/func/" 2> /dev/null || true
+[ -d "$src_dir/install" ] && cp -rf "$src_dir/install"/* "$HESTIA/install/" 2> /dev/null || true
+if [ -d "$src_dir/lib" ]; then
+	mkdir -p "$HESTIA/lib"
+	cp -rf "$src_dir/lib"/* "$HESTIA/lib/" 2> /dev/null || true
+	chown -R root:root "$HESTIA/lib"
+	find "$HESTIA/lib" -type d -exec chmod 755 {} \;
+	find "$HESTIA/lib" -type f -exec chmod 644 {} \;
+	find "$HESTIA/lib" -maxdepth 1 -name '*.py' -exec chmod 755 {} \;
+fi
+
+# Deploy unified Autopilot cron orchestrator (replaces overlapping individual crons)
+if [ -d "/etc/cron.d" ] && [ -f "$HESTIA/install/deb/cron.d/nexvia-autopilot" ]; then
+	cp -f "$HESTIA/install/deb/cron.d/nexvia-autopilot" /etc/cron.d/nexvia-autopilot
+	chown root:root /etc/cron.d/nexvia-autopilot
+	chmod 644 /etc/cron.d/nexvia-autopilot
+	rm -f /etc/cron.d/nexvia-ddos-guard /etc/cron.d/nexvia-resource-governance /etc/cron.d/nexvia-healing 2> /dev/null || true
+fi
 
 rm -rf "$tmp_dir"
 
 # Sync templates to live data directory
 mkdir -p "$HESTIA/data/templates"
-cp -rf "$HESTIA/install/deb/templates/." "$HESTIA/data/templates/" 2>/dev/null || true
-[ -d "$HESTIA/install/common/templates/web" ] && cp -rf "$HESTIA/install/common/templates/web/." "$HESTIA/data/templates/web/" 2>/dev/null || true
-[ -d "$HESTIA/install/common/templates/dns" ] && cp -rf "$HESTIA/install/common/templates/dns/." "$HESTIA/data/templates/dns/" 2>/dev/null || true
+cp -rf "$HESTIA/install/deb/templates/." "$HESTIA/data/templates/" 2> /dev/null || true
+[ -d "$HESTIA/install/common/templates/web" ] && cp -rf "$HESTIA/install/common/templates/web/." "$HESTIA/data/templates/web/" 2> /dev/null || true
+[ -d "$HESTIA/install/common/templates/dns" ] && cp -rf "$HESTIA/install/common/templates/dns/." "$HESTIA/data/templates/dns/" 2> /dev/null || true
 
 # Sync packages
 mkdir -p "$HESTIA/data/packages"
-[ -d "$HESTIA/install/common/packages" ] && cp -rf "$HESTIA/install/common/packages/." "$HESTIA/data/packages/" 2>/dev/null || true
+[ -d "$HESTIA/install/common/packages" ] && cp -rf "$HESTIA/install/common/packages/." "$HESTIA/data/packages/" 2> /dev/null || true
 
 # Ensure File Manager is installed and configuration is synced
 if [ ! -d "$HESTIA/web/fm" ] || [ ! -f "$HESTIA/web/fm/configuration.php" ]; then
 	echo "[*] Ensuring File Manager is installed..."
-	"$HESTIA/bin/v-add-sys-filemanager" >/dev/null 2>&1 || true
+	"$HESTIA/bin/v-add-sys-filemanager" > /dev/null 2>&1 || true
 fi
 if [ -d "$HESTIA/web/fm" ]; then
-	cp -f "$HESTIA/install/deb/filemanager/filegator/configuration.php" "$HESTIA/web/fm/configuration.php" 2>/dev/null || true
-	chown root:root "$HESTIA/web/fm/configuration.php" 2>/dev/null || true
-	chmod 644 "$HESTIA/web/fm/configuration.php" 2>/dev/null || true
-	chown -R hestiaweb:hestiaweb "$HESTIA/web/fm/private" 2>/dev/null || true
+	cp -f "$HESTIA/install/deb/filemanager/filegator/configuration.php" "$HESTIA/web/fm/configuration.php" 2> /dev/null || true
+	chown root:root "$HESTIA/web/fm/configuration.php" 2> /dev/null || true
+	chmod 644 "$HESTIA/web/fm/configuration.php" 2> /dev/null || true
+	chown -R hestiaweb:hestiaweb "$HESTIA/web/fm/private" 2> /dev/null || true
 fi
 
 # Ensure phpMyAdmin/phpPgAdmin routes exist in panel nginx config
@@ -103,7 +119,7 @@ PMA_PANEL_CONF="$HESTIA/nginx/conf/nginx.conf"
 if [ -f "$HESTIA/install/deb/nginx/phpmyadmin-panel.snippet" ] && ! grep -q "location /phpmyadmin" "$PMA_PANEL_CONF"; then
 	echo "[*] Adding phpMyAdmin/phpPgAdmin routes to panel nginx..."
 	cp -f "$PMA_PANEL_CONF" "${PMA_PANEL_CONF}.bak-nexvia"
-	python3 - "$PMA_PANEL_CONF" "$HESTIA/install/deb/nginx/phpmyadmin-panel.snippet" <<'PYEOF'
+	python3 - "$PMA_PANEL_CONF" "$HESTIA/install/deb/nginx/phpmyadmin-panel.snippet" << 'PYEOF'
 import sys
 conf_path, snippet_path = sys.argv[1], sys.argv[2]
 conf = open(conf_path, encoding="utf-8-sig").read()
@@ -113,7 +129,7 @@ if anchor not in conf:
     sys.exit("anchor not found")
 open(conf_path, "w", encoding="utf-8").write(conf.replace(anchor, snippet + anchor, 1))
 PYEOF
-	if ! "$HESTIA/nginx/sbin/hestia-nginx" -t -c "$PMA_PANEL_CONF" >/dev/null 2>&1; then
+	if ! "$HESTIA/nginx/sbin/hestia-nginx" -t -c "$PMA_PANEL_CONF" > /dev/null 2>&1; then
 		echo "[-] Panel nginx config test failed; restoring backup."
 		cp -f "${PMA_PANEL_CONF}.bak-nexvia" "$PMA_PANEL_CONF"
 	else
@@ -123,25 +139,25 @@ fi
 
 # Sync Dovecot config if present
 if [ -d "/etc/dovecot/conf.d" ]; then
-	DOVECOT_VER=$(dovecot --version 2>/dev/null | cut -d. -f1,2)
+	DOVECOT_VER=$(dovecot --version 2> /dev/null | cut -d. -f1,2)
 	if [ "$DOVECOT_VER" = "2.4" ] && [ -d "$HESTIA/install/common/dovecot/2.4/conf.d" ]; then
-		cp -rf "$HESTIA/install/common/dovecot/2.4/conf.d/." "/etc/dovecot/conf.d/" 2>/dev/null || true
+		cp -rf "$HESTIA/install/common/dovecot/2.4/conf.d/." "/etc/dovecot/conf.d/" 2> /dev/null || true
 	elif [ -d "$HESTIA/install/common/dovecot/2.3/conf.d" ]; then
-		cp -rf "$HESTIA/install/common/dovecot/2.3/conf.d/." "/etc/dovecot/conf.d/" 2>/dev/null || true
+		cp -rf "$HESTIA/install/common/dovecot/2.3/conf.d/." "/etc/dovecot/conf.d/" 2> /dev/null || true
 	fi
-	systemctl reload dovecot 2>/dev/null || true
+	systemctl reload dovecot 2> /dev/null || true
 fi
 
 # Hestia 1.10.10 security sync: tighten smtp_relay.conf permissions & upgrade PMA/PGA SSO to HMAC-SHA256
 if [ -f "/etc/exim4/smtp_relay.conf" ]; then
-	chmod 640 /etc/exim4/smtp_relay.conf 2>/dev/null || true
+	chmod 640 /etc/exim4/smtp_relay.conf 2> /dev/null || true
 fi
 for sso_pair in \
 	"/usr/share/phpmyadmin/hestia-sso.php|$HESTIA/install/deb/phpmyadmin/hestia-sso.php|PHPMYADMIN_KEY" \
 	"/usr/share/phppgadmin/hestia-sso.php|$HESTIA/install/deb/pga/hestia-sso.php|PGA_SSO_KEY"; do
 	IFS='|' read -r live_sso tpl_sso key_const <<< "$sso_pair"
-	if [ -f "$live_sso" ] && [ -f "$tpl_sso" ] && grep -q "password_verify" "$live_sso" 2>/dev/null; then
-		python3 - "$live_sso" "$tpl_sso" "$key_const" <<'PYSSO'
+	if [ -f "$live_sso" ] && [ -f "$tpl_sso" ] && grep -q "password_verify" "$live_sso" 2> /dev/null; then
+		python3 - "$live_sso" "$tpl_sso" "$key_const" << 'PYSSO'
 import re, sys
 live_p, tpl_p, key_const = sys.argv[1], sys.argv[2], sys.argv[3]
 live = open(live_p, encoding="utf-8").read()
@@ -152,13 +168,13 @@ for name in (key_const, "API_HOST_NAME", "API_HESTIA_PORT", "API_KEY"):
         tpl = tpl.replace(f"%{name}%", m.group(1))
 open(live_p, "w", encoding="utf-8").write(tpl)
 PYSSO
-		chmod 640 "$live_sso" 2>/dev/null || true
+		chmod 640 "$live_sso" 2> /dev/null || true
 	fi
 done
 
 # Ensure webmail SSO (roundcube present) stays installed/updated
 if [ -d /var/lib/roundcube ] && [ -x "$HESTIA/bin/v-add-sys-webmail-sso" ]; then
-	"$HESTIA/bin/v-add-sys-webmail-sso" >/dev/null 2>&1 || true
+	"$HESTIA/bin/v-add-sys-webmail-sso" > /dev/null 2>&1 || true
 	echo "[+] Webmail SSO ensured."
 fi
 
@@ -167,7 +183,7 @@ if [ -f "$HESTIA/install/deb/sudoers.d/nexvia-no-sudo-mail" ]; then
 	if ! cmp -s "$HESTIA/install/deb/sudoers.d/nexvia-no-sudo-mail" /etc/sudoers.d/nexvia-no-sudo-mail; then
 		cp "$HESTIA/install/deb/sudoers.d/nexvia-no-sudo-mail" /etc/sudoers.d/nexvia-no-sudo-mail
 		chmod 440 /etc/sudoers.d/nexvia-no-sudo-mail
-		if ! visudo -c >/dev/null 2>&1; then
+		if ! visudo -c > /dev/null 2>&1; then
 			rm -f /etc/sudoers.d/nexvia-no-sudo-mail
 			echo "[!] sudoers snippet rejected by visudo, skipped."
 		else
@@ -184,7 +200,10 @@ fi
 
 # Reload panel services gracefully in background so HTTP response is returned cleanly
 echo "[*] Scheduling graceful service reload..."
-(sleep 1 && (pkill -HUP -f "hestia-nginx: master process" 2>/dev/null; systemctl reload hestia 2>/dev/null || systemctl restart hestia 2>/dev/null)) >/dev/null 2>&1 &
+(sleep 1 && (
+	pkill -HUP -f "hestia-nginx: master process" 2> /dev/null
+	systemctl reload hestia 2> /dev/null || systemctl restart hestia 2> /dev/null
+)) > /dev/null 2>&1 &
 
 echo "[+] SUCCESS: NexviaCP updated to the latest version successfully."
 log_event "$OK" "NexviaCP core updated to latest $branch"

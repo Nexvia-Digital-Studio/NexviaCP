@@ -103,10 +103,21 @@ fi
 mkdir -p "$DATA_DIR"
 
 # Watch rules for NexviaCP critical paths (content hashes, not perms-only)
+# Exclude massive dynamic data/container directories so aideinit finishes quickly (~20-60s)
 AIDE_RULES='
 # BEGIN NexviaCP AIDE (managed block, do not edit)
 # NexviaCP file-integrity watch rules (managed by v-add-sys-aide)
 NexviaContent = p+i+n+u+g+sha256
+
+!/var/lib/docker
+!/var/lib/containerd
+!/var/lib/mysql
+!/var/lib/postgresql
+!/var/cache
+!/var/log
+!/var/backups
+!/home
+!/tmp
 
 /usr/local/hestia/bin  NexviaContent
 /usr/local/hestia/func NexviaContent
