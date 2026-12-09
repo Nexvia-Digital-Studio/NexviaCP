@@ -390,7 +390,7 @@ def correlate_and_react(
 
     # Rule 1: DDoS <-> Resource Governance attack lock
     attack_ttl = int(safety.get("ddos_attack_lock_ttl_sec", 900))
-    ddos_pressure = float(ddos.get("score", 0)) >= 55.0 or int(ddos.get("signals", {}).get("syn_recv", 0)) >= 1000
+    ddos_pressure = bool(ddos.get("active_attack")) or int(ddos.get("signals", {}).get("syn_recv", 0)) >= 1000
     if ddos.get("active_attack") or ddos_pressure:
         set_attack_lock(
             "*",

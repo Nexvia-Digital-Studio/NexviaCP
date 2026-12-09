@@ -241,6 +241,38 @@ class TestAutopilotCore(unittest.TestCase):
         finally:
             ddos.cf_zones, ddos.cf_get_level, ddos.cf_set_level = orig_z, orig_g, orig_s
 
+    def test_ddos_guard_scanner_burst_does_not_escalate(self) -> None:
+        ddos = _load_script_module("nexvia_ddos_guard_scan", LIB_DIR / "nexvia-ddos-guard.py")
+        idle_base = {"req": 0.0, "rt_med": 0.05, "syn_recv": 0.0, "load1": None, "samples": 200}
+        calm_sys = {"psi_cpu": 0.2, "psi_mem": 0.0, "syn_recv": 2, "load1": 0.4, "cores": 8}
+
+        for req, err4 in ((383, 365), (763, 760)):
+            m = {
+                "req": req,
+                "uniq": 4,
+                "top_share": 0.99,
+                "rt_med": 0.005,
+                "err_rate": err4 / req,
+                "err4": err4,
+                "err5": 0,
+                "bot_ua": 0,
+            }
+            sc, _ = ddos.compute_score(m, calm_sys, idle_base)
+            self.assertLess(sc, ddos.ATTACK_ON)
+
+        flood_m = {
+            "req": 1200,
+            "uniq": 3,
+            "top_share": 0.95,
+            "rt_med": 0.05,
+            "err_rate": 0.0,
+            "err4": 0,
+            "err5": 0,
+            "bot_ua": 0,
+        }
+        sc_flood, _ = ddos.compute_score(flood_m, calm_sys, idle_base)
+        self.assertGreaterEqual(sc_flood, ddos.ATTACK_ON)
+
     def test_demand_engine_utc_plus3_and_attack_lock(self) -> None:
         de = _load_script_module("nexvia_demand_engine", LIB_DIR / "nexvia-demand-engine.py")
         # UTC+3 timestamp must match real UTC epoch (previously dropped 100% of requests on UTC+3!)

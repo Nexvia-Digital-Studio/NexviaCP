@@ -307,11 +307,23 @@ def baseline_for(rows, now=None):
 # Scoring
 # ----------------------------------------------------------------------------
 
+def _calc_distress(m, s, base):
+    distress = 0.0
+    distress += min(10.0, s["psi_cpu"] / 10.0 * 5.0)         # 20% some-CPU -> 10
+    distress += min(10.0, s["psi_mem"] / 10.0 * 5.0)
+    lr = s["load1"] / s["cores"]
+    distress += min(8.0, max(0.0, lr - 1.0) * 8.0)           # saturated cores
+    rt_ratio = m["rt_med"] / max(base["rt_med"], 0.05)
+    distress += min(7.0, max(0.0, rt_ratio - 2.0) / 10.0 * 7.0)  # 12x slower -> 7
+    return distress, rt_ratio
+
+
 def compute_score(m, s, base):
     reasons = []
 
     # 1) request-wave deviation (0-40), log-scaled: 1x=0, ~5.5x=20, >=30x=40
-    ratio = m["req"] / max(base["req"], 5.0)
+    # Floor at 40 req/min so low-traffic/idle boxes do not inflate tiny bursts into 70x spikes.
+    ratio = m["req"] / max(base["req"], 40.0)
     spike = max(0.0, min(40.0, 40.0 * math.log10(max(ratio, 1.0)) / math.log10(30.0)))
     if ratio >= 3:
         reasons.append("istek dalgası x%.1f (baseline %.0f/dk)" % (ratio, base["req"]))
@@ -329,26 +341,42 @@ def compute_score(m, s, base):
         reasons.append("tek istemci trafiğin %%%.0f'i" % (m["top_share"] * 100))
 
     # 3) system distress (0-25)
-    distress = 0.0
-    distress += min(10.0, s["psi_cpu"] / 10.0 * 5.0)         # 20% some-CPU -> 10
-    distress += min(10.0, s["psi_mem"] / 10.0 * 5.0)
-    lr = s["load1"] / s["cores"]
-    distress += min(8.0, max(0.0, lr - 1.0) * 8.0)           # saturated cores
-    rt_ratio = m["rt_med"] / max(base["rt_med"], 0.05)
-    distress += min(7.0, max(0.0, rt_ratio - 2.0) / 10.0 * 7.0)  # 12x slower -> 7
+    distress, rt_ratio = _calc_distress(m, s, base)
     if distress >= 12:
         reasons.append("sistem sıkışması (PSI cpu %.0f mem %.0f load %.1f RT x%.1f)"
                        % (s["psi_cpu"], s["psi_mem"], s["load1"], rt_ratio))
 
-    # 4) error burst (0-15) — only meaningful under abnormal load
+    # 4) error burst (0-15) — prioritize 5xx; dampen 404/403 scanner noise when origin is healthy
     err = 0.0
+    err4 = m.get("err4", 0)
+    err5 = m.get("err5", 0)
+    err4_rate = (err4 / m["req"]) if m["req"] else 0.0
     if ratio >= 2 and m["req"] >= 100:
-        err = min(15.0, max(0.0, m["err_rate"] - 0.25) / 0.5 * 15.0)
+        if err4 + err5 > 0 and m["req"] > 0:
+            err5_rate = err5 / m["req"]
+            w4 = 0.5 if distress >= 8.0 else 0.15
+            eff_err_rate = min(1.0, err5_rate + err4_rate * w4)
+        else:
+            eff_err_rate = m["err_rate"]
+        err = min(15.0, max(0.0, eff_err_rate - 0.25) / 0.5 * 15.0)
     if err >= 8:
         reasons.append("hata patlaması %%%.0f" % (m["err_rate"] * 100))
 
     # component maxima already encode the weights: 40+20+25+15 = 100
     score = spike + conc + distress + err
+
+    # Single-IP/low-volume 4xx vulnerability scanner burst with zero origin distress and zero 5xx
+    # should not escalate Cloudflare Under Attack Mode or trigger critical DDoS alerts.
+    if (
+        distress < 5.0
+        and s["syn_recv"] < 100
+        and m["req"] < 1000
+        and err5 == 0
+        and err4_rate >= 0.50
+        and score >= ATTACK_ON
+    ):
+        score = 45.0
+        reasons.append("tarayıcı bot patlaması (4xx ağırlıklı, sistem rahat)")
 
     # 5) SYN flood emergency booster
     syn = s["syn_recv"]
@@ -520,13 +548,27 @@ def run(once=True, dry=False, target_zone=None, return_to_auto=False, retry_appl
     mode = state.get("mode", "calm")
     since = state.get("since", now)
     calm_since = state.get("calm_since")
+    attack_streak = int(state.get("attack_streak", 0) or 0)
+    distress_val, _ = _calc_distress(m, s, base)
 
     if forced == "on":
         want = "attack"
     elif forced == "off":
         want = "calm"
+        attack_streak = 0
     else:
-        want = "attack" if score >= ATTACK_ON or s["syn_recv"] >= 1000 else "calm"
+        raw_attack = score >= ATTACK_ON or s["syn_recv"] >= 1000
+        if raw_attack:
+            attack_streak += 1
+        else:
+            attack_streak = 0
+        # Require 2 consecutive elevated minutes for calm->attack when there is no system distress
+        # so brief 1-10s bursts do not lock Cloudflare under_attack for 15 minutes.
+        urgent = distress_val >= 10.0 or s["syn_recv"] >= 200 or score >= 85.0
+        if mode == "calm" and raw_attack and not urgent and attack_streak < 2:
+            want = "calm"
+        else:
+            want = "attack" if raw_attack else "calm"
         if want == "calm" and mode == "attack" and not return_to_auto:
             # hysteretic release: score must stay under ATTACK_OFF for
             # RELEASE_MIN, and the attack mode must have lasted STAY_MIN
@@ -593,6 +635,7 @@ def run(once=True, dry=False, target_zone=None, return_to_auto=False, retry_appl
                     calm_since = now
             state["last_score"] = round(score, 1)
         state["calm_since"] = calm_since
+        state["attack_streak"] = attack_streak
         state["updated"] = now
         state["score"] = round(score, 1)
         state["signals"] = {"req_1m": m["req"], "uniq": m["uniq"], "psi_cpu": s["psi_cpu"],
@@ -696,6 +739,21 @@ def self_test():
     restored, _f2 = release(st)
     check("release geri yükler", fake.levels == {"z1": "medium", "z2": "high"})
     check("prev temizlendi", st["prev_levels"] == {})
+
+    print("Senaryo 8: düşük baseline tek IP 404/403 tarayıcı bot → DDoS tetiklenmez")
+    idle_base = {"req": 0.0, "rt_med": 0.05, "syn_recv": 0.0, "load1": None, "samples": 200}
+    m_scan1, s_scan1 = M(req=383, uniq=4, top=0.99, err=0.95)
+    m_scan1["err4"] = 365
+    sc_s1, _ = compute_score(m_scan1, s_scan1, idle_base)
+    check("383 istek 4xx tarayıcı < 55 (%.1f)" % sc_s1, sc_s1 < ATTACK_ON)
+    m_scan2, s_scan2 = M(req=763, uniq=6, top=0.99, err=0.99)
+    m_scan2["err4"] = 760
+    sc_s2, _ = compute_score(m_scan2, s_scan2, idle_base)
+    check("763 istek 4xx tarayıcı < 55 (%.1f)" % sc_s2, sc_s2 < ATTACK_ON)
+
+    print("Senaryo 9: düşük baseline 1200 istek 200-OK flood → saldırı")
+    sc_f, _ = compute_score(*M(req=1200, uniq=3, top=0.95, err=0.0), idle_base)
+    check("1200 istek 200-OK flood >= 55 (%.1f)" % sc_f, sc_f >= ATTACK_ON)
 
     print("\nSELF-TEST: %d/%d PASS" % (ok[1], ok[0]))
     return 0 if ok[1] == ok[0] else 1
