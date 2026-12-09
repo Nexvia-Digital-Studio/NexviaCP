@@ -17,8 +17,8 @@ usort($v_rows, fn($a, $b) => strcmp($b["UPDATED"] ?? "", $a["UPDATED"] ?? ""));
 			</a>
 		</div>
 		<div class="toolbar-buttons">
-			<button type="button" class="button button-secondary" onclick="document.getElementById('demo-add-modal').style.display='flex'">
-				<i class="fas fa-plus icon-green"></i><?= tohtml(__tr("Publish New Demo", "Yeni Demo Yayınla")) ?>
+			<button type="button" class="button button-primary" onclick="document.getElementById('demo-add-modal').style.display='flex'">
+				<i class="fas fa-plus"></i><?= tohtml(__tr("Publish New Demo", "Yeni Demo Yayınla")) ?>
 			</button>
 		</div>
 	</div>
@@ -110,7 +110,7 @@ usort($v_rows, fn($a, $b) => strcmp($b["UPDATED"] ?? "", $a["UPDATED"] ?? ""));
 					<div class="units-table-cell">
 						<ul class="units-table-row-actions">
 							<li class="units-table-row-action">
-								<button type="button" class="u-unstyled-button js-demo-copy" data-url="<?= tohtml($v_url) ?>" title="<?= tohtml(__tr("URL'yi kopyala", "URL'yi kopyala")) ?>">
+								<button type="button" class="units-table-row-action-link js-demo-copy" data-url="<?= tohtml($v_url) ?>" title="<?= tohtml(__tr("URL'yi kopyala", "URL'yi kopyala")) ?>">
 									<i class="fas fa-copy icon-teal"></i>
 									<span class="u-hide-desktop"><?= tohtml(__tr("URL'yi kopyala", "URL'yi kopyala")) ?></span>
 								</button>
@@ -120,7 +120,7 @@ usort($v_rows, fn($a, $b) => strcmp($b["UPDATED"] ?? "", $a["UPDATED"] ?? ""));
 									<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
 									<input type="hidden" name="slug" value="<?= tohtml($v_slug) ?>">
 									<input type="hidden" name="action" value="update">
-									<button type="submit" class="u-unstyled-button" title="<?= tohtml(__tr("Repodan güncelle", "Repodan güncelle")) ?>">
+									<button type="submit" class="units-table-row-action-link" title="<?= tohtml(__tr("Repodan güncelle", "Repodan güncelle")) ?>">
 										<i class="fas fa-arrows-rotate icon-blue"></i>
 										<span class="u-hide-desktop"><?= tohtml(__tr("Repodan güncelle", "Repodan güncelle")) ?></span>
 									</button>
@@ -131,7 +131,7 @@ usort($v_rows, fn($a, $b) => strcmp($b["UPDATED"] ?? "", $a["UPDATED"] ?? ""));
 									<input type="hidden" name="token" value="<?= tohtml($_SESSION["token"]) ?>">
 									<input type="hidden" name="slug" value="<?= tohtml($v_slug) ?>">
 									<input type="hidden" name="action" value="delete">
-									<button type="submit" class="u-unstyled-button" title="<?= tohtml(__tr("Sil", "Sil")) ?>">
+									<button type="submit" class="units-table-row-action-link" title="<?= tohtml(__tr("Sil", "Sil")) ?>">
 										<i class="fas fa-trash icon-red"></i>
 										<span class="u-hide-desktop"><?= tohtml(__tr("Sil", "Sil")) ?></span>
 									</button>
