@@ -596,7 +596,8 @@ def run(once=True, dry=False, target_zone=None, return_to_auto=False, retry_appl
         state["updated"] = now
         state["score"] = round(score, 1)
         state["signals"] = {"req_1m": m["req"], "uniq": m["uniq"], "psi_cpu": s["psi_cpu"],
-                            "psi_mem": s["psi_mem"], "syn_recv": s["syn_recv"], "load1": s["load1"]}
+                            "psi_mem": s["psi_mem"], "syn_recv": s["syn_recv"], "load1": s["load1"],
+                            "top_domains": m.get("top_domains", [])[:3]}
         save_state(state)
         append_history({
             "ts": now, "req": m["req"], "uniq": m["uniq"], "top_share": round(m["top_share"], 3),

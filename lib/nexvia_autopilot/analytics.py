@@ -12,6 +12,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from .policy import get_hestia_dir, read_json
 from .store import get_active_attack_locks, list_actions, list_incidents
@@ -24,14 +25,14 @@ PERIOD_SECONDS = {
     "30d": 30 * 86400,
 }
 
+CHART_TIMEZONE = ZoneInfo("Europe/Istanbul")
+
 DOMAIN_SAFE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$")
 
 
 def _fmt_label(ts: float, period: str) -> str:
-    dt = datetime.fromtimestamp(ts).astimezone()
-    if period == "1h":
-        return dt.strftime("%H:%M")
-    if period == "24h":
+    dt = datetime.fromtimestamp(ts, CHART_TIMEZONE)
+    if period in ("1h", "24h"):
         return dt.strftime("%H:%M")
     return dt.strftime("%d %b %H:00")
 
@@ -215,7 +216,10 @@ def build_analytics(
         lf = n_dir / f"{dom}.log"
         # Smaller tail budget when scanning all domains to keep page ultra-fast
         tail_cap = 2 * 1024 * 1024 if target != "all" else 512 * 1024
-        evs = read_recent_log_events(lf, window_sec=log_window, now_utc=now, max_tail_bytes=tail_cap)
+        evs = read_recent_log_events(
+            lf, window_sec=log_window, now_utc=now, max_tail_bytes=tail_cap,
+            include_native_request=True,
+        )
         d_req = 0
         d_bot = 0
         d_4xx = 0
@@ -285,6 +289,7 @@ def build_analytics(
 
     # 3. Per-domain Demand History time-series (when a specific domain is selected)
     domain_series: List[Dict[str, Any]] = []
+    domain_series_window = None
     if target != "all":
         hist_dir = g_dir / "history"
         if hist_dir.exists():
@@ -292,6 +297,7 @@ def build_analytics(
             if matched_files:
                 hrows = _read_jsonl(matched_files[0], cutoff, ts_key="t")
                 for hr in hrows:
+                    domain_series_window = "10m"
                     domain_series.append({
                         "ts": int(hr.get("t", 0)),
                         "label": _fmt_label(float(hr.get("t", 0)), period),
@@ -300,15 +306,16 @@ def build_analytics(
                         "users": int(hr.get("usr", 0) or 0),
                         "rt_ms": round(float(hr.get("rt", 0) or 0) * 1000.0, 1),
                     })
-        # Fallback / supplement from hourly anomaly metrics for 7d / 30d
+        # Use hourly metrics when demand history has too few samples.
         if len(domain_series) < 3:
             mfile = a_dir / target / "metrics.json"
             mrows = read_json(mfile, [])
             if isinstance(mrows, list):
+                hourly_series = []
                 for mr in mrows:
                     ep = float(mr.get("epoch", 0) or 0)
                     if ep >= cutoff:
-                        domain_series.append({
+                        hourly_series.append({
                             "ts": int(ep),
                             "label": _fmt_label(ep, period),
                             "req": int(mr.get("requests", 0) or 0),
@@ -317,6 +324,9 @@ def build_analytics(
                             "rt_ms": 0.0,
                             "err_rate": float(mr.get("error_rate", 0) or 0),
                         })
+                if hourly_series:
+                    domain_series = hourly_series
+                    domain_series_window = "1h"
         domain_series = _downsample(domain_series, max_points=48)
 
     # 4. Hourly anomaly alerts, healing events, incidents & autopilot actions scoped to target
@@ -483,6 +493,7 @@ def build_analytics(
         "status_distribution": dict(status_buckets),
         "ddos_series": ddos_series,
         "domain_series": domain_series,
+        "domain_series_window": domain_series_window,
         "top_ips": top_ips,
         "top_paths": top_paths,
         "leaderboard": leaderboard,

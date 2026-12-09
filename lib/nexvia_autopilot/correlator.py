@@ -399,14 +399,27 @@ def correlate_and_react(
             ttl_sec=attack_ttl,
         )
         if ddos_pressure:
+            signals = ddos.get("signals", {})
+            most_active = ", ".join(f"{domain} ({count})" for domain, count in signals.get("top_domains", []))
+            mitigation = (
+                f"{ddos['zones_protected']} Cloudflare bölgesinde saldırı koruması etkin."
+                if ddos.get("zones_protected") else
+                ("Yerel güvenlik duvarı kuralı etkin." if ddos.get("local_protection")
+                 else "Koruma uygulandığı henüz doğrulanmadı.")
+            )
             inc = upsert_incident(
                 correlation_key="ddos_global_attack",
                 title="DDoS baskısı tespit edildi",
-                summary=f"Trafik skoru {ddos.get('score', 0):.1f}/100. Otomatik kaynak artışı geçici olarak durduruldu.",
+                summary=(
+                    f"Trafik skoru {ddos.get('score', 0):.1f}/100 · Son dakika {signals.get('req_1m', 0)} istek.\n"
+                    + (f"En yoğun alan adları: {most_active}.\n" if most_active else "")
+                    + f"{mitigation} Otomatik kaynak artışı geçici olarak durduruldu."
+                ),
                 severity="critical",
                 modules=["ddos", "resources", "waf"],
                 target="global",
-                evidence={"ddos_score": ddos.get("score", 0), "mode": ddos.get("mode")},
+                evidence={"ddos_score": ddos.get("score", 0), "mode": ddos.get("mode"), "signals": signals,
+                          "outcome": ddos.get("outcome"), "zones_protected": ddos.get("zones_protected", 0)},
                 recommendation="Oto-Güvenlik kartında Cloudflare korumasının uygulanıp uygulanmadığını kontrol edin.",
             )
             new_incidents.append(inc)

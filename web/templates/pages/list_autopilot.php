@@ -452,6 +452,11 @@ $sev_tone = static function (string $s): string {
 				<div class="nx-ap-sec-head">
 					<div>
 						<h2><i class="fas fa-chart-line"></i> <?= $is_global_scope ? __tr("Traffic Waves & DDoS Score Trend", "Trafik Dalgaları & DDoS Skor Trendi") : sprintf(__tr("Traffic & Response Time — %s", "Trafik & Yanıt Süresi — %s"), htmlspecialchars($cur_dom)) ?></h2>
+						<?php if (!$is_global_scope && ($ana["domain_series_window"] ?? null) === "10m"): ?>
+							<p><?= __tr("Times are in Istanbul. Each point shows the previous 10 minutes and may include requests from adjacent points.", "Saatler TSİ. Her nokta önceki 10 dakikayı gösterir. Aynı istekler birden fazla noktada görünebilir.") ?></p>
+						<?php elseif (!$is_global_scope && ($ana["domain_series_window"] ?? null) === "1h"): ?>
+							<p><?= __tr("Times are in Istanbul. Each point is an hourly traffic total.", "Saatler TSİ. Her nokta bir saatlik trafik toplamıdır.") ?></p>
+						<?php endif; ?>
 					</div>
 				</div>
 				<div class="nx-ap-chart-box">

@@ -20,14 +20,19 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .policy import atomic_write_json, file_lock, get_state_dir, read_json
 
-# Supports standard Combined/Hestia log formats (quoted or unquoted status & bytes, optional rt=...)
-LOG_LINE_RE = re.compile(
-    r'^(?P<ip>\S+)\s+\S+\s+\S+\s+'
-    r'\[(?P<ts>[^\]]+)\]\s+'
-    r'"(?P<method>[A-Z]+)\s+(?P<uri>\S+)(?:\s+HTTP/[^"]*)?"\s+'
+# Hestia emits both quoted and native (unquoted) request formats.
+LOG_PREFIX = r'^(?P<ip>\S+)\s+\S+\s+\S+\s+\[(?P<ts>[^\]]+)\]\s+'
+LOG_STATUS = (
     r'"?(?P<status>\d{3})"?\s+'
     r'"?(?P<bytes>\d+|-)"?'
     r'(?:\s+"(?P<ref>[^"]*)"\s+"(?P<ua>[^"]*)")?'
+)
+LOG_LINE_RE = re.compile(
+    LOG_PREFIX + r'"(?P<method>[A-Z]+)\s+(?P<uri>\S+)(?:\s+HTTP/[^"]*)?"\s+' + LOG_STATUS
+)
+NATIVE_REQUEST_RE = re.compile(
+    LOG_PREFIX + r'"?(?P<method>[A-Z]+)\s+(?P<uri>\S+)(?:\s+HTTP/[^"\s]*)?"?\s+'
+    + LOG_STATUS + r'(?:\s+"[^"]*"\s+(?P<request_time>\d+(?:\.\d+)?)(?=\s|$))?'
 )
 RT_RE = re.compile(r'(?:^|\s)rt=([0-9.]+)')
 
@@ -75,8 +80,9 @@ def parse_nginx_timestamp(ts_str: str) -> Optional[float]:
         return None
 
 
-def parse_nginx_line(line: str) -> Optional[ParsedLogEvent]:
-    m = LOG_LINE_RE.match(line)
+def parse_nginx_line(line: str, *, include_native_request: bool = False) -> Optional[ParsedLogEvent]:
+    pattern = NATIVE_REQUEST_RE if include_native_request else LOG_LINE_RE
+    m = pattern.match(line)
     if not m:
         return None
     ts_utc = parse_nginx_timestamp(m.group("ts"))
@@ -88,7 +94,8 @@ def parse_nginx_line(line: str) -> Optional[ParsedLogEvent]:
     ua = m.group("ua") or ""
     uri = m.group("uri") or "/"
     rt_match = RT_RE.search(line)
-    rt = float(rt_match.group(1)) if rt_match else None
+    raw_rt = rt_match.group(1) if rt_match else m.groupdict().get("request_time")
+    rt = float(raw_rt) if raw_rt is not None else None
     return ParsedLogEvent(
         ip=m.group("ip"),
         ts_utc=ts_utc,
@@ -160,6 +167,8 @@ def read_recent_log_events(
     window_sec: int,
     now_utc: Optional[float] = None,
     max_tail_bytes: int = 2 * 1024 * 1024,
+    *,
+    include_native_request: bool = False,
 ) -> List[ParsedLogEvent]:
     """Read tail of a log file and return events within [now - window_sec, now + 5]."""
     if not log_path.exists() or not log_path.is_file():
@@ -181,7 +190,7 @@ def read_recent_log_events(
 
     events: List[ParsedLogEvent] = []
     for raw_line in data.decode("utf-8", errors="replace").splitlines():
-        ev = parse_nginx_line(raw_line)
+        ev = parse_nginx_line(raw_line, include_native_request=include_native_request)
         if ev is not None and cutoff <= ev.ts_utc <= upper:
             events.append(ev)
     return events
