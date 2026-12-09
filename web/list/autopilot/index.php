@@ -29,10 +29,44 @@ if (!in_array($active_tab, $valid_tabs, true)) {
 
 $redirect_url = "/list/autopilot/?tab=" . urlencode($active_tab);
 
-// Detached background launcher: prevents long-running root tasks (AIDE, maintenance, CVE, cycle)
-// from holding PHP's exclusive session file lock and freezing all browser tabs.
-$launch_bg = static function (string $cmd): void {
-	exec("nohup " . $cmd . " >/dev/null 2>&1 </dev/null &");
+// The CLI acknowledges queued work and records the result independently of the PHP session.
+$launch_bg = static function (
+	string $name,
+	string $cycle = "normal",
+	bool $first = false,
+	bool $second = false,
+): void {
+	exec(
+		HESTIA_CMD .
+			"v-autopilot job " .
+			quoteshellarg($name) .
+			" " .
+			quoteshellarg($cycle) .
+			" " .
+			(int) $first .
+			" " .
+			(int) $second .
+			" 2>&1",
+		$output,
+		$rc,
+	);
+	$result = json_decode(implode("\n", $output), true);
+	if ($rc !== 0 || !in_array($result["status"] ?? "", ["queued", "busy"], true)) {
+		$_SESSION["error_msg"] = __tr(
+			"The background operation could not be started.",
+			"Arka plan işlemi başlatılamadı.",
+		);
+	} elseif ($result["status"] === "busy") {
+		$_SESSION["ok_msg"] = __tr(
+			"This operation is already in progress.",
+			"Bu işlem zaten sürüyor.",
+		);
+	} else {
+		$_SESSION["ok_msg"] = __tr(
+			"Operation queued. The result will appear under Recent operations.",
+			"İşlem sıraya alındı. Sonucu Son işlemler bölümünde görebilirsiniz.",
+		);
+	}
 };
 
 // ---------------------------------------------------------------------------
@@ -119,15 +153,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 		$cycle = in_array($_POST["cycle"] ?? "normal", ["fast", "normal", "deep"], true)
 			? $_POST["cycle"]
 			: "normal";
-		$dry = !empty($_POST["dry_run"]) ? " --dry-run" : "";
-		$launch_bg(HESTIA_CMD . "v-autopilot run --cycle " . quoteshellarg($cycle) . $dry);
-		$_SESSION["ok_msg"] =
-			__tr(
-				"Autopilot cycle started in background: ",
-				"Otopilot döngüsü arka planda başlatıldı: ",
-			) .
-			strtoupper($cycle) .
-			($dry ? " (Dry-Run)" : "");
+		$launch_bg("cycle", $cycle, !empty($_POST["dry_run"]));
 		session_write_close();
 		header("Location: " . $redirect_url);
 		exit();
@@ -227,11 +253,51 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 			"run" => "--run",
 		];
 		$flag = $flag_map[$dcmd] ?? "--run";
-		exec(HESTIA_CMD . "v-ddos-guard " . $flag, $out, $rc);
-		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
-			$rc === 0
-				? __tr("DDoS Shield updated: ", "DDoS Kalkanı güncellendi: ") . strtoupper($dcmd)
-				: implode(" ", $out);
+		exec(HESTIA_CMD . "v-ddos-guard " . $flag . " 2>&1", $out, $rc);
+		$result = json_decode((string) end($out), true);
+		if ($rc === 75) {
+			$_SESSION["error_msg"] = __tr(
+				"A shield check is in progress. Try again shortly.",
+				"Kalkan şu anda ölçüm yapıyor. Biraz sonra yeniden deneyin.",
+			);
+		} elseif ($rc !== 0 || !is_array($result)) {
+			$_SESSION["error_msg"] = __tr(
+				"The shield command did not complete.",
+				"Kalkan işlemi tamamlanamadı.",
+			);
+		} else {
+			$outcome = $result["outcome"] ?? "";
+			$warning = in_array(
+				$outcome,
+				["apply_failed", "no_mitigation", "partial", "restore_failed"],
+				true,
+			);
+			$_SESSION[$warning ? "error_msg" : "ok_msg"] = match ($dcmd) {
+				"force-on" => $warning
+					? __tr(
+						"Manual attack mode selected. Review the protection result below.",
+						"Manuel saldırı modu seçildi. Uygulanan korumayı karttan kontrol edin.",
+					)
+					: __tr("Manual attack mode is active.", "Manuel saldırı modu etkin."),
+				"force-off" => $warning
+					? __tr(
+						"Manual mode set to Off. Some protections could not be restored yet.",
+						"Manuel mod kapalıya alındı. Bazı korumalar henüz geri alınamadı.",
+					)
+					: __tr(
+						"Manual mode set to Off. Guard-managed protection was released.",
+						"Manuel mod kapalı. Kalkanın uyguladığı koruma kaldırıldı.",
+					),
+				"auto" => __tr(
+					"Automatic mode restored. Current protection depends on measured traffic.",
+					"Otomatik moda dönüldü. Geçerli koruma ölçülen trafiğe göre belirlenir.",
+				),
+				default => __tr(
+					"Traffic measured. See score and protection below.",
+					"Trafik ölçüldü. Skor ve koruma durumu kartta gösteriliyor.",
+				),
+			};
+		}
 		header("Location: /list/autopilot/?tab=security");
 		exit();
 	}
@@ -284,20 +350,22 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 			);
 			$res = json_decode(implode("\n", $out), true);
 			$found = (int) ($res["threats_found"] ?? 0);
-			$_SESSION["ok_msg"] =
-				$found > 0
-					? sprintf(
-						__tr(
-							"Scan finished on %s: %d threat(s) found.",
-							"%s tarandı: %d tehdit tespit edildi.",
-						),
-						htmlspecialchars($d),
-						$found,
+			$_SESSION[$rc === 0 && is_array($res) ? "ok_msg" : "error_msg"] =
+				$rc !== 0 || !is_array($res)
+					? __tr(
+						"Malware scan could not complete.",
+						"Zararlı yazılım taraması tamamlanamadı.",
 					)
-					: sprintf(
-						__tr("Scan finished on %s: Clean.", "%s tarandı: Temiz."),
-						htmlspecialchars($d),
-					);
+					: ($found > 0
+						? sprintf(
+							__tr(
+								"Scan finished on %s: %d threat(s) found.",
+								"%s tarandı: %d tehdit tespit edildi.",
+							),
+							htmlspecialchars($d),
+							$found,
+						)
+						: sprintf(__tr("Scan finished on %s: Clean.", "%s tarandı: Temiz."), $d));
 		}
 		header("Location: /list/autopilot/?tab=security");
 		exit();
@@ -349,28 +417,47 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 		exit();
 	}
 
-	if ($act === "ban_ip_quick") {
+	if ($act === "ban_ip_quick" || $act === "unban_ip_quick") {
 		$ip = trim((string) ($_POST["ban_ip"] ?? ""));
-		$chain = trim((string) ($_POST["ban_chain"] ?? "WEB"));
 		$ret_dom = trim((string) ($_POST["analytics_domain"] ?? "all"));
 		$ret_per = trim((string) ($_POST["analytics_period"] ?? "24h"));
-		if ($ip !== "" && filter_var($ip, FILTER_VALIDATE_IP)) {
-			exec(
-				HESTIA_CMD .
-					"v-add-firewall-ban " .
-					quoteshellarg($ip) .
-					" " .
-					quoteshellarg($chain),
-				$out,
-				$rc,
+		$unban = $act === "unban_ip_quick";
+		if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+			$_SESSION["error_msg"] = __tr(
+				"Enter a valid IPv4 address.",
+				"Geçerli bir IPv4 adresi girin.",
 			);
-			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
-				$rc === 0
-					? __tr("IP banned in firewall: ", "IP güvenlik duvarında yasaklandı: ") .
-						htmlspecialchars($ip)
-					: implode(" ", $out);
+		} elseif (!$unban && $ip === ($_SERVER["REMOTE_ADDR"] ?? "")) {
+			$_SESSION["error_msg"] = __tr(
+				"Your current connection cannot be blocked here.",
+				"Bu ekrandan kendi bağlantınızı engelleyemezsiniz.",
+			);
 		} else {
-			$_SESSION["error_msg"] = __tr("Invalid IP address.", "Geçersiz IP adresi.");
+			$command = $unban ? "v-delete-firewall-ban" : "v-add-firewall-ban";
+			exec(HESTIA_CMD . $command . " " . quoteshellarg($ip) . " WEB 2>&1", $out, $rc);
+			if ($rc !== 0) {
+				$_SESSION["error_msg"] =
+					__tr(
+						"Firewall could not complete the operation. ",
+						"Güvenlik duvarı işlemi tamamlayamadı. ",
+					) . implode(" ", $out);
+			} else {
+				$message = $unban
+					? __tr(
+						"%s: direct-web firewall rule removed.",
+						"%s: doğrudan web erişimi engeli kaldırıldı.",
+					)
+					: (in_array("ALREADY_BANNED", $out, true)
+						? __tr(
+							"%s already has an active web firewall rule.",
+							"%s için web güvenlik duvarı kuralı zaten aktif.",
+						)
+						: __tr(
+							"%s: direct-web firewall rule is active.",
+							"%s: doğrudan web erişimi engellendi.",
+						));
+				$_SESSION["ok_msg"] = sprintf($message, $ip);
+			}
 		}
 		session_write_close();
 		header(
@@ -406,43 +493,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 		exit();
 	}
 
-	if ($act === "aide_check" || $act === "aide_rebaseline" || $act === "aide_setup") {
-		if ($act === "aide_check") {
-			$launch_bg(HESTIA_CMD . "v-run-sys-aide-check");
-			$_SESSION["ok_msg"] = __tr(
-				"AIDE integrity check started in background. Refresh in 1–2 minutes to see results.",
-				"AIDE dosya bütünlüğü taraması arka planda başlatıldı. Sonuçlar için 1–2 dakika sonra sayfayı yenileyin.",
-			);
-		} elseif ($act === "aide_rebaseline") {
-			$launch_bg(HESTIA_CMD . "v-add-sys-aide reinit");
-			$_SESSION["ok_msg"] = __tr(
-				"AIDE baseline rebuild started in background (takes 2–5 min; panel stays responsive).",
-				"AIDE yeni temel veritabanı oluşturma arka planda başlatıldı (2–5 dk sürer; paneli normal kullanabilirsiniz).",
-			);
-		} else {
-			$launch_bg(HESTIA_CMD . "v-add-sys-aide");
-			$_SESSION["ok_msg"] = __tr(
-				"AIDE installation & initial hash indexing started in background (takes 2–5 min; panel stays responsive).",
-				"AIDE kurulumu ve ilk dosya özetleme arka planda başlatıldı (2–5 dk sürer; paneli normal kullanabilirsiniz).",
-			);
-		}
-		session_write_close();
-		header("Location: /list/autopilot/?tab=security");
-		exit();
-	}
-
-	if ($act === "cve_rescan") {
-		$upd = !empty($_POST["refresh_apt"]) ? "--update" : "";
-		$launch_bg(
-			HESTIA_CMD .
-				"v-check-sys-cves " .
-				($upd !== "" ? quoteshellarg($upd) . " " : "") .
-				"json",
-		);
-		$_SESSION["ok_msg"] = __tr(
-			"CVE & PHP security audit started in background. Refresh shortly.",
-			"CVE ve PHP güvenlik taraması arka planda başlatıldı. Kısa süre sonra sayfayı yenileyin.",
-		);
+	if (in_array($act, ["aide_check", "aide_rebaseline", "aide_setup", "cve_rescan"], true)) {
+		$launch_bg($act === "cve_rescan" ? "cve" : $act, "normal", !empty($_POST["refresh_apt"]));
 		session_write_close();
 		header("Location: /list/autopilot/?tab=security");
 		exit();
@@ -693,12 +745,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 	}
 
 	if ($act === "run_maintenance") {
-		$sec = !empty($_POST["security_updates"]) ? " --security-updates" : "";
-		$keep_cache = !empty($_POST["skip_cache_purge"]) ? " --skip-cache-purge" : "";
-		$launch_bg(HESTIA_CMD . "v-run-sys-maintenance" . $sec . $keep_cache . " json");
-		$_SESSION["ok_msg"] = __tr(
-			"System maintenance pass started in background. Refresh in a minute for the report.",
-			"Sistem bakım turu arka planda başlatıldı. Rapor için bir dakika sonra sayfayı yenileyin.",
+		$launch_bg(
+			"maintenance",
+			"normal",
+			!empty($_POST["security_updates"]),
+			!empty($_POST["skip_cache_purge"]),
 		);
 		session_write_close();
 		header("Location: /list/autopilot/?tab=operations");
@@ -888,10 +939,6 @@ if ($active_tab === "analytics") {
 	exec(HESTIA_CMD . "v-set-sys-global-whitelist list", $o_wl, $r_wl);
 	$global_whitelist = array_values(array_filter(array_map("trim", $o_wl)));
 	$cve_data = $autopilot["subsystems"]["cves"]["raw"] ?? [];
-	if (empty($cve_data)) {
-		exec(HESTIA_CMD . "v-check-sys-cves json", $o_cve, $r_cve);
-		$cve_data = json_decode(implode("", $o_cve), true) ?: [];
-	}
 } elseif ($active_tab === "healing") {
 	exec(HESTIA_CMD . "v-list-sys-healing-events json", $o_heal, $r_heal);
 	$healing_data = json_decode(implode("", $o_heal), true) ?: [];

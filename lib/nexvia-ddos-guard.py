@@ -38,6 +38,7 @@ Usage:
   v-ddos-guard --self-test   synthetic scenarios, no network/system changes
 """
 
+import fcntl
 import glob
 import json
 import math
@@ -56,10 +57,8 @@ if LIB_DIR not in sys.path:
     sys.path.insert(0, LIB_DIR)
 
 try:
-    from nexvia_autopilot.store import set_attack_lock as _ap_set_attack_lock
     from nexvia_autopilot.store import clear_attack_lock as _ap_clear_attack_lock
 except Exception:
-    _ap_set_attack_lock = None
     _ap_clear_attack_lock = None
 
 HESTIA = "/usr/local/hestia"
@@ -100,20 +99,6 @@ def log(msg):
     except OSError:
         pass
     print(line)
-
-
-def notify_panel(severity, msg):
-    """v-log-action + unified Autopilot notification (email/webhook/panel); best-effort."""
-    level_map = {"Error": "critical", "Warning": "high", "Info": "info"}
-    ap_level = level_map.get(severity, "warning")
-    for cmd in (
-        [os.path.join(HESTIA, "bin", "v-log-action"), "system", severity, "Security", msg],
-        [os.path.join(HESTIA, "bin", "v-autopilot"), "notify", ap_level, "Nexvia DDoS Shield", msg, "--tag", "ddos"],
-    ):
-        try:
-            subprocess.run(cmd, timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
 
 
 def load_state():
@@ -429,7 +414,7 @@ def cf_set_level(zone_id, level):
     return cf_request("PATCH", "/zones/%s/settings/security_level" % zone_id, {"value": level})
 
 
-def engage(state, target_domains=None):
+def engage(state, target_domains=None, persist=False):
     zones = cf_zones()
     # Targeted zone selection: if a single/subset of domains accounts for >=65% of traffic,
     # only escalate matching Cloudflare zone(s) instead of impacting unrelated sites.
@@ -453,6 +438,9 @@ def engage(state, target_domains=None):
                 continue
             if zid not in prev:
                 prev[zid] = cur
+                state["prev_levels"] = prev
+                if persist:
+                    save_state(state)
             cf_set_level(zid, "under_attack")
             changed.append(zname)
         except Exception as e:
@@ -463,33 +451,52 @@ def engage(state, target_domains=None):
     return changed, kept, failed
 
 
-def engage_local_fallback(m):
-    """Fallback mitigation when CF_API_TOKEN is unavailable: ban dominant offending IP."""
-    top_ip = m.get("top_client")
-    if top_ip and m.get("top_share", 0) >= 0.45 and m.get("req", 0) >= 80:
-        try:
-            subprocess.run(
-                [os.path.join(HESTIA, "bin", "v-add-firewall-ban"), top_ip, "WEB"],
-                timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-            return [f"local-ban:{top_ip}"]
-        except Exception:
-            pass
+def engage_local_fallback(state, metrics):
+    """Track only bans applied by this guard, so they can be reverted."""
+    ip = metrics.get("top_client")
+    if not ip or metrics.get("top_share", 0) < 0.45 or metrics.get("req", 0) < 80:
+        return []
+    banlist = os.path.join(HESTIA, "data", "firewall", "banlist.conf")
+    try:
+        if os.path.exists(banlist):
+            with open(banlist) as source:
+                if any(line.startswith(f"IP='{ip}' CHAIN='WEB' ") for line in source):
+                    return []
+        result = subprocess.run(
+            [os.path.join(HESTIA, "bin", "v-add-firewall-ban"), ip, "WEB"],
+            timeout=20, capture_output=True, text=True,
+        )
+        if result.returncode == 0 and "BAN_ACTIVE" in result.stdout.splitlines():
+            state["local_ip"] = ip
+            return [ip]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     return []
 
 
 def release(state):
     prev = state.get("prev_levels") or {}
     restored, failed = [], 0
-    for zid, zname in cf_zones():
+    for zid, target in list(prev.items()):
         try:
-            target = prev.get(zid, "medium")
-            cf_set_level(zid, target)
-            restored.append("%s→%s" % (zname, target))
+            # Preserve any levels changed independently since activation.
+            if cf_get_level(zid) == "under_attack":
+                cf_set_level(zid, target)
+            restored.append(zid)
+            del prev[zid]
         except Exception as e:
             failed += 1
-            log("ERROR: geri yükleme başarısız %s: %s" % (zname, e))
-    state["prev_levels"] = {}
+            log("ERROR: geri yükleme başarısız %s: %s" % (zid, e))
+    state["prev_levels"] = prev
+    if state.get("local_ip"):
+        try:
+            subprocess.run(
+                [os.path.join(HESTIA, "bin", "v-delete-firewall-ban"), state["local_ip"], "WEB"],
+                timeout=20, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            restored.append(state.pop("local_ip"))
+        except (OSError, subprocess.SubprocessError):
+            failed += 1
     return restored, failed
 
 
@@ -497,7 +504,7 @@ def release(state):
 # Main decision loop
 # ----------------------------------------------------------------------------
 
-def run(once=True, dry=False, target_zone=None):
+def run(once=True, dry=False, target_zone=None, return_to_auto=False, retry_apply=False):
     state = load_state()
     m = collect_nginx()
     s = collect_system()
@@ -520,7 +527,7 @@ def run(once=True, dry=False, target_zone=None):
         want = "calm"
     else:
         want = "attack" if score >= ATTACK_ON or s["syn_recv"] >= 1000 else "calm"
-        if want == "calm" and mode == "attack":
+        if want == "calm" and mode == "attack" and not return_to_auto:
             # hysteretic release: score must stay under ATTACK_OFF for
             # RELEASE_MIN, and the attack mode must have lasted STAY_MIN
             if score >= ATTACK_OFF:
@@ -540,57 +547,43 @@ def run(once=True, dry=False, target_zone=None):
             target_domains = [top_dom]
 
     if not dry:
-        if want == "attack" and mode == "calm":
-            log("SALDIRI TESPİTİ (skor %.0f): %s" % (score, "; ".join(reasons) or "acil"))
-            if _ap_set_attack_lock:
-                try:
-                    lock_target = target_domains[0] if target_domains and len(target_domains) == 1 else "*"
-                    _ap_set_attack_lock(lock_target, score, "; ".join(reasons) or "DDoS pressure")
-                except Exception:
-                    pass
+        if want == "attack" and (mode == "calm" or (retry_apply and state.get("outcome") == "partial")):
             try:
                 if cf_token():
-                    changed, kept, failed = engage(state, target_domains=target_domains)
+                    changed, kept, failed = engage(state, target_domains=target_domains, persist=True)
+                    local = []
                 else:
-                    changed = engage_local_fallback(m)
-                    kept, failed = [], 0
-                if not changed and not kept:
-                    # API rejected every zone (e.g. missing "Zone Settings:
-                    # Edit" permission) — do NOT fake an attack state.
-                    if now - state.get("last_perm_warn", 0) > 3600:
-                        state["last_perm_warn"] = now
-                        notify_panel("Error", "DDoS guard: Cloudflare API under_attack "
-                                     "uygulayamadı (skor %.0f). Token'a 'Zone → Zone Settings → Edit' "
-                                     "izni gerekiyor." % score)
-                    log("CRITICAL: hiçbir zone'a under_attack uygulanamadı — CF token iznini kontrol et")
+                    changed, kept, failed = [], [], 0
+                    local = engage_local_fallback(state, m)
+                state["cloudflare_zones"] = len(changed) + len(kept)
+                state["failed_zones"] = failed
+                if changed or kept or local or state.get("local_ip"):
+                    state.update({"mode": "attack", "since": now, "last_reasons": reasons,
+                                  "target_domains": target_domains or [],
+                                  "outcome": "partial" if failed else "applied"})
+                    calm_since = None
+                    log("DDoS protection applied: %d Cloudflare zones, %d local bans, %d failed zones"
+                        % (len(changed) + len(kept), len(local), failed))
                 else:
-                    state.update({"mode": "attack", "since": now, "calm_since": None,
-                                  "last_score": round(score, 1), "last_reasons": reasons,
-                                  "target_domains": target_domains or []})
-                    notify_panel("Warning", "DDoS guard: Under Attack modu AÇILDI "
-                                 "(skor %.0f — %s). Etkilenen: %s%s" %
-                                 (score, "; ".join(reasons) or "acil",
-                                  ", ".join(changed + kept) or "?",
-                                  " (%d zone başarısız)" % failed if failed else ""))
+                    state["outcome"] = "apply_failed" if failed else "no_mitigation"
+                    log("No DDoS protection applied")
             except Exception as e:
+                state["outcome"] = "apply_failed"
                 log("ERROR: engage başarısız: %s" % e)
-        elif want == "calm" and mode == "attack":
-            log("Sakinleşme doğrulandı (skor %.0f) — Under Attack kapatılıyor" % score)
-            if _ap_clear_attack_lock:
-                try:
-                    _ap_clear_attack_lock()
-                except Exception:
-                    pass
-            try:
-                restored, failed = release(state) if cf_token() else (["local-mode"], 0)
-                state.update({"mode": "calm", "since": now, "calm_since": None,
-                              "last_score": round(score, 1), "target_domains": []})
-                notify_panel("Info", "DDoS guard: saldırı geçti, güvenlik seviyeleri "
-                             "geri yüklendi (skor %.0f). %s%s" %
-                             (score, ", ".join(restored) or "-",
-                              " (%d zone başarısız!)" % failed if failed else ""))
-            except Exception as e:
-                log("ERROR: release başarısız: %s" % e)
+        elif want == "calm" and (mode == "attack" or state.get("prev_levels") or state.get("local_ip")):
+            restored, failed = release(state)
+            state["outcome"] = "restore_failed" if failed else "restored"
+            state["failed_zones"] = failed
+            state["cloudflare_zones"] = len(state.get("prev_levels") or {})
+            if not failed:
+                state.update({"mode": "calm", "since": now, "target_domains": []})
+                calm_since = None
+                if _ap_clear_attack_lock:
+                    try:
+                        _ap_clear_attack_lock()
+                    except Exception:
+                        pass
+            log("DDoS restore: %d restored, %d failed" % (len(restored), failed))
         else:
             # hold: maintain the calm counter for the attack-mode release timer
             if mode == "attack":
@@ -610,7 +603,8 @@ def run(once=True, dry=False, target_zone=None):
             "rt_med": m["rt_med"], "err_rate": round(m["err_rate"], 3),
             "syn_recv": s["syn_recv"], "load1": s["load1"], "score": round(score, 1),
         })
-    return {"score": round(score, 1), "mode": state.get("mode", "?"), "want": want,
+    return {"score": round(score, 1), "mode": state.get("mode", "calm"), "want": want,
+            "forced": forced, "outcome": state.get("outcome"), "cloudflare_zones": state.get("cloudflare_zones"),
             "reasons": reasons, "metrics": m, "system": s, "base": base}
 
 
@@ -723,21 +717,29 @@ def main():
     if arg == "--json":
         print(json.dumps(run(dry=True, target_zone=target_zone), ensure_ascii=False))
         return
-    if arg in ("--force-on", "--force-off", "--auto"):
+    os.makedirs(GOV_DIR, exist_ok=True)
+    with open(os.path.join(GOV_DIR, ".ddos-guard.lock"), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(json.dumps({"busy": True}))
+            return 75
         state = load_state()
-        if arg == "--auto":
-            state["forced"] = None
-            log("Manuel mod kaldırıldı, otomatik karar devam ediyor.")
-        else:
-            state["forced"] = "on" if arg == "--force-on" else "off"
+        was_forced = bool(state.get("forced"))
+        if arg in ("--force-on", "--force-off", "--auto") and not dry:
+            state["forced"] = {"--force-on": "on", "--force-off": "off", "--auto": None}[arg]
             state["forced_at"] = int(time.time())
-            log("Manuel mod: %s" % state["forced"])
-        state["updated"] = int(time.time())
-        save_state(state)
-        run(dry=dry, target_zone=target_zone)  # apply immediately
-        return
-    run(dry=dry, target_zone=target_zone)
+            if arg == "--force-off" and state.get("mode") != "attack" and not state.get("prev_levels"):
+                state["outcome"] = "restored"
+            save_state(state)
+        result = run(
+            dry=dry, target_zone=target_zone,
+            return_to_auto=arg == "--auto" and was_forced,
+            retry_apply=arg == "--force-on",
+        )
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

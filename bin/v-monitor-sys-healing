@@ -207,7 +207,7 @@ log_healing_event() {
 	local email_body="NexviaCP AI Self-Healing Engine detected an incident with $service. Root Cause: $diagnosis. Action: $action_taken. Current Status: $status."
 
 	# Dispatch rich HTML email notification
-	if [ -x "$BIN/v-send-sys-notification" ]; then
+	if [ "$status" != "OBSERVED" ] && [ -x "$BIN/v-send-sys-notification" ]; then
 		$BIN/v-send-sys-notification "$email_subject" "$email_body" "$level" "" "healing" "$extra_json" > /dev/null 2>&1 || true
 	fi
 

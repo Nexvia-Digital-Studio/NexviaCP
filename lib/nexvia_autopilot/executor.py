@@ -84,6 +84,7 @@ def notify_unified(
     event_tag: str = "autopilot",
     extra: Optional[Dict[str, Any]] = None,
     dry_run: bool = False,
+    email: bool = True,
 ) -> Dict[str, Any]:
     """Send notifications through all configured channels respecting policy severity floor."""
     pol = load_policy()
@@ -95,28 +96,29 @@ def notify_unified(
     results: Dict[str, Any] = {"sent": True, "channels": {}}
     # 1. External chat/webhook channels (Telegram/Discord/Slack/Webhook)
     rc_ch, out_ch = _run_cmd(
-        [_hestia_bin("v-notify-sys-channel"), event_tag, title, message],
+        [_hestia_bin("v-notify-sys-channel"), message, "all", title],
         timeout=20,
         dry_run=dry_run,
     )
     results["channels"]["webhook_chat"] = {"rc": rc_ch, "output": out_ch[:200]}
 
     # 2. System email mailer
-    email_level = "critical" if lvl in ("critical", "high") else ("warning" if lvl in ("warning", "medium") else "info")
-    rc_em, out_em = _run_cmd(
-        [
-            _hestia_bin("v-send-sys-notification"),
-            title,
-            message,
-            email_level,
-            "",
-            event_tag,
-            json.dumps(extra or {}, ensure_ascii=False),
-        ],
-        timeout=25,
-        dry_run=dry_run,
-    )
-    results["channels"]["email"] = {"rc": rc_em, "output": out_em[:200]}
+    if email:
+        email_level = "critical" if lvl in ("critical", "high") else ("warning" if lvl in ("warning", "medium") else "info")
+        rc_em, out_em = _run_cmd(
+            [
+                _hestia_bin("v-send-sys-notification"),
+                title,
+                message,
+                email_level,
+                "",
+                event_tag,
+                json.dumps(extra or {}, ensure_ascii=False),
+            ],
+            timeout=25,
+            dry_run=dry_run,
+        )
+        results["channels"]["email"] = {"rc": rc_em, "output": out_em[:200]}
 
     # 3. Panel bell notification for admin
     panel_type = "error" if lvl in ("critical", "high") else ("warning" if lvl in ("warning", "medium") else "info")
@@ -371,7 +373,7 @@ def dispatch_action(
         rollback_spec=rollback_spec if status == "applied" else None,
         output=out,
     )
-    if status in ("applied", "failed"):
+    if status in ("applied", "failed") and action_type != "firewall_ban":
         notify_unified(
             level="high" if status == "failed" else severity,
             title=f"[Autopilot:{module}] {title}",

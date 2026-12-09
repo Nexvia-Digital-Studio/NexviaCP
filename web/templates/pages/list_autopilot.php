@@ -60,6 +60,42 @@ $sev_tone = static function (string $s): string {
 <div class="container nx-ap-root">
 	<?php show_alert_message($_SESSION); ?>
 
+	<?php if (!empty($ap["jobs"])): ?>
+		<?php
+		$job_names = [
+			"cycle" => __tr("Autopilot cycle", "Otopilot döngüsü"),
+			"aide_setup" => __tr("AIDE install", "AIDE kurulumu"),
+			"aide_check" => __tr("AIDE check", "AIDE kontrolü"),
+			"aide_rebaseline" => __tr("AIDE baseline rebuild", "AIDE referans yenileme"),
+			"cve" => __tr("CVE scan", "CVE taraması"),
+			"maintenance" => __tr("Maintenance", "Sistem bakımı"),
+		];
+		$job_statuses = [
+			"queued" => __tr("Queued", "Sırada"),
+			"running" => __tr("In progress", "Sürüyor"),
+			"completed" => __tr("Completed", "Tamamlandı"),
+			"failed" => __tr("Failed", "Başarısız"),
+			"timed_out" => __tr("Timed out", "Zaman aşımı"),
+			"partial" => __tr("Some checks failed", "Bazı kontroller başarısız"),
+			"disabled" => __tr("Autopilot is paused", "Otopilot duraklatılmış"),
+			"skipped" => __tr("Another operation was already running", "Aynı türden başka bir işlem sürüyordu"),
+		];
+		?>
+		<details class="nx-ap-card" open>
+			<summary><strong><?= __tr("Recent operations", "Son işlemler") ?></strong></summary>
+			<ul>
+				<?php foreach ($ap["jobs"] as $job): ?>
+					<li>
+						<?= htmlspecialchars($job_names[$job["name"]] ?? $job["name"]) ?>
+						· <strong><?= htmlspecialchars($job_statuses[$job["status"]] ?? $job["status"]) ?></strong>
+						· <?= (new DateTimeImmutable("@" . (int) ($job["finished_at"] ?? $job["started_at"])))->setTimezone(new DateTimeZone("Europe/Istanbul"))->format("d.m H:i") ?>
+					</li>
+				<?php endforeach; ?>
+			</ul>
+			<a href="/list/autopilot/?tab=<?= rawurlencode($active_tab) ?><?= $active_tab === "analytics" ? "&amp;domain=" . rawurlencode($analytics_domain) . "&amp;period=" . rawurlencode($analytics_period) : "" ?>"><?= __tr("Refresh status", "Durumu yenile") ?></a>
+		</details>
+	<?php endif; ?>
+
 	<!-- Single-row accessible navigation strip (page navigation per Modern Web Guidance) -->
 	<nav class="nx-ap-tabs" aria-label="<?= htmlspecialchars(__tr("Autopilot sections", "Otopilot bölümleri")) ?>">
 		<?php
@@ -439,7 +475,10 @@ $sev_tone = static function (string $s): string {
 		<div class="nx-ap-two-col">
 			<section class="nx-ap-card">
 				<div class="nx-ap-sec-head">
-					<h2><i class="fas fa-user-shield"></i> <?= __tr("Top Client & Offending IPs", "En Yoğun & Saldırgan IP'ler") ?></h2>
+					<div>
+						<h2><i class="fas fa-user-shield"></i> <?= __tr("Top Client & Offending IPs", "En Yoğun & Saldırgan IP'ler") ?></h2>
+						<p><?= __tr("Counts show past requests. The firewall rule applies to direct IPv4 web connections; Cloudflare-proxied traffic is evaluated at Cloudflare.", "Sayılar geçmiş istekleri gösterir. Kural doğrudan IPv4 web bağlantılarına uygulanır. Cloudflare üzerinden gelen trafik Cloudflare'de değerlendirilir.") ?></p>
+					</div>
 				</div>
 				<div class="nx-ap-table-wrap" tabindex="0" role="region" aria-label="<?= htmlspecialchars(__tr("Top IPs", "En yoğun IP'ler")) ?>">
 					<table class="nx-ap-table">
@@ -455,7 +494,10 @@ $sev_tone = static function (string $s): string {
 						<tbody>
 							<?php if (empty($top_ips)): ?>
 								<tr><td colspan="5" class="nx-ap-empty"><?= __tr("No IP telemetry in this window.", "Bu aralıkta IP kaydı yok.") ?></td></tr>
-							<?php else: foreach ($top_ips as $tip): ?>
+							<?php else: foreach ($top_ips as $tip):
+								$ban_status = $tip["web_ban"] ?? "unavailable";
+								$is_banned = $ban_status === "active";
+							?>
 								<tr>
 									<th>
 										<code><?= htmlspecialchars((string) $tip["ip"]) ?></code>
@@ -468,15 +510,26 @@ $sev_tone = static function (string $s): string {
 									<td><span class="nx-ap-badge nx-ap-badge--<?= (int) $tip["blocked"] > 0 ? "crit" : "muted" ?>"><?= (int) $tip["blocked"] ?></span></td>
 									<td><?= (int) $tip["err_5xx"] ?></td>
 									<td>
+										<?php if ($is_banned): ?>
+											<span class="nx-ap-badge nx-ap-badge--crit"><?= __tr("Web rule active", "Web engeli aktif") ?></span>
+										<?php elseif ($ban_status === "range"): ?>
+											<span class="nx-ap-badge nx-ap-badge--crit"><?= __tr("IP range blocked", "IP aralığı engelli") ?></span>
+										<?php elseif ($ban_status === "unsupported"): ?>
+											<small><?= __tr("IPv6 rule unavailable", "IPv6 kuralı yok") ?></small>
+										<?php elseif ($ban_status === "unavailable"): ?>
+											<small><?= __tr("Firewall state unavailable", "Firewall durumu okunamadı") ?></small>
+										<?php endif; ?>
+										<?php if (in_array($ban_status, ["active", "clear"], true)): ?>
 										<form method="post" action="/list/autopilot/?tab=analytics">
 											<input type="hidden" name="token" value="<?= htmlspecialchars($token) ?>">
-											<input type="hidden" name="ap_action" value="ban_ip_quick">
+											<input type="hidden" name="ap_action" value="<?= $is_banned ? "unban_ip_quick" : "ban_ip_quick" ?>">
 											<input type="hidden" name="ban_ip" value="<?= htmlspecialchars((string) $tip["ip"]) ?>">
 											<input type="hidden" name="ban_chain" value="WEB">
 											<input type="hidden" name="analytics_domain" value="<?= htmlspecialchars($cur_dom) ?>">
 											<input type="hidden" name="analytics_period" value="<?= htmlspecialchars($cur_per) ?>">
-											<button type="submit" class="button button-secondary nx-ap-btn-xs"><?= __tr("Ban IP", "Yasakla") ?></button>
+											<button type="submit" class="button button-secondary nx-ap-btn-xs"><?= $is_banned ? __tr("Remove Web Block", "Engeli Kaldır") : __tr("Ban IP", "Yasakla") ?></button>
 										</form>
+										<?php endif; ?>
 									</td>
 								</tr>
 							<?php endforeach; endif; ?>
@@ -675,6 +728,23 @@ $sev_tone = static function (string $s): string {
 		<!-- ==================== TAB 2: AUTO-SECURITY ==================== -->
 		<?php
 		$ddos = $subs["ddos"] ?? [];
+		$ddos_forced = $ddos["forced"] ?? null;
+		$ddos_active = !empty($ddos["active_attack"]);
+		$ddos_modes = [
+			"on" => __tr("Manual · Attack mode", "Manuel · Saldırı modu"),
+			"off" => __tr("Manual · Off", "Manuel · Kapalı"),
+		];
+		$ddos_outcomes = [
+			"applied" => __tr("Protection applied.", "Koruma uygulandı."),
+			"partial" => __tr("Protection applied to some zones. Other zones could not be updated.", "Koruma bazı bölgelere uygulandı. Diğer bölgeler güncellenemedi."),
+			"apply_failed" => __tr("The protection attempt failed.", "Koruma uygulanamadı."),
+			"no_mitigation" => __tr("No Cloudflare zone or qualifying local rule was available.", "Uygun Cloudflare bölgesi veya yerel engelleme koşulu bulunamadı."),
+			"restored" => __tr("Guard-managed protection was released.", "Kalkanın uyguladığı koruma kaldırıldı."),
+			"restore_failed" => __tr("Some protections could not be released. The guard will retry.", "Bazı korumalar kaldırılamadı. Kalkan yeniden deneyecek."),
+		];
+		$measurement = !empty($ddos["updated_at"]) && is_numeric($ddos["updated_at"])
+			? (new DateTimeImmutable("@" . (int) $ddos["updated_at"]))->setTimezone(new DateTimeZone("Europe/Istanbul"))->format("d.m.Y H:i")
+			: null;
 		$aide = $subs["aide"] ?? [];
 		$cves = $subs["cves"] ?? [];
 		$sec_domains = $security_data["domains"] ?? [];
@@ -686,25 +756,45 @@ $sev_tone = static function (string $s): string {
 				<div class="nx-ap-sec-head">
 					<div>
 						<h2><i class="fas fa-bolt"></i> <?= __tr("Adaptive DDoS Shield", "Adaptif DDoS Kalkanı") ?></h2>
-						<p><?= __tr("Targeted Cloudflare Under Attack + local firewall fallback, TZ-aware log tailer & Linux PSI.", "Hedefli Cloudflare Under Attack + lokal firewall yedek koruması, saat dilimi uyumlu tarayıcı ve PSI.") ?></p>
+						<p><?= __tr("Applies Cloudflare Under Attack or a local firewall rule when available.", "Uygun olduğunda Cloudflare saldırı koruması veya yerel güvenlik duvarı kuralı uygular.") ?></p>
 					</div>
-					<span class="nx-ap-badge nx-ap-badge--<?= !empty($ddos["active_attack"]) ? "crit" : "ok" ?>">
-						<?= htmlspecialchars(strtoupper((string) ($ddos["mode"] ?? "CALM"))) ?> (<?= number_format((float) ($ddos["score"] ?? 0), 1) ?>/100)
+					<span class="nx-ap-badge nx-ap-badge--<?= $ddos_active ? "warn" : "muted" ?>">
+						<?= htmlspecialchars($ddos_modes[$ddos_forced ?? ""] ?? __tr("Automatic", "Otomatik")) ?>
 					</span>
 				</div>
+				<p>
+					<strong><?= $ddos_active ? __tr("Protection applied", "Koruma uygulanıyor") : __tr("No active mitigation", "Uygulanmış koruma yok") ?></strong>
+					<?php if (isset($ddos_outcomes[$ddos["outcome"] ?? ""])): ?>
+						· <?= htmlspecialchars($ddos_outcomes[$ddos["outcome"]]) ?>
+					<?php endif; ?>
+				</p>
+				<p>
+					<?= __tr("Traffic score", "Trafik skoru") ?> <strong><?= $measurement ? number_format((float) $ddos["score"], 1) . "/100" : "–" ?></strong>
+					<?php if ($measurement): ?> · <?= __tr("Last measured", "Son ölçüm") ?> <?= htmlspecialchars($measurement) ?><?php endif; ?>
+					<?php if (!empty($ddos["forced_until"])): ?>
+						· <?= __tr("Manual until", "Manuel mod bitişi") ?> <?= (new DateTimeImmutable("@" . (int) $ddos["forced_until"]))->setTimezone(new DateTimeZone("Europe/Istanbul"))->format("d.m.Y H:i") ?>
+					<?php endif; ?>
+				</p>
 				<div class="nx-ap-meta-row">
 					<span><?= __tr("1m Reqs:", "1dk İstek:") ?> <strong><?= (int) ($ddos["signals"]["req_1m"] ?? 0) ?></strong></span>
 					<span>SYN_RECV: <strong><?= (int) ($ddos["signals"]["syn_recv"] ?? 0) ?></strong></span>
 					<span>PSI CPU: <strong><?= number_format((float) ($ddos["signals"]["psi_cpu"] ?? 0), 1) ?>%</strong></span>
-					<span><?= __tr("CF Zones:", "CF Zone:") ?> <strong><?= (int) ($ddos["zones_protected"] ?? 0) ?></strong></span>
+					<span><?= __tr("Cloudflare zones:", "Cloudflare bölgesi:") ?> <strong><?= (int) ($ddos["zones_protected"] ?? 0) ?></strong></span>
+					<?php if (!empty($ddos["failed_zones"])): ?><span><?= __tr("Failed:", "Başarısız:") ?> <strong><?= (int) $ddos["failed_zones"] ?></strong></span><?php endif; ?>
+					<?php if (!empty($ddos["local_protection"])): ?><span><?= __tr("Local firewall rule active", "Yerel firewall kuralı aktif") ?></span><?php endif; ?>
 				</div>
 				<div class="nx-ap-btn-row">
-					<?php foreach (["run" => __tr("Measure Now", "Şimdi Ölç"), "force-on" => __tr("Under Attack ON", "Saldırı Modu AÇ"), "force-off" => __tr("Force OFF", "Kapat"), "auto" => __tr("Return Auto", "Otomatiğe Dön")] as $dm => $dl): ?>
+					<?php foreach (["run" => __tr("Measure Now", "Şimdi Ölç"), "force-on" => __tr("Enable Attack Mode", "Saldırı Modunu Aç"), "force-off" => __tr("Turn Protection Off", "Korumayı Kapat"), "auto" => __tr("Return to Automatic", "Otomatiğe Dön")] as $dm => $dl):
+						$current = ($ddos_forced === "on" && $dm === "force-on")
+							|| ($ddos_forced === "off" && $dm === "force-off")
+							|| ($ddos_forced === null && $dm === "auto");
+						$retry = in_array($ddos["outcome"] ?? "", ["apply_failed", "no_mitigation", "partial", "restore_failed"], true);
+					?>
 						<form method="post" action="/list/autopilot/?tab=security">
 							<input type="hidden" name="token" value="<?= htmlspecialchars($token) ?>">
 							<input type="hidden" name="ap_action" value="ddos_control">
 							<input type="hidden" name="ddos_mode" value="<?= $dm ?>">
-							<button type="submit" class="button <?= $dm === "force-on" ? "button-danger" : "button-secondary" ?> nx-ap-btn-xs"><?= htmlspecialchars($dl) ?></button>
+							<button type="submit" class="button <?= $dm === "force-on" ? "button-danger" : "button-secondary" ?> nx-ap-btn-xs" <?= $current && !$retry ? "disabled" : "" ?>><?= htmlspecialchars($current && !$retry ? __tr("Selected", "Seçili") . " · " . $dl : $dl) ?></button>
 						</form>
 					<?php endforeach; ?>
 				</div>
@@ -722,20 +812,27 @@ $sev_tone = static function (string $s): string {
 				$aide_st = strtolower((string) ($aide["status"] ?? "unconfigured"));
 				$aide_labels = [
 					"unconfigured" => __tr("NOT INSTALLED", "KURULU DEĞİL"),
-					"initializing" => __tr("INDEXING IN PROGRESS...", "HAZIRLANIYOR (TARANIYOR)..."),
+					"initializing" => !empty($aide["db_ready"])
+						? __tr("CHECK IN PROGRESS", "KONTROL SÜRÜYOR")
+						: __tr("BUILDING BASELINE", "REFERANS OLUŞTURULUYOR"),
 					"baseline_ready" => __tr("BASELINE READY", "TEMEL HAZIR"),
 					"pending_init" => __tr("PENDING INIT", "İLK KURULUM BEKLİYOR"),
 					"clean" => __tr("CLEAN", "TEMİZ"),
 					"ok" => __tr("CLEAN", "TEMİZ"),
 					"changed" => __tr("DRIFT DETECTED", "DEĞİŞİKLİK TESPİT EDİLDİ"),
+					"changes" => __tr("DRIFT DETECTED", "DEĞİŞİKLİK TESPİT EDİLDİ"),
+					"error" => __tr("CHECK FAILED", "KONTROL BAŞARISIZ"),
+					"timeout" => __tr("CHECK TIMED OUT", "KONTROL ZAMAN AŞIMINA UĞRADI"),
 				];
 				$aide_label = $aide_labels[$aide_st] ?? strtoupper($aide_st);
 				?>
 				<div class="nx-ap-meta-row">
 					<span>AIDE: <strong><?= htmlspecialchars($aide_label) ?></strong></span>
 					<span><?= __tr("Drift:", "Sapma:") ?> <strong>+<?= (int) ($aide["added"] ?? 0) ?> / ~<?= (int) ($aide["changed"] ?? 0) ?> / -<?= (int) ($aide["removed"] ?? 0) ?></strong></span>
-					<span><?= __tr("OS Security Updates:", "OS Güvenlik Yaması:") ?> <strong><?= (int) ($cves["security_updates_count"] ?? 0) ?></strong></span>
-					<span><?= __tr("Vulnerable PHP:", "Açıklı PHP:") ?> <strong><?= (int) ($cves["php_vulnerable_count"] ?? 0) ?></strong></span>
+					<?php if (!empty($aide["checked_at"])): ?><span><?= __tr("Last AIDE check:", "Son AIDE kontrolü:") ?> <strong><?= htmlspecialchars($aide["checked_at"]) ?></strong></span><?php endif; ?>
+					<span><?= __tr("OS Security Updates:", "OS Güvenlik Yaması:") ?> <strong><?= empty($cves["checked_at"]) ? "–" : (int) ($cves["security_updates_count"] ?? 0) ?></strong></span>
+					<span><?= __tr("Vulnerable PHP:", "Açıklı PHP:") ?> <strong><?= empty($cves["php_audit_known"]) ? "–" : (int) ($cves["php_vulnerable_count"] ?? 0) ?></strong></span>
+					<?php if (!empty($cves["checked_at"])): ?><span><?= __tr("Last CVE scan:", "Son CVE taraması:") ?> <strong><?= htmlspecialchars($cves["checked_at"]) ?></strong></span><?php endif; ?>
 				</div>
 				<div class="nx-ap-btn-row">
 					<form method="post" action="/list/autopilot/?tab=security">

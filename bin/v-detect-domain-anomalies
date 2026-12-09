@@ -249,6 +249,8 @@ for field, label_tr, label_en in check_fields:
             break
 
     if existing_alert is not None:
+        if severity == 'critical' and existing_alert.get('severity') != 'critical':
+            print(f"ANOMALY|{severity_icon}|{domain}|{label_tr}|{direction_tr}|{severity_tr}|Beklenen: {mean:.1f} → Gerçek: {current_val:.1f} (Z={z_score:.1f})")
         existing_alert['last_seen'] = now_iso
         existing_alert['occurrences'] = existing_alert.get('occurrences', 1) + 1
         existing_alert['current_value'] = round(current_val, 2)
@@ -392,11 +394,11 @@ process_domain() {
 		local clean_summary
 		clean_summary=$(printf '%s' "$anomaly_output" | sed 's/ANOMALY|//g' | sed 's/|/ | /g' | head -5)
 		local sev="warning"
-		echo "$anomaly_output" | grep -qi "KRİTİK\|CRITICAL" && sev="critical"
+		printf '%s\n' "$anomaly_output" | awk -F '|' '$6 == "KRİTİK" || $6 == "CRITICAL" { found = 1 } END { exit !found }' && sev="critical"
 
 		if [ -x "$HESTIA/bin/v-autopilot" ]; then
 			"$HESTIA/bin/v-autopilot" notify "$sev" "Domain Anomaly: $domain" "$clean_summary" --tag "anomalies" > /dev/null 2>&1 || true
-		else
+		elif [ "$sev" = "critical" ]; then
 			send_anomaly_email "$domain" "$anomaly_output"
 			if [ -x "$HESTIA/bin/v-notify-sys-channel" ] && ls "$HESTIA/data/notify-channels/"*.conf > /dev/null 2>&1; then
 				notify_msg="Anomaly detected on $domain ($(hostname -f 2> /dev/null || hostname))

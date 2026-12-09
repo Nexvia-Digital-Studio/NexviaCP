@@ -47,6 +47,12 @@ DATA_DIR="$HESTIA/data/aide"
 # Perform verification if read-only mode is enabled
 check_hestia_demo_mode
 
+exec 9> /run/lock/nexvia-aide.lock
+if ! flock -n 9 || pgrep -x aide > /dev/null; then
+	echo "AIDE operation already in progress."
+	exit 75
+fi
+
 # Validate argument
 if [ -n "$arg1" ] && [ "$arg1" != "--remove" ] && [ "$arg1" != "reinit" ]; then
 	echo "Usage: v-add-sys-aide [--remove|reinit]"
@@ -199,4 +205,4 @@ fi
 $BIN/v-log-action "system" "Info" "Security" "AIDE integrity monitoring enabled ($deployed, daily check at 03:40)."
 log_event "$OK" "$ARGUMENTS"
 
-exit
+exit "${aideinit_rc:-1}"

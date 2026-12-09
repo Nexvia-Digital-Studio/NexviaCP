@@ -45,46 +45,53 @@ check_hestia_demo_mode
 # Self heal iptables links
 heal_iptables_links
 
-# Checking server ip
-if [ -e "$HESTIA/data/ips/$ipv4_cidr" ] || [ "$ipv4_cidr" = '127.0.0.1' ]; then
-	exit
+# Reject protected addresses explicitly so callers can report why no rule was added.
+if [ -e "$HESTIA/data/ips/$ipv4_cidr" ] || [[ "$ipv4_cidr" == 127.* ]]; then
+	echo "This address belongs to the server or loopback."
+	exit "$E_FORBIDEN"
 fi
 
-# Checking ip exclusions
 excludes="$HESTIA/data/firewall/excludes.conf"
-check_excludes=$(grep "^$ipv4_cidr$" $excludes 2> /dev/null)
-if [ -n "$check_excludes" ]; then
-	exit
+if grep -qxF "$ipv4_cidr" "$excludes" "$HESTIA/data/security/global_whitelist.conf" 2> /dev/null; then
+	echo "This address is excluded from firewall bans."
+	exit "$E_FORBIDEN"
 fi
 
-# Checking ip in banlist
 conf="$HESTIA/data/firewall/banlist.conf"
-check_ip=$(grep "IP='$ipv4_cidr' CHAIN='$chain'" $conf 2> /dev/null)
-if [ -n "$check_ip" ]; then
-	exit
+exec 9> "$HESTIA/data/firewall/.banlist.lock"
+flock -x 9 || exit 1
+
+rule="IP='$ipv4_cidr' CHAIN='$chain'"
+recorded=false
+grep -qF "$rule " "$conf" 2> /dev/null && recorded=true
+
+if ! "$iptables" -w 5 -S "fail2ban-$chain" > /dev/null 2>&1; then
+	"$BIN/v-add-firewall-chain" "$chain" || exit $?
+fi
+if ! "$iptables" -w 5 -S INPUT | grep -qE -- " -j fail2ban-$chain$"; then
+	echo "Firewall chain $chain is not connected to INPUT."
+	exit 1
 fi
 
-# Adding chain
-$BIN/v-add-firewall-chain $chain
+inserted=false
+if ! "$iptables" -w 5 -C "fail2ban-$chain" -s "$ipv4_cidr" -j DROP 2> /dev/null; then
+	"$iptables" -w 5 -I "fail2ban-$chain" 1 -s "$ipv4_cidr" -j DROP || exit $?
+	inserted=true
+fi
 
-# Generating timestamp
-time_n_date=$(date +'%T %F')
-time=$(echo "$time_n_date" | cut -f 1 -d \ )
-date=$(echo "$time_n_date" | cut -f 2 -d \ )
+if ! "$recorded"; then
+	read -r time date < <(date +'%T %F')
+	if ! printf "%s TIME='%s' DATE='%s'\n" "$rule" "$time" "$date" >> "$conf"; then
+		"$inserted" && "$iptables" -w 5 -D "fail2ban-$chain" -s "$ipv4_cidr" -j DROP
+		exit 1
+	fi
+	chmod 660 "$conf"
+fi
+flock -u 9
 
-# Adding ip to banlist
-echo "IP='$ipv4_cidr' CHAIN='$chain' TIME='$time' DATE='$date'" >> $conf
-$iptables -I fail2ban-$chain 1 -s $ipv4_cidr \
-	-j DROP 2> /dev/null
-
-# Changing permissions
-chmod 660 $conf
-
-# Dispatch notification for security ban
-if [ "${SYS_NOTIFY_ON_SECURITY:-yes}" != "no" ] && [ "${SYS_NOTIFY_ENABLED:-yes}" != "no" ]; then
-	notif_msg="Sistem güvenlik duvarı şüpheli aktivite nedeniyle bir IP adresini engelledi.\n\nEngellenen IP: $ipv4_cidr\nServis / Zincir: $chain\nZaman: $time $date"
-	notif_extra=$(jq -nc --arg ip "$ipv4_cidr" --arg c "$chain" '{"service":$c,"status":"IP_BANNED","ip":$ip,"diagnosis":"Brute-force / malicious activity detected"}')
-	$BIN/v-send-sys-notification "[Güvenlik Uyarısı] IP Adresi Engellendi: $ipv4_cidr" "$notif_msg" "WARNING" "" "security" "$notif_extra" >/dev/null 2>&1 &
+if "$recorded" && ! "$inserted"; then
+	echo "ALREADY_BANNED"
+	exit 0
 fi
 
 #----------------------------------------------------------#
@@ -92,6 +99,7 @@ fi
 #----------------------------------------------------------#
 
 # Logging
+echo "BAN_ACTIVE"
 $BIN/v-log-action "system" "Warning" "Firewall" "Banned IP address $ipv4_cidr."
 log_event "$OK" "$ARGUMENTS"
 

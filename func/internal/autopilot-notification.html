@@ -1,0 +1,676 @@
+<!doctype html>
+<html lang="tr" xmlns="http://www.w3.org/1999/xhtml">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<meta http-equiv="X-UA-Compatible" content="IE=edge" />
+		<title>NexviaCP Otopilot — {{BASLIK}}</title>
+		<style type="text/css">
+			body,
+			table,
+			td,
+			a {
+				-webkit-text-size-adjust: 100%;
+				-ms-text-size-adjust: 100%;
+			}
+			table,
+			td {
+				mso-table-lspace: 0pt;
+				mso-table-rspace: 0pt;
+				border-collapse: collapse;
+			}
+			body {
+				margin: 0 !important;
+				padding: 0 !important;
+				width: 100% !important;
+				background-color: #f8f5f8;
+			}
+			@media only screen and (max-width: 600px) {
+				.email-container {
+					width: 100% !important;
+				}
+				.mobile-pad {
+					padding-left: 18px !important;
+					padding-right: 18px !important;
+				}
+				.stack-col {
+					display: block !important;
+					width: 100% !important;
+					padding-left: 0 !important;
+					padding-right: 0 !important;
+					padding-bottom: 12px !important;
+				}
+			}
+		</style>
+	</head>
+	<body
+		style="
+			margin: 0;
+			padding: 0;
+			background-color: #f8f5f8;
+			font-family:
+				-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto, Helvetica, Arial,
+				sans-serif;
+			color: #080808;
+		"
+	>
+		<!-- Outer Wrapper -->
+		<table
+			role="presentation"
+			width="100%"
+			cellpadding="0"
+			cellspacing="0"
+			border="0"
+			style="background-color: #f8f5f8; width: 100%"
+		>
+			<tr>
+				<td align="center" style="padding: 24px 12px">
+					<!-- Main Single-Column Card -->
+					<table
+						role="presentation"
+						class="email-container"
+						width="600"
+						cellpadding="0"
+						cellspacing="0"
+						border="0"
+						style="
+							width: 600px;
+							max-width: 600px;
+							background-color: #ffffff;
+							border-radius: 20px;
+							border: 1px solid #efeaf0;
+						"
+					>
+						<!-- Brand & Priority Header -->
+						<tr>
+							<td class="mobile-pad" style="padding: 28px 32px 16px 32px">
+								<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+									<tr>
+										<td
+											align="left"
+											valign="middle"
+											style="
+												font-family:
+													-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+													Helvetica, Arial, sans-serif;
+												font-size: 16px;
+												line-height: 22px;
+												font-weight: 700;
+												color: #080808;
+												letter-spacing: -0.3px;
+											"
+										>
+											NexviaCP Otopilot
+										</td>
+										<td
+											align="right"
+											valign="middle"
+											style="
+												font-family:
+													-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+													Helvetica, Arial, sans-serif;
+												font-size: 12px;
+												line-height: 18px;
+												font-weight: 600;
+												color: #926435;
+											"
+										>
+											<span
+												style="
+													display: inline-block;
+													width: 8px;
+													height: 8px;
+													background-color: #dc7755;
+													border-radius: 2px;
+													margin-right: 6px;
+													vertical-align: middle;
+												"
+											></span
+											>{{ONCELIK_ETIKETI}}
+										</td>
+									</tr>
+								</table>
+							</td>
+						</tr>
+
+						<!-- Metadata Row (Tür ve Saat) -->
+						<tr>
+							<td class="mobile-pad" style="padding: 0 32px 20px 32px">
+								<table
+									role="presentation"
+									width="100%"
+									cellpadding="0"
+									cellspacing="0"
+									border="0"
+									style="border-bottom: 1px solid #f0ecf0"
+								>
+									<tr>
+										<td
+											style="
+												padding-bottom: 16px;
+												font-family:
+													-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+													Helvetica, Arial, sans-serif;
+												font-size: 12px;
+												line-height: 18px;
+												color: #999999;
+											"
+										>
+											Tür: <strong style="color: #080808; font-weight: 600">{{TUR}}</strong>
+											<span style="color: #dcd6dc; padding: 0 8px">|</span>
+											Saat: <strong style="color: #080808; font-weight: 600">{{SAAT}}</strong>
+										</td>
+									</tr>
+								</table>
+							</td>
+						</tr>
+
+						<!-- Başlık ve Kısa Sonuç -->
+						<tr>
+							<td class="mobile-pad" style="padding: 4px 32px 20px 32px">
+								<h1
+									style="
+										margin: 0 0 10px 0;
+										font-family:
+											-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto, Helvetica,
+											Arial, sans-serif;
+										font-size: 24px;
+										line-height: 32px;
+										font-weight: 700;
+										color: #080808;
+										letter-spacing: -0.5px;
+									"
+								>
+									{{BASLIK}}
+								</h1>
+								<p
+									style="
+										margin: 0;
+										font-family:
+											-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto, Helvetica,
+											Arial, sans-serif;
+										font-size: 14px;
+										line-height: 22px;
+										color: #818181;
+									"
+								>
+									{{KISA_SONUC}}
+								</p>
+							</td>
+						</tr>
+
+						<!-- BEGIN_ACTION -->
+						<!-- Uygulanmış İşlem -->
+						<tr>
+							<td class="mobile-pad" style="padding: 0 32px 24px 32px">
+								<table
+									role="presentation"
+									width="100%"
+									cellpadding="0"
+									cellspacing="0"
+									border="0"
+									style="background-color: #fafafa; border-radius: 14px; border: 1px solid #f0ecf0"
+								>
+									<tr>
+										<td style="padding: 16px 18px">
+											<div
+												style="
+													font-family:
+														-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+														Helvetica, Arial, sans-serif;
+													font-size: 11px;
+													line-height: 16px;
+													font-weight: 600;
+													text-transform: uppercase;
+													letter-spacing: 0.4px;
+													color: #a8783d;
+													margin-bottom: 6px;
+												"
+											>
+												Uygulanmış İşlem
+											</div>
+											<div
+												style="
+													font-family:
+														-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+														Helvetica, Arial, sans-serif;
+													font-size: 13px;
+													line-height: 20px;
+													color: #080808;
+												"
+											>
+												{{UYGULANMIS_ISLEM}}
+											</div>
+										</td>
+									</tr>
+								</table>
+							</td>
+						</tr>
+
+						<!-- END_ACTION -->
+						<!-- BEGIN_DIGEST -->
+						<!-- Günlük Özet Alanları: IP Engelleri & İstek ve Hatalar -->
+						<tr>
+							<td class="mobile-pad" style="padding: 0 32px 12px 32px">
+								<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+									<tr>
+										<td class="stack-col" width="48%" valign="top" style="padding-right: 6px">
+											<table
+												role="presentation"
+												width="100%"
+												cellpadding="0"
+												cellspacing="0"
+												border="0"
+												style="
+													background-color: #fcfbfc;
+													border-radius: 14px;
+													border: 1px solid #f0ecf0;
+												"
+											>
+												<tr>
+													<td style="padding: 14px 16px">
+														<div
+															style="
+																font-family:
+																	-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																	Helvetica, Arial, sans-serif;
+																font-size: 12px;
+																line-height: 18px;
+																color: #888888;
+																margin-bottom: 4px;
+															"
+														>
+															IP Engelleri
+														</div>
+														<div
+															style="
+																font-family:
+																	-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																	Helvetica, Arial, sans-serif;
+																font-size: 18px;
+																line-height: 24px;
+																font-weight: 700;
+																color: #080808;
+															"
+														>
+															{{IP_ENGELLERI}}
+														</div>
+													</td>
+												</tr>
+											</table>
+										</td>
+										<td class="stack-col" width="48%" valign="top" style="padding-left: 6px">
+											<table
+												role="presentation"
+												width="100%"
+												cellpadding="0"
+												cellspacing="0"
+												border="0"
+												style="
+													background-color: #fcfbfc;
+													border-radius: 14px;
+													border: 1px solid #f0ecf0;
+												"
+											>
+												<tr>
+													<td style="padding: 14px 16px">
+														<div
+															style="
+																font-family:
+																	-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																	Helvetica, Arial, sans-serif;
+																font-size: 12px;
+																line-height: 18px;
+																color: #888888;
+																margin-bottom: 4px;
+															"
+														>
+															İstek ve Hatalar
+														</div>
+														<div
+															style="
+																font-family:
+																	-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																	Helvetica, Arial, sans-serif;
+																font-size: 18px;
+																line-height: 24px;
+																font-weight: 700;
+																color: #080808;
+															"
+														>
+															{{ISTEK_VE_HATALAR}}
+														</div>
+													</td>
+												</tr>
+											</table>
+										</td>
+									</tr>
+								</table>
+							</td>
+						</tr>
+
+						<!-- Günlük Özet Alanları: Sağlık ve Kalkan Skoru -->
+						<tr>
+							<td class="mobile-pad" style="padding: 0 32px 12px 32px">
+								<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+									<tr>
+										<td class="stack-col" width="48%" valign="top" style="padding-right: 6px">
+											<table
+												role="presentation"
+												width="100%"
+												cellpadding="0"
+												cellspacing="0"
+												border="0"
+												style="
+													background-color: #fcfbfc;
+													border-radius: 14px;
+													border: 1px solid #f0ecf0;
+												"
+											>
+												<tr>
+													<td style="padding: 14px 16px">
+														<div
+															style="
+																font-family:
+																	-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																	Helvetica, Arial, sans-serif;
+																font-size: 12px;
+																line-height: 18px;
+																color: #888888;
+																margin-bottom: 4px;
+															"
+														>
+															Sağlık Skoru
+														</div>
+														<div
+															style="
+																font-family:
+																	-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																	Helvetica, Arial, sans-serif;
+																font-size: 18px;
+																line-height: 24px;
+																font-weight: 700;
+																color: #2e9d78;
+															"
+														>
+															{{SAGLIK_SKORU}}
+														</div>
+													</td>
+												</tr>
+											</table>
+										</td>
+										<td class="stack-col" width="48%" valign="top" style="padding-left: 6px">
+											<table
+												role="presentation"
+												width="100%"
+												cellpadding="0"
+												cellspacing="0"
+												border="0"
+												style="
+													background-color: #fcfbfc;
+													border-radius: 14px;
+													border: 1px solid #f0ecf0;
+												"
+											>
+												<tr>
+													<td style="padding: 14px 16px">
+														<div
+															style="
+																font-family:
+																	-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																	Helvetica, Arial, sans-serif;
+																font-size: 12px;
+																line-height: 18px;
+																color: #888888;
+																margin-bottom: 4px;
+															"
+														>
+															Kalkan Skoru
+														</div>
+														<div
+															style="
+																font-family:
+																	-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																	Helvetica, Arial, sans-serif;
+																font-size: 18px;
+																line-height: 24px;
+																font-weight: 700;
+																color: #2e9d78;
+															"
+														>
+															{{KALKAN_SKORU}}
+														</div>
+													</td>
+												</tr>
+											</table>
+										</td>
+									</tr>
+								</table>
+							</td>
+						</tr>
+
+						<!-- AIDE / CVE / SSL -->
+						<tr>
+							<td class="mobile-pad" style="padding: 0 32px 12px 32px">
+								<table
+									role="presentation"
+									width="100%"
+									cellpadding="0"
+									cellspacing="0"
+									border="0"
+									style="background-color: #fcfbfc; border-radius: 14px; border: 1px solid #f0ecf0"
+								>
+									<tr>
+										<td style="padding: 14px 16px">
+											<table
+												role="presentation"
+												width="100%"
+												cellpadding="0"
+												cellspacing="0"
+												border="0"
+											>
+												<tr>
+													<td
+														style="
+															font-family:
+																-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																Helvetica, Arial, sans-serif;
+															font-size: 13px;
+															line-height: 22px;
+															color: #888888;
+															padding-bottom: 4px;
+														"
+													>
+														AIDE
+													</td>
+													<td
+														align="right"
+														style="
+															font-family:
+																-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																Helvetica, Arial, sans-serif;
+															font-size: 13px;
+															line-height: 22px;
+															font-weight: 600;
+															color: #080808;
+															padding-bottom: 4px;
+														"
+													>
+														{{AIDE_DURUMU}}
+													</td>
+												</tr>
+												<tr>
+													<td
+														style="
+															font-family:
+																-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																Helvetica, Arial, sans-serif;
+															font-size: 13px;
+															line-height: 22px;
+															color: #888888;
+															padding-bottom: 4px;
+														"
+													>
+														CVE
+													</td>
+													<td
+														align="right"
+														style="
+															font-family:
+																-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																Helvetica, Arial, sans-serif;
+															font-size: 13px;
+															line-height: 22px;
+															font-weight: 600;
+															color: #080808;
+															padding-bottom: 4px;
+														"
+													>
+														{{CVE_DURUMU}}
+													</td>
+												</tr>
+												<tr>
+													<td
+														style="
+															font-family:
+																-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																Helvetica, Arial, sans-serif;
+															font-size: 13px;
+															line-height: 22px;
+															color: #888888;
+														"
+													>
+														SSL
+													</td>
+													<td
+														align="right"
+														style="
+															font-family:
+																-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+																Helvetica, Arial, sans-serif;
+															font-size: 13px;
+															line-height: 22px;
+															font-weight: 600;
+															color: #080808;
+														"
+													>
+														{{SSL_DURUMU}}
+													</td>
+												</tr>
+											</table>
+										</td>
+									</tr>
+								</table>
+							</td>
+						</tr>
+
+						<!-- Onarım Kayıtları -->
+						<tr>
+							<td class="mobile-pad" style="padding: 0 32px 24px 32px">
+								<table
+									role="presentation"
+									width="100%"
+									cellpadding="0"
+									cellspacing="0"
+									border="0"
+									style="background-color: #fafafa; border-radius: 14px; border: 1px solid #f0ecf0"
+								>
+									<tr>
+										<td style="padding: 14px 16px">
+											<div
+												style="
+													font-family:
+														-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+														Helvetica, Arial, sans-serif;
+													font-size: 12px;
+													line-height: 18px;
+													font-weight: 600;
+													color: #888888;
+													margin-bottom: 6px;
+												"
+											>
+												Onarım Kayıtları
+											</div>
+											<div
+												style="
+													font-family:
+														-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+														Helvetica, Arial, sans-serif;
+													font-size: 12px;
+													line-height: 20px;
+													color: #929292;
+												"
+											>
+												{{ONARIM_KAYITLARI}}
+											</div>
+										</td>
+									</tr>
+								</table>
+							</td>
+						</tr>
+
+						<!-- END_DIGEST -->
+						<!-- Tek Bağlantı: Otopilotu Aç -->
+						<tr>
+							<td class="mobile-pad" align="center" style="padding: 4px 32px 32px 32px">
+								<table role="presentation" cellpadding="0" cellspacing="0" border="0">
+									<tr>
+										<td align="center" style="background-color: #080808; border-radius: 6px">
+											<a
+												href="{{OTOPILOT_URL}}"
+												target="_blank"
+												style="
+													display: inline-block;
+													padding: 12px 24px;
+													font-family:
+														-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto,
+														Helvetica, Arial, sans-serif;
+													font-size: 13px;
+													line-height: 18px;
+													font-weight: 600;
+													color: #ffffff;
+													text-decoration: none;
+													border-radius: 6px;
+												"
+											>
+												Otopilotu Aç
+											</a>
+										</td>
+									</tr>
+								</table>
+							</td>
+						</tr>
+					</table>
+
+					<!-- Minimal Footer -->
+					<table
+						role="presentation"
+						class="email-container"
+						width="600"
+						cellpadding="0"
+						cellspacing="0"
+						border="0"
+						style="width: 600px; max-width: 600px"
+					>
+						<tr>
+							<td
+								align="center"
+								style="
+									padding: 20px 16px 8px 16px;
+									font-family:
+										-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto, Helvetica,
+										Arial, sans-serif;
+									font-size: 12px;
+									line-height: 18px;
+									color: #999999;
+								"
+							>
+								{{SUNUCU_ADI}}
+							</td>
+						</tr>
+					</table>
+				</td>
+			</tr>
+		</table>
+	</body>
+</html>

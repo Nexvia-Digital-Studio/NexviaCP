@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
+import subprocess
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -109,6 +111,36 @@ def _parse_iso_ts(val: Any) -> float:
         except Exception:
             pass
     return 0.0
+
+
+def _active_web_bans() -> list[ipaddress.IPv4Network] | None:
+    try:
+        rules = subprocess.run(
+            ["/sbin/iptables", "-w", "2", "-S"], capture_output=True, text=True, timeout=4, check=True
+        ).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if not any(line.startswith("-A INPUT ") and line.endswith(" -j fail2ban-WEB") for line in rules):
+        return []
+    return [
+        ipaddress.IPv4Network(match.group(1))
+        for line in rules
+        if (match := re.fullmatch(r"-A fail2ban-WEB -s ([0-9./]+) -j DROP", line))
+    ]
+
+
+def _web_ban_status(ip: str, bans: list[ipaddress.IPv4Network] | None) -> str:
+    try:
+        address = ipaddress.IPv4Address(ip)
+    except ValueError:
+        return "unsupported"
+    if bans is None:
+        return "unavailable"
+    if any(net.prefixlen == 32 and address in net for net in bans):
+        return "active"
+    if any(address in net for net in bans):
+        return "range"
+    return "clear"
 
 
 def build_analytics(
@@ -401,9 +433,11 @@ def build_analytics(
 
     # 6. Top IPs & Top Paths
     top_ips = []
+    web_bans = _active_web_bans()
     for ip, cnt in ip_total.most_common(15):
         top_ips.append({
             "ip": ip,
+            "web_ban": _web_ban_status(ip, web_bans),
             "requests": cnt,
             "blocked": int(ip_blocked.get(ip, 0)),
             "err_5xx": int(ip_5xx.get(ip, 0)),

@@ -11,3 +11,6 @@ PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 
 # Deep cycle (hourly at :02): Completed-hour Seasonal Anomaly Monitor + SSL & CVE Posture
 2 * * * * root /usr/local/hestia/bin/v-autopilot run --cycle deep >/dev/null 2>&1
+
+# Daily administrator digest at 09:00 Istanbul, with retries during the same hour.
+*/5 * * * * root if [ "$(TZ=Europe/Istanbul date +\%H)" = 09 ]; then /usr/local/hestia/bin/v-autopilot digest 2>&1 | logger -t nexvia-autopilot-digest; fi

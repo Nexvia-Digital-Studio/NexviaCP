@@ -11,6 +11,7 @@ from typing import Any, Dict, List
 
 from .analytics import build_analytics
 from .correlator import build_unified_status, correlate_and_react
+from .digest import run_digest
 from .executor import (
     approve_queued_action,
     dispatch_action,
@@ -18,6 +19,7 @@ from .executor import (
     reject_queued_action,
     rollback_recorded_action,
 )
+from .jobs import JOB_GROUPS, list_jobs, run_job, start_job
 from .policy import (
     MODULE_META,
     VALID_MODES,
@@ -183,6 +185,19 @@ def _build_parser() -> argparse.ArgumentParser:
     sp_not.add_argument("message")
     sp_not.add_argument("--tag", default="autopilot")
 
+    sp_job = sub.add_parser("job", help="Start a tracked panel operation")
+    sp_worker = sub.add_parser("job-worker")
+    for job_parser in (sp_job, sp_worker):
+        job_parser.add_argument("name", choices=JOB_GROUPS)
+        if job_parser is sp_worker:
+            job_parser.add_argument("id")
+        job_parser.add_argument("cycle", choices=["fast", "normal", "deep"])
+        job_parser.add_argument("first", choices=["0", "1"])
+        job_parser.add_argument("second", choices=["0", "1"])
+
+    sp_digest = sub.add_parser("digest", help="Send the daily administrator summary")
+    sp_digest.add_argument("--dry-run", action="store_true")
+
     sp_ana = sub.add_parser("analytics", help="Return global or per-domain statistical analytics JSON")
     sp_ana.add_argument("--domain", default="all")
     sp_ana.add_argument("--period", default="24h", choices=["1h", "24h", "7d", "30d"])
@@ -197,6 +212,7 @@ def main(argv: List[str] | None = None) -> int:
     try:
         if args.cmd == "status":
             snap = build_unified_status()
+            snap["jobs"] = list_jobs()
             if args.format == "plain":
                 print(
                     f"Health={snap['scores']['health_score']} "
@@ -299,9 +315,26 @@ def main(argv: List[str] | None = None) -> int:
             return 0
 
         if args.cmd == "notify":
-            res = notify_unified(args.level, args.title, args.message, event_tag=args.tag)
+            res = notify_unified(
+                args.level, args.title, args.message, event_tag=args.tag,
+                email=args.tag != "anomalies" or args.level.lower() == "critical",
+            )
             print(json.dumps(res, ensure_ascii=False))
             return 0
+
+        if args.cmd == "job":
+            job = start_job(args.name, [args.cycle, args.first, args.second])
+            print(json.dumps(job, ensure_ascii=False))
+            return 1 if job["status"] == "failed" else 0
+
+        if args.cmd == "job-worker":
+            run_job(args.name, args.id, [args.cycle, args.first, args.second])
+            return 0
+
+        if args.cmd == "digest":
+            result = run_digest(dry_run=args.dry_run)
+            print(json.dumps(result, ensure_ascii=False))
+            return 1 if result["status"] == "failed" else 0
 
         if args.cmd == "analytics":
             res = build_analytics(domain=args.domain, period=args.period)

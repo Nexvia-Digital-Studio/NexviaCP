@@ -36,14 +36,20 @@ LOG_FILE="$HESTIA/log/aide.log"
 # Perform verification if read-only mode is enabled
 check_hestia_demo_mode
 
-if ! dpkg -s aide >/dev/null 2>&1; then
+exec 9> /run/lock/nexvia-aide.lock
+if ! flock -n 9 || pgrep -x aide > /dev/null; then
+	echo "AIDE operation already in progress."
+	exit 75
+fi
+
+if ! dpkg -s aide > /dev/null 2>&1; then
 	echo "ERROR: aide is not installed. Run v-add-sys-aide first."
 	exit "$E_NOTEXIST"
 fi
 
 # Prefer Debian wrapper, fall back to plain aide
-AIDE_WRAPPER="$(command -v aide.wrapper 2>/dev/null || echo /usr/sbin/aide.wrapper)"
-AIDE_BIN="$(command -v aide 2>/dev/null || echo /usr/sbin/aide)"
+AIDE_WRAPPER="$(command -v aide.wrapper 2> /dev/null || echo /usr/sbin/aide.wrapper)"
+AIDE_BIN="$(command -v aide 2> /dev/null || echo /usr/sbin/aide)"
 if [ -x "$AIDE_WRAPPER" ]; then
 	check_cmd=("$AIDE_WRAPPER" --check)
 elif [ -x "$AIDE_BIN" ]; then
@@ -61,7 +67,7 @@ mkdir -p "$DATA_DIR"
 
 out_tmp="$(mktemp)"
 trap 'rm -f "$out_tmp"' EXIT
-chmod 600 "$out_tmp" 2>/dev/null
+chmod 600 "$out_tmp" 2> /dev/null
 
 timeout 3600 "${check_cmd[@]}" > "$out_tmp" 2>&1
 check_rc=$?
@@ -99,7 +105,7 @@ fi
 check_date="$(date '+%F %T')"
 
 # Store machine-readable report (details trimmed to the output tail)
-python3 - "$REPORT_JSON" "$out_tmp" "$check_date" "$ok" "$status" "$added" "$removed" "$changed" <<'PYEOF'
+python3 - "$REPORT_JSON" "$out_tmp" "$check_date" "$ok" "$status" "$added" "$removed" "$changed" << 'PYEOF'
 import json, sys
 
 report_file, out_file, date, ok, status, added, removed, changed = (
@@ -131,6 +137,13 @@ PYEOF
 # Log summary line
 echo "$check_date status=$status ok=$ok added=$added removed=$removed changed=$changed rc=$check_rc" >> "$LOG_FILE"
 
+# Notify the configured administrators after a completed integrity check.
+if [ "$status" = "changes" ] && [ -x "$BIN/v-send-sys-notification" ]; then
+	"$BIN/v-send-sys-notification" "[NexviaCP] AIDE dosya bütünlüğü uyarısı" \
+		"Dosya bütünlüğü kontrolü değişiklik buldu: $added eklenen, $removed silinen, $changed değişen. Ayrıntılar Otopilot güvenlik ekranında." \
+		"CRITICAL" "" "aide" >> "$LOG_FILE" 2>&1
+fi
+
 # Guarded alert when changes were detected
 # (v-notify-sys-channel 'MESSAGE' [CHANNEL|all] [TITLE] — exits 0 if no
 # channels are configured, so failures stay silent by design)
@@ -153,4 +166,7 @@ fi
 
 echo "$check_date status=$status added=$added removed=$removed changed=$changed"
 
+case "$status" in
+	timeout | error) exit "$check_rc" ;;
+esac
 exit 0

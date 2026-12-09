@@ -116,7 +116,10 @@ if [ "$threshold" = "OFF" ] && [ "$event_type" != "test" ]; then
 	exit 0
 fi
 
-if [ "$msg_weight" -lt "$threshold_weight" ] && [ "$event_type" != "test" ]; then
+# The scheduled digest and confirmed recovery have their own delivery policy.
+if [ "$msg_weight" -lt "$threshold_weight" ] && [ "$event_type" != "test" ] \
+	&& [ "$event_type" != "autopilot_digest" ] \
+	&& ! { [ "$event_type" = "healing" ] && [ "$level" = "SUCCESS" ]; }; then
 	echo "[i] Alert level ($level) is below configured threshold ($threshold). Skipping email dispatch."
 	exit 0
 fi
@@ -162,7 +165,6 @@ fi
 
 backend_port="${BACKEND_PORT:-8083}"
 server_hostname=$(get_hostname 2> /dev/null || hostname -f 2> /dev/null || echo "localhost")
-app_name="${APP_NAME:-Nexvia Control Panel}"
 
 #----------------------------------------------------------#
 #                 PHP HTML Dispatcher Engine               #
@@ -183,7 +185,6 @@ $senderName = $argv[7] ?? 'NexviaCP AI Ops';
 $senderEmail = $argv[8] ?? 'noreply@localhost';
 $hostname = $argv[9] ?? 'localhost';
 $backendPort = $argv[10] ?? '8083';
-$appName = $argv[11] ?? 'Nexvia Control Panel';
 
 if (empty($to) || empty($subject)) {
     echo "ERROR: Missing recipient or subject.\n";
@@ -198,156 +199,59 @@ if (!empty($extraJson)) {
     }
 }
 
-// Color palettes and iconography per alert level
-$themes = [
-    'INFO' => [
-        'primary' => '#2563eb',
-        'light' => '#eff6ff',
-        'border' => '#bfdbfe',
-        'text' => '#1e40af',
-        'badge' => 'INFO ALERT',
-        'icon' => 'ℹ️'
-    ],
-    'SUCCESS' => [
-        'primary' => '#16a34a',
-        'light' => '#f0fdf4',
-        'border' => '#bbf7d0',
-        'text' => '#166534',
-        'badge' => 'RESOLVED / HEALED',
-        'icon' => '✅'
-    ],
-    'WARNING' => [
-        'primary' => '#d97706',
-        'light' => '#fffbeb',
-        'border' => '#fde68a',
-        'text' => '#92400e',
-        'badge' => 'SYSTEM WARNING',
-        'icon' => '⚠️'
-    ],
-    'CRITICAL' => [
-        'primary' => '#dc2626',
-        'light' => '#fef2f2',
-        'border' => '#fecaca',
-        'text' => '#991b1b',
-        'badge' => 'CRITICAL INCIDENT',
-        'icon' => '🚨'
-    ]
+$templateFile = $argv[11] ?? '';
+$template = @file_get_contents($templateFile);
+if ($template === false) {
+    fwrite(STDERR, "ERROR: Notification template is unavailable.\n");
+    exit(1);
+}
+
+$cards = $extra['cards'] ?? [];
+$isDigest = $eventType === 'autopilot_digest' && is_array($cards) && $cards !== [];
+$actionTaken = $extra['action_taken'] ?? $extra['ACTION_TAKEN'] ?? '';
+$status = $extra['status'] ?? $extra['STATUS'] ?? '';
+$eventLabel = match (true) {
+    $isDigest => 'Günlük özet',
+    $eventType === 'healing' => 'Oto-onarım',
+    $eventType === 'test' => 'E-posta testi',
+    $level === 'CRITICAL' => 'Kritik uyarı',
+    $level === 'SUCCESS' => 'İşlem tamamlandı',
+    $level === 'WARNING' => 'Uyarı',
+    default => 'Bilgilendirme',
+};
+$section = match ($eventType) {
+    'autopilot_digest', 'test' => 'operations',
+    'healing' => 'healing',
+    'anomalies' => 'anomalies',
+    'security', 'aide', 'ddos', 'autopilot_incident', 'autopilot_waf' => 'security',
+    default => 'overview',
+};
+$panelUrl = "https://" . $hostname . ":" . $backendPort . "/list/autopilot/?tab=" . $section;
+$displayTime = (new DateTimeImmutable('now', new DateTimeZone('Europe/Istanbul')))->format('d.m.Y H:i');
+$displayTitle = preg_replace('/^\[(?:NexviaCP|Nexvia Autopilot|AI Ops [A-Z]+)\]\s*/u', '', $subject);
+$fields = [
+    'ONCELIK_ETIKETI' => $eventLabel,
+    'TUR' => $isDigest ? 'Son 24 saat' : ($status ?: $eventLabel),
+    'SAAT' => $displayTime . ' TSİ',
+    'BASLIK' => $displayTitle,
+    'KISA_SONUC' => $isDigest ? ($cards['KAPSAM'] ?? 'Son 24 saatlik güvenlik, trafik ve onarım özeti.') : $message,
+    'UYGULANMIS_ISLEM' => $actionTaken,
+    'OTOPILOT_URL' => $panelUrl,
+    'SUNUCU_ADI' => $hostname,
 ];
 
-$theme = $themes[$level] ?? $themes['INFO'];
-$dateUtc = gmdate('Y-m-d H:i:s') . ' UTC';
-$panelUrl = "https://" . htmlspecialchars($hostname) . ":" . htmlspecialchars($backendPort) . "/list/ai-healing/";
-
-$serviceName = htmlspecialchars($extra['service'] ?? ($extra['SERVICE'] ?? 'System / Engine'));
-$rootCause = htmlspecialchars($extra['root_cause'] ?? ($extra['diagnosis'] ?? ($extra['DIAGNOSIS'] ?? '')));
-$actionTaken = htmlspecialchars($extra['action_taken'] ?? ($extra['ACTION_TAKEN'] ?? ''));
-$status = htmlspecialchars($extra['status'] ?? ($extra['STATUS'] ?? ($level === 'SUCCESS' ? 'ONLINE (HEALTHY)' : 'ATTENTION REQUIRED')));
-$logSnippet = htmlspecialchars($extra['log_snippet'] ?? ($extra['LOG_SNIPPET'] ?? ''));
-
-// Build Responsive HTML Email Body
-$html = '<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>' . htmlspecialchars($subject) . '</title>
-<style>
-  body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #0b0f19; color: #334155; line-height: 1.6; }
-  table { border-collapse: collapse; mso-table-lspace: 0pt; mso-table-rspace: 0pt; }
-  .email-container { max-width: 620px; margin: 30px auto; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 10px 25px rgba(0,0,0,0.3); border: 1px solid #1e293b; }
-  .header-banner { background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%); padding: 30px 25px; text-align: center; border-bottom: 3px solid ' . $theme['primary'] . '; }
-  .header-title { color: #f8fafc; font-size: 20px; font-weight: 700; margin: 0; letter-spacing: -0.5px; }
-  .header-subtitle { color: #94a3b8; font-size: 13px; margin-top: 6px; }
-  .badge-ribbon { display: inline-block; padding: 5px 14px; border-radius: 20px; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; background-color: ' . $theme['primary'] . '; color: #ffffff; }
-  .content-body { padding: 30px 28px; }
-  .subject-title { font-size: 18px; font-weight: 700; color: #0f172a; margin: 0 0 16px 0; }
-  .callout-box { background-color: ' . $theme['light'] . '; border-left: 4px solid ' . $theme['primary'] . '; border-top: 1px solid ' . $theme['border'] . '; border-right: 1px solid ' . $theme['border'] . '; border-bottom: 1px solid ' . $theme['border'] . '; padding: 16px; border-radius: 6px; margin-bottom: 24px; font-size: 14px; color: ' . $theme['text'] . '; }
-  .meta-table { width: 100%; margin-bottom: 24px; border-collapse: separate; border-spacing: 0; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; }
-  .meta-table td { padding: 10px 14px; font-size: 13px; border-bottom: 1px solid #f1f5f9; }
-  .meta-table tr:last-child td { border-bottom: none; }
-  .meta-label { color: #64748b; font-weight: 600; width: 35%; background-color: #f8fafc; }
-  .meta-value { color: #0f172a; font-weight: 500; }
-  .terminal-box { background-color: #090d16; color: #38bdf8; font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; font-size: 12px; padding: 14px; border-radius: 8px; margin-bottom: 24px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; border: 1px solid #1e293b; }
-  .terminal-box .term-label { color: #94a3b8; font-size: 11px; margin-bottom: 6px; display: block; border-bottom: 1px solid #1e293b; padding-bottom: 4px; text-transform: uppercase; font-weight: bold; }
-  .btn-primary { display: inline-block; background-color: #2563eb; color: #ffffff !important; text-decoration: none; font-size: 14px; font-weight: 600; padding: 12px 26px; border-radius: 6px; box-shadow: 0 4px 12px rgba(37,99,235,0.25); text-align: center; }
-  .btn-wrapper { text-align: center; margin: 28px 0 10px 0; }
-  .footer { background-color: #f8fafc; border-top: 1px solid #e2e8f0; padding: 20px; text-align: center; font-size: 12px; color: #64748b; }
-  .footer a { color: #2563eb; text-decoration: none; }
-</style>
-</head>
-<body>
-<div style="background-color: #0b0f19; padding: 20px 10px;">
-  <div class="email-container">
-    <div class="header-banner">
-      <span class="badge-ribbon">' . $theme['icon'] . ' ' . $theme['badge'] . '</span>
-      <h1 class="header-title">' . htmlspecialchars($appName) . '</h1>
-      <div class="header-subtitle">AI Ops & Self-Healing Engine Notification Hub</div>
-    </div>
-    <div class="content-body">
-      <h2 class="subject-title">' . htmlspecialchars($subject) . '</h2>
-      
-      <div class="callout-box">
-        ' . nl2br(htmlspecialchars($message)) . '
-      </div>
-
-      <table class="meta-table">
-        <tr>
-          <td class="meta-label">Target Service</td>
-          <td class="meta-value"><strong>' . $serviceName . '</strong></td>
-        </tr>
-        <tr>
-          <td class="meta-label">Server Hostname</td>
-          <td class="meta-value">' . htmlspecialchars($hostname) . '</td>
-        </tr>
-        <tr>
-          <td class="meta-label">Event Timestamp</td>
-          <td class="meta-value">' . $dateUtc . '</td>
-        </tr>
-        <tr>
-          <td class="meta-label">Current Status</td>
-          <td class="meta-value"><strong style="color:' . $theme['primary'] . ';">' . $status . '</strong></td>
-        </tr>';
-
-if (!empty($rootCause)) {
-    $html .= '
-        <tr>
-          <td class="meta-label">AI Diagnosis</td>
-          <td class="meta-value">' . $rootCause . '</td>
-        </tr>';
+if (!$isDigest) {
+    $template = preg_replace('/<!-- BEGIN_DIGEST -->.*?<!-- END_DIGEST -->/s', '', $template);
+}
+if (!$actionTaken || $isDigest) {
+    $template = preg_replace('/<!-- BEGIN_ACTION -->.*?<!-- END_ACTION -->/s', '', $template);
 }
 
-if (!empty($actionTaken)) {
-    $html .= '
-        <tr>
-          <td class="meta-label">Action Performed</td>
-          <td class="meta-value">' . $actionTaken . '</td>
-        </tr>';
-}
-
-$html .= '
-      </table>';
-
-if (!empty($logSnippet)) {
-    $html .= '
-      <div class="terminal-box">
-        <span class="term-label">Diagnostic Telemetry / Journal Output</span>
-        ' . $logSnippet . '
-      </div>';
-}
-
-$html .= '
-      <div class="btn-wrapper">
-        <a href="' . $panelUrl . '" class="btn-primary" target="_blank">Open NexviaCP AI Ops Console &rarr;</a>
-      </div>
-    </div>
-    <div class="footer">
-      <p style="margin: 0 0 6px 0;">This is an automated operational alert dispatched by <strong>' . htmlspecialchars($senderName) . '</strong> on <code>' . htmlspecialchars($hostname) . '</code>.</p>
-      <p style="margin: 0;">To adjust alert thresholds or preferences, visit the <a href="' . $panelUrl . '">AI Self-Healing Settings</a> in your control panel.</p>
-    </div>
-  </div>
-</div>
-</body>
-</html>';
+$html = preg_replace_callback('/{{([A-Z_]+)}}/', static function ($match) use ($fields, $cards) {
+    $value = $fields[$match[1]] ?? $cards[$match[1]] ?? '';
+    $escaped = htmlspecialchars(is_scalar($value) ? (string) $value : '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    return $match[1] === 'OTOPILOT_URL' ? $escaped : nl2br($escaped);
+}, $template);
 
 // Load Hestia inc/main.php for PHPMailer & SMTP support if available
 $mainInc = '/usr/local/hestia/web/inc/main.php';
@@ -389,7 +293,7 @@ if (file_exists($mainInc)) {
             $mail->CharSet = "utf-8";
             $mail->Subject = $subject;
             $mail->MsgHTML($html);
-            $mail->AltBody = strip_tags($message) . "\n\nService: " . $serviceName . "\nStatus: " . $status . "\nConsole: " . $panelUrl;
+            $mail->AltBody = strip_tags($message) . ($actionTaken ? "\n\nUygulanmış işlem: " . $actionTaken : "") . "\n\nOtopilot: " . $panelUrl;
             $sent = $mail->Send();
         } catch (\Exception $e) {
             $sent = false;
@@ -413,8 +317,8 @@ if ($sent) {
     echo "SUCCESS: Dispatched alert email to {$to}\n";
     exit(0);
 } else {
-    echo "WARNING: Email dispatch command completed (sent or queued for {$to})\n";
-    exit(0);
+    fwrite(STDERR, "ERROR: Mail transport rejected the notification.\n");
+    exit(1);
 }
 PHPEOF
 )
@@ -431,9 +335,16 @@ output=$("$HESTIA_PHP" -r "$php_script" -- \
 	"$sender_email" \
 	"$server_hostname" \
 	"$backend_port" \
-	"$app_name" 2>&1)
+	"$HESTIA/func/internal/autopilot-notification.html" 2>&1)
 
 rc=$?
+if [ "$rc" -ne 0 ]; then
+	if [ -n "$dedup_file" ]; then
+		rm -f -- "$dedup_file"
+	fi
+	printf '%s\n' "$output" >&2
+	exit "$rc"
+fi
 
 #----------------------------------------------------------#
 #                 Logging Notification Event               #

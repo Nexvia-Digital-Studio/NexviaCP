@@ -6,11 +6,13 @@ import ipaddress
 import json
 import os
 import subprocess
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from .ban_log import recently_banned_ips
 from .executor import dispatch_action, notify_unified
 from .policy import MODULE_META, get_hestia_dir, get_module_mode, load_policy, read_json
 from .store import (
@@ -20,6 +22,7 @@ from .store import (
     list_approvals,
     list_circuit_breakers,
     list_incidents,
+    resolve_incident,
     set_attack_lock,
     upsert_incident,
 )
@@ -37,6 +40,7 @@ def _load_whitelist_ips() -> Set[str]:
     wl: Set[str] = {"127.0.0.1", "::1"}
     hestia = get_hestia_dir()
     for candidate in (
+        hestia / "data" / "security" / "global_whitelist.conf",
         hestia / "data" / "security" / "global_whitelist.txt",
         Path("/etc/hestiacp/global_whitelist.txt"),
     ):
@@ -98,10 +102,15 @@ def _read_ddos_state() -> Dict[str, Any]:
         "status": "attack" if mode in ("ATTACK", "UNDER_ATTACK", "FORCED_ON") else "normal",
         "mode": mode,
         "score": float(data.get("score", data.get("last_score", 0)) or 0),
-        "zones_protected": len(data.get("zones", data.get("snapshots", {})) or {}),
+        "zones_protected": data.get("cloudflare_zones", len(data.get("prev_levels") or {})),
+        "forced": data.get("forced"),
+        "forced_until": int(data.get("forced_at", 0) or 0) + 21600 if data.get("forced") else None,
+        "outcome": data.get("outcome"),
+        "failed_zones": data.get("failed_zones", 0),
+        "local_protection": bool(data.get("local_ip")),
         "active_attack": mode in ("ATTACK", "UNDER_ATTACK", "FORCED_ON"),
         "signals": data.get("signals", data.get("metrics", {})),
-        "updated_at": data.get("updated_at") or data.get("last_run"),
+        "updated_at": data.get("updated") or data.get("updated_at") or data.get("last_run"),
         "raw": data,
     }
 
@@ -165,7 +174,7 @@ def _read_aide_state() -> Dict[str, Any]:
         "added": int(report.get("added", 0) or 0),
         "removed": int(report.get("removed", 0) or 0),
         "changed": int(report.get("changed", 0) or 0),
-        "checked_at": report.get("checked_at") or report.get("timestamp"),
+        "checked_at": report.get("checked_at") or report.get("timestamp") or report.get("date"),
         "raw": report,
     }
 
@@ -173,16 +182,15 @@ def _read_aide_state() -> Dict[str, Any]:
 def _read_cve_state() -> Dict[str, Any]:
     hestia = get_hestia_dir()
     report = read_json(hestia / "data" / "cves" / "last-report.json", {})
-    sec_updates = report.get("security_updates", [])
-    php_issues = 0
+    sec_updates = report.get("security_updates", report.get("security_count", 0))
     php_audit = report.get("php_security") or {}
-    if isinstance(php_audit, dict):
-        for item in php_audit.get("binaries", []) or []:
-            if item.get("status") in ("VULNERABLE", "vulnerable"):
-                php_issues += 1
+    runtimes = php_audit.get("runtimes", [])
+    legacy = php_audit.get("binaries", [])
     return {
-        "security_updates_count": len(sec_updates) if isinstance(sec_updates, list) else int(report.get("security_count", 0) or 0),
-        "php_vulnerable_count": php_issues,
+        "security_updates_count": len(sec_updates) if isinstance(sec_updates, list) else int(sec_updates or 0),
+        "php_vulnerable_count": sum(not item.get("patched") for item in runtimes)
+            if runtimes else sum(str(item.get("status")).lower() == "vulnerable" for item in legacy),
+        "php_audit_known": bool(runtimes or legacy),
         "checked_at": report.get("generated_at") or report.get("timestamp"),
         "raw": report,
     }
@@ -239,14 +247,13 @@ def _read_governance_state() -> Dict[str, Any]:
 def _read_certs_state() -> Dict[str, Any]:
     hestia = get_hestia_dir()
     report = read_json(hestia / "data" / "health" / "certs-report.json", {})
-    certs = report.get("certificates", []) if isinstance(report, dict) else []
-    expiring = [c for c in certs if isinstance(c, dict) and int(c.get("days_left", 999) or 999) <= 14]
-    expired = [c for c in certs if isinstance(c, dict) and int(c.get("days_left", 999) or 999) <= 0]
+    certs = report.get("certs", report.get("certificates", []))
+    dates = [c["days_left"] for c in certs if isinstance(c.get("days_left"), (int, float))]
     return {
         "total": len(certs),
-        "expiring_14d": len(expiring),
-        "expired": len(expired),
-        "checked_at": report.get("generated_at") if isinstance(report, dict) else None,
+        "expiring_14d": sum(days <= 14 for days in dates),
+        "expired": sum(days < 0 for days in dates),
+        "checked_at": report.get("generated") or report.get("generated_at"),
     }
 
 
@@ -383,24 +390,26 @@ def correlate_and_react(
 
     # Rule 1: DDoS <-> Resource Governance attack lock
     attack_ttl = int(safety.get("ddos_attack_lock_ttl_sec", 900))
-    if ddos.get("active_attack") or float(ddos.get("score", 0)) >= 55.0:
+    ddos_pressure = float(ddos.get("score", 0)) >= 55.0 or int(ddos.get("signals", {}).get("syn_recv", 0)) >= 1000
+    if ddos.get("active_attack") or ddos_pressure:
         set_attack_lock(
             "*",
             score=float(ddos.get("score", 55)),
             reason="Global DDoS Shield active — blocking RAM/CPU scale-up for attack traffic",
             ttl_sec=attack_ttl,
         )
-        inc = upsert_incident(
-            correlation_key="ddos_global_attack",
-            title="Active DDoS Pressure — Resource Boost Locked",
-            summary=f"DDoS score {ddos.get('score', 0):.1f}. Demand Engine scale-ups are locked so attacker floods cannot exhaust server RAM.",
-            severity="critical",
-            modules=["ddos", "resources", "waf"],
-            target="global",
-            evidence={"ddos_score": ddos.get("score", 0), "mode": ddos.get("mode")},
-            recommendation="Verify targeted WAF/Cloudflare Under Attack and inspect top offending IPs.",
-        )
-        new_incidents.append(inc)
+        if ddos_pressure:
+            inc = upsert_incident(
+                correlation_key="ddos_global_attack",
+                title="DDoS baskısı tespit edildi",
+                summary=f"Trafik skoru {ddos.get('score', 0):.1f}/100. Otomatik kaynak artışı geçici olarak durduruldu.",
+                severity="critical",
+                modules=["ddos", "resources", "waf"],
+                target="global",
+                evidence={"ddos_score": ddos.get("score", 0), "mode": ddos.get("mode")},
+                recommendation="Oto-Güvenlik kartında Cloudflare korumasının uygulanıp uygulanmadığını kontrol edin.",
+            )
+            new_incidents.append(inc)
     else:
         # Clear global lock if DDoS calm
         if "*" in get_active_attack_locks():
@@ -526,9 +535,39 @@ def correlate_and_react(
         )
         new_incidents.append(inc)
 
+    now = time.time()
+    burst_count = len(recently_banned_ips(get_hestia_dir() / "log", now - 300, now))
+    if burst_count >= 20:
+        new_incidents.append(upsert_incident(
+            correlation_key="firewall_ban_burst",
+            title="Güvenlik duvarında ani engelleme artışı",
+            summary=f"Son 5 dakikada {burst_count} farklı IP engellendi.",
+            severity="critical", modules=["waf"], target="global",
+            recommendation="Otopilot İstatistik ve Analitik ekranında trafiği inceleyin.",
+        ))
+    if malware["total_threats"]:
+        new_incidents.append(upsert_incident(
+            correlation_key="malware_detected",
+            title="Zararlı yazılım taramasında bulgu tespit edildi",
+            summary=f"{len(malware['infected_domains'])} sitede {malware['total_threats']} bulgu var.",
+            severity="critical", modules=["malware"], target="global",
+            recommendation="Oto-Güvenlik ekranında site taramalarını inceleyin.",
+        ))
+
+    immediate_keys = {"ddos_global_attack", "firewall_ban_burst", "malware_detected"}
+    present_keys = {inc["correlation_key"] for inc in new_incidents}
+    if not dry_run:
+        for inc in list_incidents(active_only=True):
+            key = inc["correlation_key"]
+            if key not in immediate_keys or key in present_keys:
+                continue
+            last_seen = datetime.fromisoformat(inc["updated_at"]).timestamp()
+            if key == "malware_detected" or now - last_seen >= 900:
+                resolve_incident(inc["id"], actor="autopilot")
+
     if new_incidents:
         for inc in new_incidents:
-            if int(inc.get("occurrences", 1)) == 1 and str(inc.get("severity", "")).lower() in ("warning", "high", "critical"):
+            if inc["correlation_key"] in immediate_keys and int(inc.get("occurrences", 1)) == 1:
                 notify_unified(
                     level=str(inc.get("severity", "warning")),
                     title=f"[Nexvia Autopilot] {inc.get('title', 'Incident')}",
