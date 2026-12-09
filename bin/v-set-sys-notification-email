@@ -42,7 +42,7 @@ enabled=$(echo "${5:-yes}" | tr '[:upper:]' '[:lower:]')
 #                    Verifications                         #
 #----------------------------------------------------------#
 
-if type check_args >/dev/null 2>&1; then
+if type check_args > /dev/null 2>&1; then
 	check_args '1' "$#" 'EMAIL [LEVEL] [SENDER_NAME] [SENDER_EMAIL] [ENABLED]'
 fi
 
@@ -53,23 +53,35 @@ if [ "x$(id -u)" != 'x0' ]; then
 fi
 
 # Perform verification if read-only mode is enabled
-if type check_hestia_demo_mode >/dev/null 2>&1; then
+if type check_hestia_demo_mode > /dev/null 2>&1; then
 	check_hestia_demo_mode
 fi
 
-# Validate email format
-if [[ ! "$email" =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]]; then
-	if type check_result >/dev/null 2>&1; then
-		check_result "$E_INVALID" "Invalid recipient email address format: $email"
-	else
-		echo "ERROR: Invalid recipient email address format: $email"
-		exit 2
+# Validate single or comma-separated recipient email list
+clean_emails=""
+IFS=',' read -ra _email_parts <<< "$email"
+for _raw_e in "${_email_parts[@]}"; do
+	_e=$(printf '%s' "$_raw_e" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+	[ -z "$_e" ] && continue
+	if [[ ! "$_e" =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]]; then
+		if type check_result > /dev/null 2>&1; then
+			check_result "$E_INVALID" "Invalid recipient email address format: $_e"
+		else
+			echo "ERROR: Invalid recipient email address format: $_e"
+			exit 2
+		fi
 	fi
+	clean_emails="${clean_emails:+$clean_emails,}$_e"
+done
+if [ -z "$clean_emails" ]; then
+	echo "ERROR: At least one valid recipient email is required."
+	exit 2
 fi
+email="$clean_emails"
 
 # Validate level
 case "$level" in
-	INFO|SUCCESS|WARNING|CRITICAL|OFF) ;;
+	INFO | SUCCESS | WARNING | CRITICAL | OFF) ;;
 	*)
 		level="INFO"
 		;;
@@ -85,7 +97,7 @@ if [ -z "$sender_email" ]; then
 	if [ -n "$FROM_EMAIL" ]; then
 		sender_email="$FROM_EMAIL"
 	else
-		hostname=$(get_hostname 2>/dev/null || hostname -f 2>/dev/null || echo "localhost")
+		hostname=$(get_hostname 2> /dev/null || hostname -f 2> /dev/null || echo "localhost")
 		sender_email="noreply@$hostname"
 	fi
 fi
@@ -104,11 +116,11 @@ fi
 
 # Create healing directory if needed
 HEAL_DIR="/var/lib/hestia/healing"
-if ! mkdir -p "$HEAL_DIR" 2>/dev/null; then
+if ! mkdir -p "$HEAL_DIR" 2> /dev/null; then
 	HEAL_DIR="/tmp/hestia-healing"
-	mkdir -p "$HEAL_DIR" 2>/dev/null || true
+	mkdir -p "$HEAL_DIR" 2> /dev/null || true
 fi
-chmod 755 "$HEAL_DIR" 2>/dev/null || true
+chmod 755 "$HEAL_DIR" 2> /dev/null || true
 
 # Update settings json file for fast reading
 settings_file="$HEAL_DIR/settings.json"
@@ -122,7 +134,7 @@ cat << JSONEOF > "$settings_file"
 	"UPDATED_AT": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 JSONEOF
-chmod 644 "$settings_file" 2>/dev/null || true
+chmod 644 "$settings_file" 2> /dev/null || true
 
 #----------------------------------------------------------#
 #                       Hestia                             #
@@ -131,7 +143,7 @@ chmod 644 "$settings_file" 2>/dev/null || true
 if [ -x "$BIN/v-log-action" ]; then
 	$BIN/v-log-action "system" "Info" "System" "AI Ops notification settings updated (Recipient: $email, Level: $level, Enabled: $enabled)."
 fi
-if type log_event >/dev/null 2>&1; then
+if type log_event > /dev/null 2>&1; then
 	log_event "$OK" "$ARGUMENTS"
 fi
 

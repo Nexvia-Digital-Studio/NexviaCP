@@ -1332,7 +1332,7 @@ $sev_tone = static function (string $s): string {
 				<form method="post" action="/list/autopilot/?tab=operations" class="nx-ap-form-grid">
 					<input type="hidden" name="token" value="<?= htmlspecialchars($token) ?>">
 					<input type="hidden" name="ap_action" value="save_email_notify">
-					<label><span><?= __tr("Recipient Email", "Alıcı E-posta") ?></span><input type="email" name="notify_email" class="form-control" value="<?= htmlspecialchars((string) ($h_cfg["SYS_NOTIFY_EMAIL"] ?? "")) ?>"></label>
+					<label><span><?= __tr("Recipient Email(s) (comma-separated)", "Alıcı E-posta Adresleri (virgülle ayırın)") ?></span><input type="text" name="notify_email" class="form-control" placeholder="admin1@example.com, admin2@example.com" value="<?= htmlspecialchars((string) ($h_cfg["SYS_NOTIFY_EMAIL"] ?? "")) ?>"></label>
 					<label>
 						<span><?= __tr("Alert Level", "Seviye") ?></span>
 						<select name="notify_level" class="form-select">

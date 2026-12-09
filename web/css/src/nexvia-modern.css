@@ -3770,16 +3770,21 @@ body.page-reset2fa .app {
 	margin: 0;
 }
 
-/* Single-row horizontally scrollable navigation tabs (WCAG border-bottom indicator) */
+/* Single-row horizontally scrollable navigation tabs (WCAG border-bottom indicator, hidden scrollbar) */
 .nx-ap-tabs {
 	display: flex;
 	align-items: center;
-	gap: 4px;
+	gap: 2px;
 	overflow-x: auto;
 	scroll-snap-type: inline proximity;
 	border-bottom: 1px solid var(--nx-border);
 	padding-bottom: 2px;
-	scrollbar-width: thin;
+	scrollbar-width: none;
+	-ms-overflow-style: none;
+}
+
+.nx-ap-tabs::-webkit-scrollbar {
+	display: none;
 }
 
 .nx-ap-tab {
@@ -3788,9 +3793,9 @@ body.page-reset2fa .app {
 	scroll-snap-align: start;
 	display: inline-flex;
 	align-items: center;
-	gap: 8px;
-	padding: 10px 14px;
-	font-size: 13.5px;
+	gap: 7px;
+	padding: 9px 12px;
+	font-size: 13px;
 	font-weight: 500;
 	color: var(--nx-text-muted);
 	text-decoration: none;

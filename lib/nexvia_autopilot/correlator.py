@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from .executor import dispatch_action
+from .executor import dispatch_action, notify_unified
 from .policy import MODULE_META, get_hestia_dir, get_module_mode, load_policy, read_json
 from .store import (
     clear_attack_lock,
@@ -525,6 +525,18 @@ def correlate_and_react(
             recommendation="Quarantine infected files, audit AIDE diff, and apply pending security patches immediately.",
         )
         new_incidents.append(inc)
+
+    if new_incidents:
+        for inc in new_incidents:
+            if int(inc.get("occurrences", 1)) == 1 and str(inc.get("severity", "")).lower() in ("warning", "high", "critical"):
+                notify_unified(
+                    level=str(inc.get("severity", "warning")),
+                    title=f"[Nexvia Autopilot] {inc.get('title', 'Incident')}",
+                    message=f"{inc.get('summary', '')}\nHedef: {inc.get('target', 'system')}\nÖneri: {inc.get('recommendation', '')}",
+                    event_tag="autopilot_incident",
+                    extra={"service": ",".join(inc.get("modules", [])), "domain": inc.get("target", "system"), "status": "INCIDENT_OPEN"},
+                    dry_run=dry_run,
+                )
 
     return {
         "correlated_actions": correlated_actions,

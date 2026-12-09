@@ -29,7 +29,7 @@ if [ -f "$HESTIA/conf/hestia.conf" ]; then
 fi
 
 if [ -z "$HESTIA_PHP" ]; then
-	HESTIA_PHP=$(command -v php 2>/dev/null || echo "php")
+	HESTIA_PHP=$(command -v php 2> /dev/null || echo "php")
 fi
 
 subject="$1"
@@ -43,23 +43,26 @@ extra_json="$6"
 #                    Verifications                         #
 #----------------------------------------------------------#
 
-if type check_args >/dev/null 2>&1; then
+if type check_args > /dev/null 2>&1; then
 	check_args '2' "$#" 'SUBJECT MESSAGE [LEVEL] [RECIPIENT_EMAIL] [EVENT_TYPE] [EXTRA_JSON]'
 fi
 
-# Validate explicitly provided recipient address (reject invalid input)
+# Validate explicitly provided recipient address(es) (supports comma-separated list)
 if [ -n "$recipient_email" ]; then
-	if type is_email_format_valid >/dev/null 2>&1; then
-		is_email_format_valid "$recipient_email" 'email'
-	elif ! [[ "$recipient_email" =~ ^[A-Za-z0-9._%+-]+@[[:alnum:].-]+\.[A-Za-z]{2,63}$ ]]; then
-		echo "ERROR: invalid recipient email format :: $recipient_email" >&2
-		exit 1
-	fi
+	IFS=',' read -ra _rec_parts <<< "$recipient_email"
+	for _raw_r in "${_rec_parts[@]}"; do
+		_r=$(printf '%s' "$_raw_r" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+		[ -z "$_r" ] && continue
+		if ! [[ "$_r" =~ ^[A-Za-z0-9._%+-]+@[[:alnum:].-]+\.[A-Za-z]{2,63}$ ]]; then
+			echo "ERROR: invalid recipient email format :: $_r" >&2
+			exit 1
+		fi
+	done
 fi
 
 # Normalize Level
 case "$level" in
-	INFO|SUCCESS|WARNING|CRITICAL) ;;
+	INFO | SUCCESS | WARNING | CRITICAL) ;;
 	*)
 		level="INFO"
 		;;
@@ -80,7 +83,7 @@ if [ -z "$recipient_email" ]; then
 		recipient_email="$ADMIN_EMAIL"
 	else
 		# Look up admin user contact email
-		admin_contact=$(get_object_value 'user' 'USER' 'admin' '$CONTACT' 2>/dev/null)
+		admin_contact=$(get_object_value 'user' 'USER' 'admin' '$CONTACT' 2> /dev/null)
 		if [ -n "$admin_contact" ]; then
 			recipient_email="$admin_contact"
 		fi
@@ -121,27 +124,27 @@ fi
 # Prepare Directory (notifications log contains admin emails: never fall
 # back to a world-writable path such as /tmp)
 HEAL_DIR="/var/lib/hestia/healing"
-if ! mkdir -p "$HEAL_DIR" 2>/dev/null || [ ! -w "$HEAL_DIR" ]; then
+if ! mkdir -p "$HEAL_DIR" 2> /dev/null || [ ! -w "$HEAL_DIR" ]; then
 	echo "ERROR: v-send-sys-notification requires a writable directory $HEAL_DIR" >&2
 	exit 1
 fi
-chmod 750 "$HEAL_DIR" 2>/dev/null || true
+chmod 750 "$HEAL_DIR" 2> /dev/null || true
 
 # Deduplicate identical notifications dispatched within 15 seconds (e.g. double-triggers)
 if [ "$event_type" != "test" ]; then
-	dedup_hash=$(printf '%s|%s|%s' "$event_type" "$recipient_email" "$subject" | sha256sum 2>/dev/null | awk '{print $1}')
+	dedup_hash=$(printf '%s|%s|%s' "$event_type" "$recipient_email" "$subject" | sha256sum 2> /dev/null | awk '{print $1}')
 	if [ -n "$dedup_hash" ]; then
 		dedup_file="$HEAL_DIR/.dedup_${dedup_hash}"
 		now_ts=$(date +%s)
 		if [ -f "$dedup_file" ]; then
-			last_ts=$(cat "$dedup_file" 2>/dev/null || echo 0)
+			last_ts=$(cat "$dedup_file" 2> /dev/null || echo 0)
 			if [ $((now_ts - last_ts)) -lt 15 ]; then
 				echo "[i] Duplicate notification suppressed within 15s window ($event_type: $subject)."
 				exit 0
 			fi
 		fi
-		printf '%s' "$now_ts" > "$dedup_file" 2>/dev/null || true
-		chmod 640 "$dedup_file" 2>/dev/null || true
+		printf '%s' "$now_ts" > "$dedup_file" 2> /dev/null || true
+		chmod 640 "$dedup_file" 2> /dev/null || true
 	fi
 fi
 
@@ -152,13 +155,13 @@ if [ -z "$sender_email" ]; then
 	if [ -n "$FROM_EMAIL" ]; then
 		sender_email="$FROM_EMAIL"
 	else
-		hostname=$(get_hostname 2>/dev/null || hostname -f 2>/dev/null || echo "localhost")
+		hostname=$(get_hostname 2> /dev/null || hostname -f 2> /dev/null || echo "localhost")
 		sender_email="noreply@$hostname"
 	fi
 fi
 
 backend_port="${BACKEND_PORT:-8083}"
-server_hostname=$(get_hostname 2>/dev/null || hostname -f 2>/dev/null || echo "localhost")
+server_hostname=$(get_hostname 2> /dev/null || hostname -f 2> /dev/null || echo "localhost")
 app_name="${APP_NAME:-Nexvia Control Panel}"
 
 #----------------------------------------------------------#
@@ -166,7 +169,8 @@ app_name="${APP_NAME:-Nexvia Control Panel}"
 #----------------------------------------------------------#
 
 # Call PHP CLI to generate responsive HTML template and send via PHPMailer / Mail
-php_script=$(cat << 'PHPEOF'
+php_script=$(
+	cat << 'PHPEOF'
 error_reporting(0);
 
 $subject = $argv[1] ?? 'NexviaCP Notification';
@@ -374,7 +378,13 @@ if (file_exists($mainInc)) {
             }
             $mail->IsHTML(true);
             $mail->ClearReplyTos();
-            $mail->AddAddress($to);
+            $recipients = array_values(array_filter(array_map('trim', explode(',', $to)), fn($a) => filter_var($a, FILTER_VALIDATE_EMAIL)));
+            if (empty($recipients)) {
+                $recipients = [$to];
+            }
+            foreach ($recipients as $rcpt) {
+                $mail->AddAddress($rcpt);
+            }
             $mail->SetFrom($senderEmail, $senderName);
             $mail->CharSet = "utf-8";
             $mail->Subject = $subject;
@@ -464,14 +474,14 @@ array_unshift($entries, $newEntry);
 $entries = array_slice($entries, 0, 100);
 
 file_put_contents($logFile, json_encode($entries, JSON_PRETTY_PRINT));
-' "$notif_log_file" "$ts_iso" "$recipient_email" "$subject" "$level" "$event_type" 2>/dev/null || true
+' "$notif_log_file" "$ts_iso" "$recipient_email" "$subject" "$level" "$event_type" 2> /dev/null || true
 
-chmod 640 "$notif_log_file" 2>/dev/null || true
+chmod 640 "$notif_log_file" 2> /dev/null || true
 
 if [ -x "$BIN/v-log-action" ]; then
 	$BIN/v-log-action "system" "Info" "System" "AI Ops notification sent (To: $recipient_email, Subject: $subject, Level: $level)."
 fi
-if type log_event >/dev/null 2>&1; then
+if type log_event > /dev/null 2>&1; then
 	log_event "$OK" "$ARGUMENTS"
 fi
 
