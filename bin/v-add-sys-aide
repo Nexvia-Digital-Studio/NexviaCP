@@ -1,6 +1,6 @@
 #!/bin/bash
 # info: install and configure AIDE file-integrity monitoring
-# options: [--remove]
+# options: [--remove|reinit|--apply-rules]
 #
 # example: v-add-sys-aide
 # example: v-add-sys-aide --remove
@@ -54,8 +54,8 @@ if ! flock -n 9 || pgrep -x aide > /dev/null; then
 fi
 
 # Validate argument
-if [ -n "$arg1" ] && [ "$arg1" != "--remove" ] && [ "$arg1" != "reinit" ]; then
-	echo "Usage: v-add-sys-aide [--remove|reinit]"
+if [ -n "$arg1" ] && [ "$arg1" != "--remove" ] && [ "$arg1" != "reinit" ] && [ "$arg1" != "--apply-rules" ]; then
+	echo "Usage: v-add-sys-aide [--remove|reinit|--apply-rules]"
 	exit "$E_INVALID"
 fi
 
@@ -120,6 +120,9 @@ NexviaContent = p+i+n+u+g+sha256
 !/var/lib/mysql
 !/var/lib/postgresql
 !/var/cache
+# Digituk generates these files from its catalog refresh jobs.
+!/var/www/digituk\.com\.tr/httpdocs/api_paket_cache_(neo|uydu)\.json$
+!/var/www/digituk\.com\.tr/httpdocs/paket_katalog_denetimi_durum\.json$
 !/var/log
 !/var/backups
 !/home
@@ -158,6 +161,15 @@ else
 		printf '%s\n' "$AIDE_RULES" > "$AIDE_MAIN_CONF"
 	fi
 	deployed="block:$AIDE_MAIN_CONF"
+fi
+
+if [ "$arg1" = "--apply-rules" ]; then
+	if [ "$deployed" = "block:$AIDE_MAIN_CONF" ] && ! grep -Fq 'api_paket_cache_(neo|uydu)' "$AIDE_MAIN_CONF"; then
+		echo "Existing AIDE managed block requires a configuration update."
+		exit 1
+	fi
+	aide --config="$AIDE_MAIN_CONF" --config-check
+	exit $?
 fi
 
 # Install cron job (daily 03:40, root)

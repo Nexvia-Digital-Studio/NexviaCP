@@ -6,6 +6,7 @@ import argparse
 import json
 import subprocess
 import sys
+import syslog
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -56,6 +57,8 @@ def _run_sub_engine(script_name: str, args: List[str], timeout: int = 120, dry_r
             timeout=timeout,
             check=False,
         )
+        if script_name == "v-ddos-guard" and res.returncode == 75:
+            return {"script": script_name, "rc": 75, "status": "skipped", "reason": "already_running"}
         return {
             "script": script_name,
             "rc": res.returncode,
@@ -226,6 +229,15 @@ def main(argv: List[str] | None = None) -> int:
 
         if args.cmd == "run":
             res = run_cycle(cycle=args.cycle, dry_run=args.dry_run)
+            if not args.dry_run:
+                engines = [
+                    {key: engine[key] for key in ("script", "status", "rc", "reason") if key in engine}
+                    for engine in res.get("engines", [])
+                ]
+                syslog.openlog("nexvia-autopilot")
+                syslog.syslog(json.dumps({
+                    "cycle": args.cycle, "status": res["status"], "reason": res.get("reason"), "engines": engines,
+                }))
             print(json.dumps(res, ensure_ascii=False))
             return 0
 

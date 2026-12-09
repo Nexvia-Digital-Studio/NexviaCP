@@ -85,6 +85,12 @@ def run_job(name: str, job_id: str, options: list[str]) -> None:
             status = "skipped"
         if name == "cycle" and not result.returncode:
             data = json.loads(result.stdout)
+            job["engines"] = [
+                {key: engine[key] for key in ("script", "status", "rc", "reason") if key in engine}
+                for engine in data.get("engines", [])
+            ]
+            if data.get("reason"):
+                job["reason"] = data["reason"]
             if data.get("status") in ("disabled", "skipped"):
                 status = data["status"]
             elif any(engine["status"] in ("error", "missing", "timeout") for engine in data.get("engines", [])):

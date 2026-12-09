@@ -299,6 +299,9 @@ add_web_config() {
 			> $conf
 
 	process_http2_directive "$conf"
+	if [ "$1" = "nginx" ] && [ -f /etc/nginx/conf.d/nexvia-sensitive-paths.inc ]; then
+		sed -i '/^[[:space:]]*server[[:space:]]*{[[:space:]]*$/a\    include /etc/nginx/conf.d/nexvia-sensitive-paths.inc;' "$conf"
+	fi
 
 	chown root:$user $conf
 	chmod 640 $conf
@@ -974,6 +977,9 @@ add_webmail_config() {
 			> $conf
 
 	process_http2_directive "$conf"
+	if [ "$1" = "nginx" ] && [ -f /etc/nginx/conf.d/nexvia-sensitive-paths.inc ]; then
+		sed -i '/^[[:space:]]*server[[:space:]]*{[[:space:]]*$/a\    include /etc/nginx/conf.d/nexvia-sensitive-paths.inc;' "$conf"
+	fi
 
 	chown root:$user $conf
 	chmod 640 $conf
