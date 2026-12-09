@@ -31,7 +31,7 @@ if [ -f "$HESTIA/conf/hestia.conf" ]; then
 fi
 
 if [ -z "$HESTIA_PHP" ]; then
-	HESTIA_PHP=$(command -v php 2>/dev/null || echo "php")
+	HESTIA_PHP=$(command -v php 2> /dev/null || echo "php")
 fi
 if [ -z "$BIN" ]; then
 	BIN="$HESTIA/bin"
@@ -45,29 +45,72 @@ if [ "x$(id -u)" != 'x0' ]; then
 	exit 10
 fi
 
-# Check if healing is enabled in configuration
-healing_enabled="${SYS_HEALING_ENABLED:-yes}"
-if [ "$healing_enabled" = "no" ] && [ "$action" != "force" ]; then
-	echo "[i] AI Self-Healing engine is currently disabled in hestia.conf."
-	exit 0
-fi
-
 # Healing directories (events contain journalctl snippets and admin emails:
 # never fall back to a world-writable path such as /tmp)
 HEAL_DIR="/var/lib/hestia/healing"
-if ! mkdir -p "$HEAL_DIR" 2>/dev/null || [ ! -w "$HEAL_DIR" ]; then
+if ! mkdir -p "$HEAL_DIR" 2> /dev/null || [ ! -w "$HEAL_DIR" ]; then
 	echo "ERROR: v-monitor-sys-healing requires a writable directory $HEAL_DIR" >&2
 	exit 1
 fi
-chmod 750 "$HEAL_DIR" 2>/dev/null || true
+chmod 750 "$HEAL_DIR" 2> /dev/null || true
+
+# Serialize concurrent runs (prevents race conditions between cron & panel force scans)
+exec 9> "$HEAL_DIR/.healing.lock"
+flock -n 9 || exit 0
 
 events_file="$HEAL_DIR/events.json"
 summary_file="$HEAL_DIR/summary.json"
 cooldown_file="$HEAL_DIR/cooldown.json"
 
-[ ! -f "$events_file" ] && echo "[]" > "$events_file" 2>/dev/null || true
-[ ! -f "$cooldown_file" ] && echo "{}" > "$cooldown_file" 2>/dev/null || true
-chmod 640 "$events_file" "$cooldown_file" 2>/dev/null || true
+if [ "$action" = "clear" ]; then
+	echo "[]" > "$events_file"
+	chmod 640 "$events_file" 2> /dev/null || true
+	exit 0
+fi
+
+# Check if healing is enabled in configuration
+healing_enabled="${SYS_HEALING_ENABLED:-yes}"
+if [ "$healing_enabled" = "no" ] && [ "$action" != "force" ] && [ "$action" != "observe" ]; then
+	echo "[i] AI Self-Healing engine is currently disabled in hestia.conf."
+	exit 0
+fi
+
+OBSERVE_ONLY=0
+[ "$action" = "observe" ] && OBSERVE_ONLY=1
+
+# Autopilot circuit breaker helpers (3 restarts in 30 min -> open breaker, stop blind loops)
+is_breaker_open() {
+	local bkey="$1"
+	PYTHONPATH="$HESTIA/lib${PYTHONPATH:+:$PYTHONPATH}" python3 -c "
+import sys
+try:
+    from nexvia_autopilot.policy import load_policy
+    from nexvia_autopilot.store import check_circuit_breaker
+    s = load_policy().get('safety', {})
+    b = check_circuit_breaker(sys.argv[1], int(s.get('circuit_breaker_max_restarts', 3)), int(s.get('circuit_breaker_window_sec', 1800)))
+    sys.exit(0 if b.get('open') else 1)
+except Exception:
+    sys.exit(1)
+" "$bkey" 2> /dev/null
+}
+
+record_breaker_trip() {
+	local bkey="$1"
+	PYTHONPATH="$HESTIA/lib${PYTHONPATH:+:$PYTHONPATH}" python3 -c "
+import sys
+try:
+    from nexvia_autopilot.policy import load_policy
+    from nexvia_autopilot.store import record_breaker_event
+    s = load_policy().get('safety', {})
+    record_breaker_event(sys.argv[1], int(s.get('circuit_breaker_max_restarts', 3)), int(s.get('circuit_breaker_window_sec', 1800)))
+except Exception:
+    pass
+" "$bkey" 2> /dev/null || true
+}
+
+[ ! -f "$events_file" ] && echo "[]" > "$events_file" 2> /dev/null || true
+[ ! -f "$cooldown_file" ] && echo "{}" > "$cooldown_file" 2> /dev/null || true
+chmod 640 "$events_file" "$cooldown_file" 2> /dev/null || true
 
 # Anti-spam cooldown check (default: 15 minutes = 900 seconds)
 is_in_cooldown() {
@@ -84,7 +127,7 @@ is_in_cooldown() {
 		} else {
 			echo 0;
 		}
-	' "$cooldown_file" "$svc_key" 2>/dev/null || echo 0)
+	' "$cooldown_file" "$svc_key" 2> /dev/null || echo 0)
 
 	if [ "$action" = "force" ]; then
 		return 1
@@ -108,7 +151,7 @@ set_cooldown() {
 		$data = file_exists($file) ? (json_decode(file_get_contents($file), true) ?: []) : [];
 		$data[$key] = $ts;
 		file_put_contents($file, json_encode($data));
-	' "$cooldown_file" "$svc_key" "$now_ts" 2>/dev/null || true
+	' "$cooldown_file" "$svc_key" "$now_ts" 2> /dev/null || true
 }
 
 # Record healing event and trigger notification
@@ -143,9 +186,9 @@ log_healing_event() {
 		array_unshift($events, $newEv);
 		$events = array_slice($events, 0, 100);
 		file_put_contents($eventsFile, json_encode($events, JSON_PRETTY_PRINT));
-	' "$events_file" "$ts_iso" "$service" "$domain" "$event_type" "$level" "$diagnosis" "$action_taken" "$status" "$log_snippet" 2>/dev/null || true
+	' "$events_file" "$ts_iso" "$service" "$domain" "$event_type" "$level" "$diagnosis" "$action_taken" "$status" "$log_snippet" 2> /dev/null || true
 
-	chmod 640 "$events_file" 2>/dev/null || true
+	chmod 640 "$events_file" 2> /dev/null || true
 
 	# Construct extra JSON for email
 	local extra_json
@@ -158,24 +201,24 @@ log_healing_event() {
 			"status" => $argv[5],
 			"log_snippet" => $argv[6]
 		]);
-	' "$service" "$domain" "$diagnosis" "$action_taken" "$status" "$log_snippet" 2>/dev/null || echo "{}")
+	' "$service" "$domain" "$diagnosis" "$action_taken" "$status" "$log_snippet" 2> /dev/null || echo "{}")
 
 	local email_subject="[AI Ops $level] Self-Healing: $service ($event_type)"
 	local email_body="NexviaCP AI Self-Healing Engine detected an incident with $service. Root Cause: $diagnosis. Action: $action_taken. Current Status: $status."
 
 	# Dispatch rich HTML email notification
 	if [ -x "$BIN/v-send-sys-notification" ]; then
-		$BIN/v-send-sys-notification "$email_subject" "$email_body" "$level" "" "healing" "$extra_json" >/dev/null 2>&1 || true
+		$BIN/v-send-sys-notification "$email_subject" "$email_body" "$level" "" "healing" "$extra_json" > /dev/null 2>&1 || true
 	fi
 
 	# Mirror the alert to configured notify channels (Telegram/Discord/Slack/webhook)
-	if [ -x "$HESTIA/bin/v-notify-sys-channel" ] && ls "$HESTIA/data/notify-channels/"*.conf >/dev/null 2>&1; then
-		notify_msg="Self-Healing event on $(hostname -f 2>/dev/null || hostname)
+	if [ -x "$HESTIA/bin/v-notify-sys-channel" ] && ls "$HESTIA/data/notify-channels/"*.conf > /dev/null 2>&1; then
+		notify_msg="Self-Healing event on $(hostname -f 2> /dev/null || hostname)
 Service: $service ($event_type)
 Root cause: $diagnosis
 Action: $action_taken
 Status: $status"
-		$HESTIA/bin/v-notify-sys-channel "$notify_msg" "all" "AI Ops $level: $service" >/dev/null 2>&1 || true
+		$HESTIA/bin/v-notify-sys-channel "$notify_msg" "all" "AI Ops $level: $service" > /dev/null 2>&1 || true
 	fi
 
 	if [ -x "$BIN/v-log-action" ]; then
@@ -200,25 +243,32 @@ for unit_file in /etc/systemd/system/hestia-app-*.service; do
 	domain_part=$(echo "$unit_name" | sed 's/^hestia-app-[^-]*-//')
 	user_part=$(echo "$unit_name" | awk -F'-' '{print $3}')
 
-	is_active=$(systemctl is-active "$unit_service" 2>/dev/null || echo "inactive")
-	is_failed=$(systemctl is-failed "$unit_service" 2>/dev/null || echo "unknown")
+	is_active=$(systemctl is-active "$unit_service" 2> /dev/null || echo "inactive")
+	is_failed=$(systemctl is-failed "$unit_service" 2> /dev/null || echo "unknown")
+	is_enabled=$(systemctl is-enabled "$unit_service" 2> /dev/null || echo "enabled")
 
-	# If service is failed, auto-restarting in loop, or inactive
-	if [ "$is_failed" = "failed" ] || [ "$is_active" = "failed" ] || [ "$is_active" = "activating" ] || [ "$is_active" = "inactive" ]; then
-		# Check cooldown
+	# Respect intentionally stopped/disabled services: only heal failed or activating-loop units
+	if [ "$is_failed" = "failed" ] || [ "$is_active" = "failed" ] || [ "$is_active" = "activating" ] || { [ "$is_active" = "inactive" ] && [ "$is_enabled" = "enabled" ] && [ "$is_failed" != "inactive" ]; }; then
+		# Check cooldown & circuit breaker
 		if is_in_cooldown "$unit_name"; then
 			continue
 		fi
+		if is_breaker_open "heal:${unit_name}"; then
+			log_healing_event "$unit_name" "CIRCUIT_BREAKER_OPEN" "CRITICAL" "Restart loop circuit breaker tripped for $unit_service. Automatic restarts paused to protect server stability." "Blocked automatic restart (Circuit Breaker OPEN)" "CIRCUIT_BREAKER_OPEN" "" "$domain_part"
+			set_cooldown "$unit_name" 1800
+			continue
+		fi
 
-		# Diagnose root cause via journalctl
-		raw_logs=$(journalctl -u "$unit_service" -n 12 --no-pager 2>/dev/null)
+		# Diagnose root cause via journalctl (recent window)
+		raw_logs=$(journalctl -u "$unit_service" --since "10 minutes ago" -n 15 --no-pager 2> /dev/null)
+		[ -z "$raw_logs" ] && raw_logs=$(journalctl -u "$unit_service" -n 12 --no-pager 2> /dev/null)
 		diagnosis="Process exited unexpectedly or encountered a crash loop."
 		root_cause_type="APP_CRASH_LOOP"
 
 		if echo "$raw_logs" | grep -qi "EADDRINUSE"; then
 			diagnosis="Port collision detected (EADDRINUSE). Another zombie process held the allocated port."
 			root_cause_type="PORT_CONFLICT"
-		elif echo "$raw_logs" | grep -qi "out of memory\|kill\|oom"; then
+		elif echo "$raw_logs" | grep -qi "out of memory\|oom-kill\|oom_kill"; then
 			diagnosis="Process was terminated by Linux kernel OOM (Out of Memory) killer due to memory exhaustion."
 			root_cause_type="OOM_KILLED"
 		elif echo "$raw_logs" | grep -qi "cannot find module\|module_not_found"; then
@@ -229,26 +279,38 @@ for unit_file in /etc/systemd/system/hestia-app-*.service; do
 			root_cause_type="UNHANDLED_EXCEPTION"
 		fi
 
-		# Safe Healing Action
-		systemctl reset-failed "$unit_service" >/dev/null 2>&1 || true
+		if [ "$OBSERVE_ONLY" -eq 1 ]; then
+			set_cooldown "$unit_name"
+			log_healing_event "$unit_name" "$root_cause_type" "WARNING" "$diagnosis" "[OBSERVE] Detected failure; no restart executed in observe mode." "OBSERVED" "$raw_logs" "$domain_part"
+			continue
+		fi
 
-		# If port conflict, try to find and terminate stale orphan process on this app's port
-		app_port=$(grep -E 'PORT=[0-9]+' "$unit_file" 2>/dev/null | head -n1 | sed -E 's/.*PORT=([0-9]+).*/\1/')
-		if [ -n "$app_port" ]; then
-			orphan_pid=$(lsof -t -i :"$app_port" 2>/dev/null || true)
-			if [ -n "$orphan_pid" ]; then
-				kill -9 $orphan_pid 2>/dev/null || true
+		# Safe Healing Action
+		record_breaker_trip "heal:${unit_name}"
+		systemctl reset-failed "$unit_service" > /dev/null 2>&1 || true
+
+		# ONLY terminate stale orphan process on app port when EADDRINUSE was explicitly diagnosed
+		app_port=""
+		if [ "$root_cause_type" = "PORT_CONFLICT" ]; then
+			app_port=$(grep -E 'PORT=[0-9]+' "$unit_file" 2> /dev/null | head -n1 | sed -E 's/.*PORT=([0-9]+).*/\1/')
+			if [ -n "$app_port" ]; then
+				orphan_pid=$(lsof -t -i :"$app_port" 2> /dev/null || true)
+				if [ -n "$orphan_pid" ]; then
+					kill -15 $orphan_pid 2> /dev/null || true
+					sleep 1
+					kill -9 $orphan_pid 2> /dev/null || true
+				fi
 			fi
 		fi
 
 		# Restart unit
-		systemctl restart "$unit_service" >/dev/null 2>&1
+		systemctl restart "$unit_service" > /dev/null 2>&1
 		sleep 1.5
 
 		# Verify recovery
-		post_active=$(systemctl is-active "$unit_service" 2>/dev/null || echo "inactive")
+		post_active=$(systemctl is-active "$unit_service" 2> /dev/null || echo "inactive")
 		if [ "$post_active" = "active" ]; then
-			action_taken="Cleared failed state, released allocated port $app_port, and restarted systemd app unit. Service restored successfully."
+			action_taken="Cleared failed state${app_port:+, released conflicting port $app_port,} and restarted systemd app unit. Service restored successfully."
 			status="ONLINE (HEALTHY)"
 			level="SUCCESS"
 			((healed_count++))
@@ -269,17 +331,17 @@ done
 
 php_versions=""
 if [ -x "$BIN/v-list-sys-php" ]; then
-	php_versions=$($BIN/v-list-sys-php plain 2>/dev/null)
+	php_versions=$($BIN/v-list-sys-php plain 2> /dev/null)
 fi
 if [ -z "$php_versions" ]; then
 	# Fallback search
-	php_versions=$(ls -d /etc/php/*/fpm 2>/dev/null | awk -F/ '{print $4}')
+	php_versions=$(ls -d /etc/php/*/fpm 2> /dev/null | awk -F/ '{print $4}')
 fi
 
 for ver in $php_versions; do
 	fpm_svc="php${ver}-fpm"
 	((checked_count++))
-	fpm_active=$(systemctl is-active "$fpm_svc" 2>/dev/null || echo "inactive")
+	fpm_active=$(systemctl is-active "$fpm_svc" 2> /dev/null || echo "inactive")
 
 	needs_healing=0
 	fpm_diagnosis=""
@@ -290,16 +352,14 @@ for ver in $php_versions; do
 		fpm_diagnosis="PHP-FPM $ver master daemon was dead or in failed state."
 		fpm_cause="FPM_DAEMON_CRASH"
 	else
-		# Check if socket file is present and not locked
+		# Check if socket file is present and check ONLY recent 6-minute window for max_children
 		sock_file="/run/php/php${ver}-fpm.sock"
 		if [ -S "$sock_file" ]; then
-			fpm_logs=$(journalctl -u "$fpm_svc" -n 10 --no-pager 2>/dev/null)
+			fpm_logs=$(journalctl -u "$fpm_svc" --since "6 minutes ago" -n 20 --no-pager 2> /dev/null)
 			if echo "$fpm_logs" | grep -qi "server reached pm.max_children setting"; then
-				if echo "$fpm_logs" | tail -n 5 | grep -qi "max_children"; then
-					needs_healing=1
-					fpm_diagnosis="PHP-FPM $ver pool saturated (pm.max_children reached). Workers hanging or stalled."
-					fpm_cause="FPM_POOL_STALL"
-				fi
+				needs_healing=1
+				fpm_diagnosis="PHP-FPM $ver pool saturated (pm.max_children reached in last 6 min). Workers hanging or stalled."
+				fpm_cause="FPM_POOL_STALL"
 			fi
 		fi
 	fi
@@ -308,12 +368,28 @@ for ver in $php_versions; do
 		if is_in_cooldown "$fpm_svc"; then
 			continue
 		fi
+		if is_breaker_open "heal:${fpm_svc}"; then
+			log_healing_event "$fpm_svc" "CIRCUIT_BREAKER_OPEN" "CRITICAL" "Circuit breaker tripped for $fpm_svc (repeated restarts). Inspect pm.max_children and slow scripts." "Blocked automatic restart (Circuit Breaker OPEN)" "CIRCUIT_BREAKER_OPEN" "" "php${ver}"
+			set_cooldown "$fpm_svc" 1800
+			continue
+		fi
+		if [ "$OBSERVE_ONLY" -eq 1 ]; then
+			set_cooldown "$fpm_svc"
+			log_healing_event "$fpm_svc" "$fpm_cause" "WARNING" "$fpm_diagnosis" "[OBSERVE] Detected PHP-FPM issue; no restart executed." "OBSERVED" "$fpm_logs" "php${ver}"
+			continue
+		fi
 
-		systemctl reset-failed "$fpm_svc" >/dev/null 2>&1 || true
-		systemctl restart "$fpm_svc" >/dev/null 2>&1
+		record_breaker_trip "heal:${fpm_svc}"
+		systemctl reset-failed "$fpm_svc" > /dev/null 2>&1 || true
+		# Graceful reload for max_children saturation; full restart only when daemon is down
+		if [ "$fpm_cause" = "FPM_POOL_STALL" ]; then
+			systemctl reload "$fpm_svc" > /dev/null 2>&1 || systemctl restart "$fpm_svc" > /dev/null 2>&1
+		else
+			systemctl restart "$fpm_svc" > /dev/null 2>&1
+		fi
 		sleep 1
 
-		post_fpm_active=$(systemctl is-active "$fpm_svc" 2>/dev/null || echo "inactive")
+		post_fpm_active=$(systemctl is-active "$fpm_svc" 2> /dev/null || echo "inactive")
 		if [ "$post_fpm_active" = "active" ]; then
 			fpm_action="Reset failed daemon state and reloaded PHP-FPM $ver master process with fresh worker threads."
 			fpm_status="ONLINE (HEALTHY)"
@@ -326,7 +402,7 @@ for ver in $php_versions; do
 		fi
 
 		set_cooldown "$fpm_svc"
-		raw_fpm_logs=$(journalctl -u "$fpm_svc" -n 12 --no-pager 2>/dev/null)
+		raw_fpm_logs=$(journalctl -u "$fpm_svc" -n 12 --no-pager 2> /dev/null)
 		log_healing_event "$fpm_svc" "$fpm_cause" "$fpm_level" "$fpm_diagnosis" "$fpm_action" "$fpm_status" "$raw_fpm_logs" "php${ver}"
 	fi
 done
@@ -337,23 +413,59 @@ done
 
 nginx_error_log="/var/log/nginx/error.log"
 if [ -f "$nginx_error_log" ]; then
-	recent_502s=$(tail -n 50 "$nginx_error_log" 2>/dev/null | grep -E 'connect\(\) failed|Connection refused|upstream prematurely closed|104: Connection reset|no live upstreams' | tail -n 10)
-	
+	# Strictly filter to errors from the last 6 minutes (prevents stale errors from looping reloads)
+	recent_502s=$(
+		python3 - "$nginx_error_log" << 'PYEOF' 2> /dev/null
+import re, sys, time
+from datetime import datetime
+
+log_path = sys.argv[1]
+cutoff = time.time() - 360
+pat_ts = re.compile(r'^(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2})')
+pat_err = re.compile(r'connect\(\) failed|Connection refused|upstream prematurely closed|104: Connection reset|no live upstreams')
+try:
+    with open(log_path, 'rb') as fh:
+        fh.seek(0, 2)
+        sz = fh.tell()
+        fh.seek(max(0, sz - 262144))
+        lines = fh.read().decode('utf-8', errors='replace').splitlines()[-150:]
+except Exception:
+    sys.exit(0)
+hits = []
+for ln in lines:
+    if not pat_err.search(ln):
+        continue
+    m = pat_ts.match(ln)
+    if not m:
+        continue
+    try:
+        ts = datetime.strptime(m.group(1), '%Y/%m/%d %H:%M:%S').timestamp()
+        if ts >= cutoff:
+            hits.append(ln)
+    except Exception:
+        continue
+if len(hits) >= 2:
+    print('\n'.join(hits[-10:]))
+PYEOF
+	)
 	if [ -n "$recent_502s" ]; then
 		affected_domain=$(echo "$recent_502s" | grep -oE 'host: "[^"]+"' | head -n1 | sed 's/host: "//; s/"//')
 		[ -z "$affected_domain" ] && affected_domain="global"
 
-		if ! is_in_cooldown "nginx_502_${affected_domain}" 600; then
+		if ! is_in_cooldown "nginx_502_${affected_domain}" 600 && ! is_breaker_open "heal:nginx_502_${affected_domain}"; then
 			((checked_count++))
-			gw_diagnosis="Nginx detected 502 Bad Gateway / Connection Refused spikes communicating with upstream application backends."
-			
-			if nginx -t >/dev/null 2>&1; then
-				systemctl reload nginx >/dev/null 2>&1 || true
-				
+			gw_diagnosis="Nginx detected recent (6m) 502 Bad Gateway / Connection Refused burst communicating with upstream backends."
+			if [ "$OBSERVE_ONLY" -eq 1 ]; then
+				set_cooldown "nginx_502_${affected_domain}"
+				log_healing_event "nginx" "BAD_GATEWAY_SPIKE" "WARNING" "$gw_diagnosis" "[OBSERVE] Detected 502 burst; no reload executed." "OBSERVED" "$recent_502s" "$affected_domain"
+			elif nginx -t > /dev/null 2>&1; then
+				record_breaker_trip "heal:nginx_502_${affected_domain}"
+				systemctl reload nginx > /dev/null 2>&1 || true
+
 				if [ "$affected_domain" != "global" ]; then
 					for u_svc in /etc/systemd/system/hestia-app-*${affected_domain}*.service; do
 						if [ -f "$u_svc" ]; then
-							systemctl restart "$(basename "$u_svc")" >/dev/null 2>&1 || true
+							systemctl restart "$(basename "$u_svc")" > /dev/null 2>&1 || true
 						fi
 					done
 				fi
@@ -379,20 +491,32 @@ core_services=("nginx" "mariadb" "mysql" "redis-server" "memcached" "named" "bin
 for core_svc in "${core_services[@]}"; do
 	if [ -f "/lib/systemd/system/${core_svc}.service" ] || [ -f "/etc/systemd/system/${core_svc}.service" ]; then
 		((checked_count++))
-		c_active=$(systemctl is-active "$core_svc" 2>/dev/null || echo "inactive")
-		c_failed=$(systemctl is-failed "$core_svc" 2>/dev/null || echo "unknown")
+		c_active=$(systemctl is-active "$core_svc" 2> /dev/null || echo "inactive")
+		c_failed=$(systemctl is-failed "$core_svc" 2> /dev/null || echo "unknown")
 
 		if [ "$c_failed" = "failed" ]; then
 			if is_in_cooldown "$core_svc"; then
 				continue
 			fi
+			if is_breaker_open "heal:${core_svc}"; then
+				log_healing_event "$core_svc" "CIRCUIT_BREAKER_OPEN" "CRITICAL" "Circuit breaker tripped for core service $core_svc." "Blocked automatic restart (Circuit Breaker OPEN)" "CIRCUIT_BREAKER_OPEN" "" "system"
+				set_cooldown "$core_svc" 1800
+				continue
+			fi
 
 			core_diag="Core infrastructure service $core_svc entered a failed state unexpectedly."
-			systemctl reset-failed "$core_svc" >/dev/null 2>&1 || true
-			systemctl restart "$core_svc" >/dev/null 2>&1
+			if [ "$OBSERVE_ONLY" -eq 1 ]; then
+				set_cooldown "$core_svc"
+				log_healing_event "$core_svc" "CORE_SERVICE_RECOVERY" "WARNING" "$core_diag" "[OBSERVE] Detected core service failure; no restart executed." "OBSERVED" "" "system"
+				continue
+			fi
+
+			record_breaker_trip "heal:${core_svc}"
+			systemctl reset-failed "$core_svc" > /dev/null 2>&1 || true
+			systemctl restart "$core_svc" > /dev/null 2>&1
 			sleep 1.5
 
-			post_c_active=$(systemctl is-active "$core_svc" 2>/dev/null || echo "inactive")
+			post_c_active=$(systemctl is-active "$core_svc" 2> /dev/null || echo "inactive")
 			if [ "$post_c_active" = "active" ]; then
 				core_action="Cleared failed systemd unit latch and restarted $core_svc service successfully."
 				core_status="ONLINE (HEALTHY)"
@@ -405,17 +529,66 @@ for core_svc in "${core_services[@]}"; do
 			fi
 
 			set_cooldown "$core_svc"
-			c_logs=$(journalctl -u "$core_svc" -n 12 --no-pager 2>/dev/null)
+			c_logs=$(journalctl -u "$core_svc" -n 12 --no-pager 2> /dev/null)
 			log_healing_event "$core_svc" "CORE_SERVICE_RECOVERY" "$core_level" "$core_diag" "$core_action" "$core_status" "$c_logs" "system"
 		fi
 	fi
 done
 
 #----------------------------------------------------------#
+#   4a. Inspect Docker Compose Containers (Unhealthy/Crash)#
+#----------------------------------------------------------#
+if command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then
+	while IFS='|' read -r cname cstate chealth; do
+		[ -z "$cname" ] && continue
+		((checked_count++))
+		needs_dheal=0
+		dcause=""
+		ddiag=""
+		if [ "$chealth" = "unhealthy" ]; then
+			needs_dheal=1
+			dcause="DOCKER_UNHEALTHY"
+			ddiag="Docker container $cname failed its healthcheck (status: unhealthy)."
+		elif [ "$cstate" = "restarting" ]; then
+			needs_dheal=1
+			dcause="DOCKER_CRASH_LOOP"
+			ddiag="Docker container $cname is stuck in a restart loop."
+		fi
+		if [ "$needs_dheal" -eq 1 ]; then
+			if is_in_cooldown "docker_${cname}"; then
+				continue
+			fi
+			if is_breaker_open "heal:docker_${cname}"; then
+				log_healing_event "docker:${cname}" "CIRCUIT_BREAKER_OPEN" "CRITICAL" "Circuit breaker open for Docker container $cname." "Blocked automatic container restart" "CIRCUIT_BREAKER_OPEN" "" "$cname"
+				set_cooldown "docker_${cname}" 1800
+				continue
+			fi
+			dlogs=$(docker logs --tail 15 "$cname" 2>&1 || true)
+			if [ "$OBSERVE_ONLY" -eq 1 ]; then
+				set_cooldown "docker_${cname}"
+				log_healing_event "docker:${cname}" "$dcause" "WARNING" "$ddiag" "[OBSERVE] Detected unhealthy container." "OBSERVED" "$dlogs" "$cname"
+				continue
+			fi
+			record_breaker_trip "heal:docker_${cname}"
+			docker restart "$cname" > /dev/null 2>&1 || true
+			sleep 2
+			post_dstate=$(docker inspect --format '{{.State.Status}}' "$cname" 2> /dev/null || echo "unknown")
+			if [ "$post_dstate" = "running" ]; then
+				((healed_count++))
+				log_healing_event "docker:${cname}" "$dcause" "SUCCESS" "$ddiag" "Restarted unhealthy Docker container $cname." "ONLINE (HEALTHY)" "$dlogs" "$cname"
+			else
+				log_healing_event "docker:${cname}" "$dcause" "CRITICAL" "$ddiag" "Failed to recover Docker container $cname (state: $post_dstate)." "CRITICAL" "$dlogs" "$cname"
+			fi
+			set_cooldown "docker_${cname}"
+		fi
+	done < <(docker ps -a --format '{{.Names}}|{{.State}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}' 2> /dev/null || true)
+fi
+
+#----------------------------------------------------------#
 #   4b. Domain Expiry & Suspension Periodic Scan          #
 #----------------------------------------------------------#
 if [ -x "$BIN/v-check-domain-expirations" ]; then
-	$BIN/v-check-domain-expirations check >/dev/null 2>&1 || true
+	$BIN/v-check-domain-expirations check > /dev/null 2>&1 || true
 fi
 
 #----------------------------------------------------------#
@@ -465,9 +638,9 @@ scan_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	];
 
 	file_put_contents($summaryFile, json_encode($summary, JSON_PRETTY_PRINT));
-' "$summary_file" "$events_file" "$scan_ts" "$checked_count" "$healed_count" 2>/dev/null || true
+' "$summary_file" "$events_file" "$scan_ts" "$checked_count" "$healed_count" 2> /dev/null || true
 
-chmod 640 "$summary_file" 2>/dev/null || true
+chmod 640 "$summary_file" 2> /dev/null || true
 
 echo "[+] AI Ops Self-Healing Scan completed at $scan_ts: $checked_count services inspected, $healed_count auto-healed."
 exit 0

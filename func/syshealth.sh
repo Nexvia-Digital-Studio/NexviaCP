@@ -149,7 +149,7 @@ function syshealth_repair_web_config() {
 	get_domain_values 'web'
 	prev="DOMAIN"
 	for key in $known_keys; do
-		if [ -z "$key" ]; then
+		if [ -z "${!key}" ]; then
 			add_object_key 'web' 'DOMAIN' "$domain" "$key" "$prev"
 		fi
 		prev=$key
@@ -759,6 +759,6 @@ syshealth_adapt_nginx_resolver() {
 
 function syshealth_repair_mail_passwd_paths() {
 	if [ -x "$BIN/v-repair-mail-accounts" ]; then
-		$BIN/v-repair-mail-accounts >/dev/null 2>&1
+		$BIN/v-repair-mail-accounts > /dev/null 2>&1
 	fi
 }

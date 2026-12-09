@@ -118,7 +118,7 @@ else
 fi
 
 # Save config (URL contains no single quotes by validation above)
-cat > "$CONF_FILE" <<EOF
+cat > "$CONF_FILE" << EOF
 URL='$url'
 INTERVAL='$minutes'
 TIME='$(date +%T)'
@@ -126,13 +126,26 @@ DATE='$(date +%F)'
 EOF
 chmod 600 "$CONF_FILE"
 
+# Build valid cron schedule even when minutes > 59 (cron step syntax only allows <=59 in minute field)
+if [ "$minutes" -lt 60 ]; then
+	cron_schedule="*/$minutes * * * *"
+elif [ "$minutes" -eq 60 ]; then
+	cron_schedule="0 * * * *"
+elif [ "$minutes" -ge 1440 ]; then
+	cron_schedule="0 0 * * *"
+else
+	hours=$(((minutes + 59) / 60))
+	[ "$hours" -gt 23 ] && hours=23
+	cron_schedule="0 */$hours * * *"
+fi
+
 # Install / update the cron entry (pattern: v-add-sys-aide +
 # install/hst-install-ubuntu.sh hestia-memory-monitor cron setup)
-cat > "$CRON_FILE" <<EOF
+cat > "$CRON_FILE" << EOF
 # NexviaCP heartbeat watchdog (managed by v-set-sys-heartbeat, do not edit)
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-*/$minutes * * * * root $HESTIA/bin/v-ping-sys-heartbeat >/dev/null 2>&1
+$cron_schedule root $HESTIA/bin/v-ping-sys-heartbeat >/dev/null 2>&1
 EOF
 chown root:root "$CRON_FILE"
 chmod 644 "$CRON_FILE"

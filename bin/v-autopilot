@@ -1,0 +1,17 @@
+#!/bin/bash
+# info: Nexvia Unified Smart Autopilot Engine CLI
+# options: <command> [args...]
+#
+# Unified orchestration, policy, correlation, approval queue, rollback, and status CLI.
+
+HESTIA="${HESTIA:-/usr/local/hestia}"
+if [ -d "$HESTIA/lib/nexvia_autopilot" ]; then
+	LIB_ROOT="$HESTIA/lib"
+else
+	SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+	LIB_ROOT="$(cd "$SCRIPT_DIR/../lib" && pwd)"
+fi
+
+export HESTIA
+export PYTHONPATH="$LIB_ROOT${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m nexvia_autopilot.cli "$@"

@@ -12,6 +12,12 @@ if ($_SESSION["userContext"] != "admin") {
 	exit();
 }
 
+// Unified Autopilot Hub redirect on GET (preserves AJAX POST & ?legacy=1)
+if ($_SERVER["REQUEST_METHOD"] === "GET" && empty($_GET["legacy"])) {
+	header("Location: /list/autopilot/?tab=security");
+	exit();
+}
+
 // Handle AJAX: rescan (optionally refreshing the apt cache first).
 // With update_cache this runs "apt-get update" server-side and may take
 // up to ~2 minutes, so it is only ever triggered through this POST action.

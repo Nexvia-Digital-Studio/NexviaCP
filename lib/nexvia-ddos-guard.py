@@ -49,7 +49,18 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+
+LIB_DIR = os.path.dirname(os.path.abspath(__file__))
+if LIB_DIR not in sys.path:
+    sys.path.insert(0, LIB_DIR)
+
+try:
+    from nexvia_autopilot.store import set_attack_lock as _ap_set_attack_lock
+    from nexvia_autopilot.store import clear_attack_lock as _ap_clear_attack_lock
+except Exception:
+    _ap_set_attack_lock = None
+    _ap_clear_attack_lock = None
 
 HESTIA = "/usr/local/hestia"
 GOV_DIR = "/var/lib/hestia/governance"
@@ -92,10 +103,12 @@ def log(msg):
 
 
 def notify_panel(severity, msg):
-    """v-log-action + admin panel notification; best-effort."""
+    """v-log-action + unified Autopilot notification (email/webhook/panel); best-effort."""
+    level_map = {"Error": "critical", "Warning": "high", "Info": "info"}
+    ap_level = level_map.get(severity, "warning")
     for cmd in (
         [os.path.join(HESTIA, "bin", "v-log-action"), "system", severity, "Security", msg],
-        [os.path.join(HESTIA, "bin", "v-add-user-notification"), "admin", msg, "yes"],
+        [os.path.join(HESTIA, "bin", "v-autopilot"), "notify", ap_level, "Nexvia DDoS Shield", msg, "--tag", "ddos"],
     ):
         try:
             subprocess.run(cmd, timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -123,74 +136,108 @@ def save_state(state):
 # Signal collection
 # ----------------------------------------------------------------------------
 
-def collect_nginx(window=60):
-    """Aggregate the last `window` seconds of nginx logs across all domains."""
-    cutoff = datetime.now() - timedelta(seconds=window + 5)
+def _parse_nginx_ts_utc(ts_str):
+    try:
+        return datetime.strptime(ts_str.strip(), "%d/%b/%Y:%H:%M:%S %z").astimezone(timezone.utc)
+    except ValueError:
+        try:
+            local_tz = datetime.now().astimezone().tzinfo
+            return datetime.strptime(ts_str.strip(), "%d/%b/%Y:%H:%M:%S").replace(tzinfo=local_tz).astimezone(timezone.utc)
+        except ValueError:
+            return None
+
+
+def collect_nginx(window=60, max_tail_bytes=2 * 1024 * 1024):
+    """Aggregate the last `window` seconds of nginx logs across all domains (tail-only, TZ-aware)."""
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=window + 5)
     m = {
         "req": 0, "clients": Counter(), "rt": [], "err": 0,
-        "err4": 0, "err5": 0, "bot_ua": 0,
+        "err4": 0, "err5": 0, "bot_ua": 0, "by_domain": Counter(),
     }
-    parse_ts = lambda s: datetime.strptime(s, "%d/%b/%Y:%H:%M:%S %z")
-    for path in NGINX_LOGS:
+    log_paths = ["/var/log/nginx/access.log"] + sorted(glob.glob("/var/log/nginx/domains/*.log"))
+    for path in log_paths:
+        if path.endswith(".error.log") or path.endswith(".bytes"):
+            continue
+        dom_name = os.path.basename(path)[:-4] if "/domains/" in path and path.endswith(".log") else None
         try:
-            with open(path, errors="replace") as fh:
-                for line in fh:
-                    # cheap prefilter on the minute part
-                    try:
-                        ts_part = line.split("[", 1)[1].split("]", 1)[0]
-                        if parse_ts(ts_part) < cutoff:
-                            continue
-                    except Exception:
-                        continue
-                    mo = LINE_RE_QUOTED_STATUS.match(line) or LINE_RE_PLAIN_STATUS.match(line)
-                    if not mo:
-                        continue
-                    m["req"] += 1
-                    client = mo.group("xff").strip()
-                    if not client or client == "-":
-                        client = mo.group("ip")
-                    # XFF chains: first hop is the real client
-                    client = client.split(",")[0].strip()
-                    m["clients"][client] += 1
-                    try:
-                        m["rt"].append(float(mo.group("rt")))
-                    except ValueError:
-                        pass
-                    status = mo.group("status")
-                    if status.startswith("4"):
-                        m["err4"] += 1
-                        m["err"] += 1
-                    elif status.startswith("5"):
-                        m["err5"] += 1
-                        m["err"] += 1
-                    ua = mo.group("ua").lower()
-                    if any(k in ua for k in ("python-requests", "curl/", "wget", "go-http-client", "libwww")):
-                        m["bot_ua"] += 1
+            size = os.path.getsize(path)
+            start = max(0, size - max_tail_bytes)
+            with open(path, "rb") as fh:
+                fh.seek(start)
+                if start > 0:
+                    fh.readline()
+                chunk = fh.read().decode("utf-8", errors="replace")
+            for line in chunk.splitlines():
+                if "[" not in line or "]" not in line:
+                    continue
+                ts_part = line.split("[", 1)[1].split("]", 1)[0]
+                ts_dt = _parse_nginx_ts_utc(ts_part)
+                if ts_dt is None or ts_dt < cutoff:
+                    continue
+                mo = LINE_RE_QUOTED_STATUS.match(line) or LINE_RE_PLAIN_STATUS.match(line)
+                if not mo:
+                    continue
+                m["req"] += 1
+                if dom_name:
+                    m["by_domain"][dom_name] += 1
+                client = mo.group("xff").strip()
+                if not client or client == "-":
+                    client = mo.group("ip")
+                # XFF chains: first hop is the real client
+                client = client.split(",")[0].strip()
+                m["clients"][client] += 1
+                try:
+                    m["rt"].append(float(mo.group("rt")))
+                except ValueError:
+                    pass
+                status = mo.group("status")
+                if status.startswith("4"):
+                    m["err4"] += 1
+                    m["err"] += 1
+                elif status.startswith("5"):
+                    m["err5"] += 1
+                    m["err"] += 1
+                ua = mo.group("ua").lower()
+                if any(k in ua for k in ("python-requests", "curl/", "wget", "go-http-client", "libwww")):
+                    m["bot_ua"] += 1
         except OSError:
             continue
     rts = sorted(m["rt"])
     m["rt_med"] = rts[len(rts) // 2] if rts else 0.0
     m["uniq"] = len(m["clients"])
-    m["top_share"] = (m["clients"].most_common(1)[0][1] / m["req"]) if m["req"] else 0.0
+    top_client = m["clients"].most_common(1)[0] if m["clients"] else (None, 0)
+    m["top_client"] = top_client[0]
+    m["top_share"] = (top_client[1] / m["req"]) if m["req"] else 0.0
     m["err_rate"] = (m["err"] / m["req"]) if m["req"] else 0.0
+    m["top_domains"] = m["by_domain"].most_common(5)
     del m["clients"]
     del m["rt"]
+    del m["by_domain"]
     return m
+
+
+def _parse_psi_line(text, metric="avg60", level="some"):
+    target = metric + "="
+    for line in (text or "").splitlines():
+        parts = line.strip().split()
+        if not parts or parts[0] != level:
+            continue
+        for token in parts[1:]:
+            if token.startswith(target):
+                try:
+                    return float(token.split("=", 1)[1])
+                except ValueError:
+                    return 0.0
+    return 0.0
 
 
 def collect_system():
     def psi(name):
         try:
             with open("/proc/pressure/%s" % name) as fh:
-                head = fh.readline()
-            for part in head.split():
-                if part.startswith("some"):
-                    for kv in part.split(","):
-                        if kv.startswith("avg60="):
-                            return float(kv.split("=")[1])
+                return _parse_psi_line(fh.read(), metric="avg60", level="some")
         except Exception:
-            pass
-        return 0.0
+            return 0.0
 
     syn = 0
     try:
@@ -238,10 +285,12 @@ def append_history(sample):
     cutoff = time.time() - HISTORY_RETENTION
     rows = load_history()
     rows.append(sample)
-    with open(HISTORY_FILE, "w") as fh:
+    tmp = HISTORY_FILE + ".tmp"
+    with open(tmp, "w") as fh:
         for r in rows:
             if r.get("ts", 0) >= cutoff:
                 fh.write(json.dumps(r) + "\n")
+    os.replace(tmp, HISTORY_FILE)
 
 
 def baseline_for(rows, now=None):
@@ -380,11 +429,23 @@ def cf_set_level(zone_id, level):
     return cf_request("PATCH", "/zones/%s/settings/security_level" % zone_id, {"value": level})
 
 
-def engage(state):
+def engage(state, target_domains=None):
     zones = cf_zones()
+    # Targeted zone selection: if a single/subset of domains accounts for >=65% of traffic,
+    # only escalate matching Cloudflare zone(s) instead of impacting unrelated sites.
+    selected = zones
+    if target_domains:
+        matched = [
+            (zid, zname)
+            for zid, zname in zones
+            if any(d == zname or d.endswith("." + zname) for d in target_domains)
+        ]
+        if matched:
+            selected = matched
+
     prev = state.get("prev_levels") or {}
     changed, kept, failed = [], [], 0
-    for zid, zname in zones:
+    for zid, zname in selected:
         try:
             cur = cf_get_level(zid)
             if cur == "under_attack":
@@ -400,6 +461,21 @@ def engage(state):
     state["prev_levels"] = prev
     # zones already under_attack (kept) also prove the API works
     return changed, kept, failed
+
+
+def engage_local_fallback(m):
+    """Fallback mitigation when CF_API_TOKEN is unavailable: ban dominant offending IP."""
+    top_ip = m.get("top_client")
+    if top_ip and m.get("top_share", 0) >= 0.45 and m.get("req", 0) >= 80:
+        try:
+            subprocess.run(
+                [os.path.join(HESTIA, "bin", "v-add-firewall-ban"), top_ip, "WEB"],
+                timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            return [f"local-ban:{top_ip}"]
+        except Exception:
+            pass
+    return []
 
 
 def release(state):
@@ -421,7 +497,7 @@ def release(state):
 # Main decision loop
 # ----------------------------------------------------------------------------
 
-def run(once=True, dry=False):
+def run(once=True, dry=False, target_zone=None):
     state = load_state()
     m = collect_nginx()
     s = collect_system()
@@ -456,11 +532,28 @@ def run(once=True, dry=False):
                 if (now - calm_since) < RELEASE_MIN or (now - since) < STAY_MIN:
                     want = "attack"
 
+    # Identify concentrated target domains for targeted mitigation
+    target_domains = [target_zone] if target_zone else None
+    if not target_domains and m.get("top_domains") and m.get("req", 0) > 0:
+        top_dom, top_cnt = m["top_domains"][0]
+        if (top_cnt / max(1, m["req"])) >= 0.65:
+            target_domains = [top_dom]
+
     if not dry:
         if want == "attack" and mode == "calm":
             log("SALDIRI TESPİTİ (skor %.0f): %s" % (score, "; ".join(reasons) or "acil"))
+            if _ap_set_attack_lock:
+                try:
+                    lock_target = target_domains[0] if target_domains and len(target_domains) == 1 else "*"
+                    _ap_set_attack_lock(lock_target, score, "; ".join(reasons) or "DDoS pressure")
+                except Exception:
+                    pass
             try:
-                changed, kept, failed = engage(state)
+                if cf_token():
+                    changed, kept, failed = engage(state, target_domains=target_domains)
+                else:
+                    changed = engage_local_fallback(m)
+                    kept, failed = [], 0
                 if not changed and not kept:
                     # API rejected every zone (e.g. missing "Zone Settings:
                     # Edit" permission) — do NOT fake an attack state.
@@ -472,7 +565,8 @@ def run(once=True, dry=False):
                     log("CRITICAL: hiçbir zone'a under_attack uygulanamadı — CF token iznini kontrol et")
                 else:
                     state.update({"mode": "attack", "since": now, "calm_since": None,
-                                  "last_score": round(score, 1), "last_reasons": reasons})
+                                  "last_score": round(score, 1), "last_reasons": reasons,
+                                  "target_domains": target_domains or []})
                     notify_panel("Warning", "DDoS guard: Under Attack modu AÇILDI "
                                  "(skor %.0f — %s). Etkilenen: %s%s" %
                                  (score, "; ".join(reasons) or "acil",
@@ -482,10 +576,15 @@ def run(once=True, dry=False):
                 log("ERROR: engage başarısız: %s" % e)
         elif want == "calm" and mode == "attack":
             log("Sakinleşme doğrulandı (skor %.0f) — Under Attack kapatılıyor" % score)
+            if _ap_clear_attack_lock:
+                try:
+                    _ap_clear_attack_lock()
+                except Exception:
+                    pass
             try:
-                restored, failed = release(state)
+                restored, failed = release(state) if cf_token() else (["local-mode"], 0)
                 state.update({"mode": "calm", "since": now, "calm_since": None,
-                              "last_score": round(score, 1)})
+                              "last_score": round(score, 1), "target_domains": []})
                 notify_panel("Info", "DDoS guard: saldırı geçti, güvenlik seviyeleri "
                              "geri yüklendi (skor %.0f). %s%s" %
                              (score, ", ".join(restored) or "-",
@@ -502,6 +601,9 @@ def run(once=True, dry=False):
             state["last_score"] = round(score, 1)
         state["calm_since"] = calm_since
         state["updated"] = now
+        state["score"] = round(score, 1)
+        state["signals"] = {"req_1m": m["req"], "uniq": m["uniq"], "psi_cpu": s["psi_cpu"],
+                            "psi_mem": s["psi_mem"], "syn_recv": s["syn_recv"], "load1": s["load1"]}
         save_state(state)
         append_history({
             "ts": now, "req": m["req"], "uniq": m["uniq"], "top_share": round(m["top_share"], 3),
@@ -605,11 +707,21 @@ def self_test():
 
 
 def main():
-    arg = sys.argv[1] if len(sys.argv) > 1 else "--run"
+    args = sys.argv[1:]
+    arg = args[0] if args else "--run"
+    dry = "--dry-run" in args
+    target_zone = None
+    if "--zone" in args:
+        idx = args.index("--zone")
+        if idx + 1 < len(args):
+            target_zone = args[idx + 1]
     if arg == "--self-test":
         sys.exit(self_test())
     if arg == "--status":
         status()
+        return
+    if arg == "--json":
+        print(json.dumps(run(dry=True, target_zone=target_zone), ensure_ascii=False))
         return
     if arg in ("--force-on", "--force-off", "--auto"):
         state = load_state()
@@ -622,9 +734,9 @@ def main():
             log("Manuel mod: %s" % state["forced"])
         state["updated"] = int(time.time())
         save_state(state)
-        run()  # apply immediately
+        run(dry=dry, target_zone=target_zone)  # apply immediately
         return
-    run()
+    run(dry=dry, target_zone=target_zone)
 
 
 if __name__ == "__main__":

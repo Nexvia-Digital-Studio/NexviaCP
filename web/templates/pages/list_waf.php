@@ -517,14 +517,16 @@ function viewScanReport(domain) {
 	const contentDiv = document.getElementById('report_modal_content');
 	document.getElementById('report_modal_title').textContent = domain + ' - ' + ('<?= (($_SESSION['language'] ?? '') === 'tr') ? "Zararlı Kod Raporu" : "Malware Scan Report" ?>');
 
+	const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
 	if (!report) {
 		contentDiv.innerHTML = '<p class="u-text-muted"><?= tohtml(__tr("No scan data available for this domain.", "Bu alan adı için henüz tarama verisi bulunmuyor.")) ?></p>';
 	} else {
 		let html = '<div style="margin-bottom:15px; display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:10px;">';
-		html += '<div style="padding:10px; background:rgba(0,0,0,0.03); border-radius:6px;"><strong><?= tohtml(__tr("Scanned Files:", "Taranan Dosyalar:")) ?></strong> ' + (report.scanned_files || 0) + '</div>';
-		html += '<div style="padding:10px; background:rgba(0,0,0,0.03); border-radius:6px;"><strong><?= tohtml(__tr("Threats Found:", "Bulunan Tehditler:")) ?></strong> <span style="color:' + (report.threats_found > 0 ? '#ef4444' : '#22c55e') + '; font-weight:bold;">' + (report.threats_found || 0) + '</span></div>';
-		html += '<div style="padding:10px; background:rgba(0,0,0,0.03); border-radius:6px;"><strong><?= tohtml(__tr("Quarantined:", "Karantinaya Alınan:")) ?></strong> ' + (report.quarantined || 0) + '</div>';
-		html += '<div style="padding:10px; background:rgba(0,0,0,0.03); border-radius:6px;"><strong><?= tohtml(__tr("Scan Time:", "Tarama Tarihi:")) ?></strong> ' + (report.scan_time || '-') + '</div>';
+		html += '<div style="padding:10px; background:rgba(0,0,0,0.03); border-radius:6px;"><strong><?= tohtml(__tr("Scanned Files:", "Taranan Dosyalar:")) ?></strong> ' + escHtml(report.scanned_files || 0) + '</div>';
+		html += '<div style="padding:10px; background:rgba(0,0,0,0.03); border-radius:6px;"><strong><?= tohtml(__tr("Threats Found:", "Bulunan Tehditler:")) ?></strong> <span style="color:' + (report.threats_found > 0 ? '#ef4444' : '#22c55e') + '; font-weight:bold;">' + escHtml(report.threats_found || 0) + '</span></div>';
+		html += '<div style="padding:10px; background:rgba(0,0,0,0.03); border-radius:6px;"><strong><?= tohtml(__tr("Quarantined:", "Karantinaya Alınan:")) ?></strong> ' + escHtml(report.quarantined || 0) + '</div>';
+		html += '<div style="padding:10px; background:rgba(0,0,0,0.03); border-radius:6px;"><strong><?= tohtml(__tr("Scan Time:", "Tarama Tarihi:")) ?></strong> ' + escHtml(report.scan_time || '-') + '</div>';
 		html += '</div>';
 
 		if (report.findings && report.findings.length > 0) {
@@ -533,15 +535,15 @@ function viewScanReport(domain) {
 			report.findings.forEach((f, idx) => {
 				html += '<div style="padding:12px; border-radius:6px; border:1px solid #fca5a5; background:#fef2f2;">';
 				html += '<div style="display:flex; justify-content:space-between; margin-bottom:5px;">';
-				html += '<strong style="color:#b91c1c;">#' + (idx + 1) + ' ' + (f.description || f.threat_type) + '</strong>';
-				html += '<span class="badge" style="background:#ef4444; color:#fff; font-size:10px;">' + (f.severity || 'CRITICAL') + '</span>';
+				html += '<strong style="color:#b91c1c;">#' + (idx + 1) + ' ' + escHtml(f.description || f.threat_type) + '</strong>';
+				html += '<span class="badge" style="background:#ef4444; color:#fff; font-size:10px;">' + escHtml(f.severity || 'CRITICAL') + '</span>';
 				html += '</div>';
-				html += '<div style="font-size:12px; font-family:monospace; margin-bottom:4px;"><strong><?= tohtml(__tr("File:", "Dosya:")) ?></strong> ' + (f.file || f.relative_file) + ' (Line: ' + f.line + ')</div>';
+				html += '<div style="font-size:12px; font-family:monospace; margin-bottom:4px;"><strong><?= tohtml(__tr("File:", "Dosya:")) ?></strong> ' + escHtml(f.file || f.relative_file) + ' (Line: ' + escHtml(f.line) + ')</div>';
 				if (f.snippet) {
-					html += '<div style="font-size:11px; font-family:monospace; background:rgba(0,0,0,0.06); padding:6px; border-radius:4px; margin-top:4px; overflow-x:auto;">' + f.snippet + '</div>';
+					html += '<div style="font-size:11px; font-family:monospace; background:rgba(0,0,0,0.06); padding:6px; border-radius:4px; margin-top:4px; overflow-x:auto;">' + escHtml(f.snippet) + '</div>';
 				}
 				if (f.quarantined) {
-					html += '<div style="font-size:11px; color:#15803d; margin-top:5px;">🔒 <strong><?= tohtml(__tr("Status:", "Durum:")) ?></strong> <?= tohtml(__tr("File safely quarantined with permissions 000.", "Dosya 000 yetkisi ile güvenli karantinaya alındı.")) ?></div>';
+					html += '<div style="font-size:11px; color:#15803d; margin-top:5px;">🔒 <strong><?= tohtml(__tr("Status:", "Durum:")) ?></strong> <?= tohtml(__tr("File safely quarantined.", "Dosya güvenli karantinaya alındı.")) ?></div>';
 				}
 				html += '</div>';
 			});

@@ -15,8 +15,16 @@
 # that the panel dashboard reads.
 
 # Argument definition
+DRY_RUN=0
+if [ "$1" = "--dry-run" ]; then
+	DRY_RUN=1
+	shift
+fi
 target_user=$1
 target_domain=$2
+if [ "$3" = "--dry-run" ]; then
+	DRY_RUN=1
+fi
 
 # Includes
 # shellcheck source=/etc/hestiacp/hestia.conf
@@ -32,12 +40,12 @@ fi
 
 ENGINE="$HESTIA/lib/nexvia-demand-engine.py"
 GOV_DIR="/var/lib/hestia/governance"
-mkdir -p "$GOV_DIR" 2>/dev/null || true
-chmod 700 "$GOV_DIR" 2>/dev/null || true
+mkdir -p "$GOV_DIR" 2> /dev/null || true
+chmod 700 "$GOV_DIR" 2> /dev/null || true
 
 # Serialize concurrent tuning passes (cron + panel trigger)
 LOCK_FILE="$GOV_DIR/tune.lock"
-exec 8>"$LOCK_FILE"
+exec 8> "$LOCK_FILE"
 flock -n 8 || exit 0
 
 #----------------------------------------------------------#
@@ -65,13 +73,17 @@ except Exception:
 	sys.exit(1)
 v = doc.get(sys.argv[1], '')
 print(v if not isinstance(v, list) else ','.join(v))
-" "$2" 2>/dev/null
+" "$2" 2> /dev/null
 }
 
 # Function to tune a single domain
 tune_domain() {
 	local u="$1"
 	local d="$2"
+
+	# CRITICAL: ensure USER_DATA points to current user inside multi-user cron loops
+	user="$u"
+	USER_DATA="$HESTIA/data/users/$u"
 
 	# Read priority (default: 0 = Auto)
 	local prio=$(get_object_value 'web' 'DOMAIN' "$d" '$RESOURCE_PRIORITY')
@@ -81,20 +93,20 @@ tune_domain() {
 	# the engine scores them distress-first and never idles them; docker
 	# domains get real container memory pressure instead of PHP cgroups.
 	local wline
-	wline=$(grep -F "DOMAIN='$d'" "$HESTIA/data/users/$u/web.conf" 2>/dev/null | head -1)
+	wline=$(grep -F "DOMAIN='$d'" "$HESTIA/data/users/$u/web.conf" 2> /dev/null | head -1)
 	local app_type
 	app_type=$(echo "$wline" | grep -o "APP_TYPE='[^']*'" | cut -d"'" -f2)
 	if [ -z "$app_type" ]; then
 		local tpl_type
 		tpl_type=$(echo "$wline" | grep -o "TPL='[^']*'" | cut -d"'" -f2)
-		case "$tpl_type" in dotnet*|node-js*|python*|reverse-proxy*|custom-port*) app_type="$tpl_type" ;; esac
+		case "$tpl_type" in dotnet* | node-js* | python* | reverse-proxy* | custom-port*) app_type="$tpl_type" ;; esac
 	fi
 
 	# Auto-detect standalone app runtime from directory content or processes
 	if [ -z "$app_type" ]; then
 		local web_dir="$HOMEDIR/$u/web/$d"
 		if [ -d "$web_dir" ]; then
-			if ls "$web_dir"/*.dll "$web_dir"/public_html/*.dll "$web_dir"/appsettings.json "$web_dir"/public_html/appsettings.json >/dev/null 2>&1; then
+			if ls "$web_dir"/*.dll "$web_dir"/public_html/*.dll "$web_dir"/appsettings.json "$web_dir"/public_html/appsettings.json > /dev/null 2>&1; then
 				app_type="dotnet"
 			elif [ -f "$web_dir/public_html/package.json" ] || [ -f "$web_dir/package.json" ]; then
 				app_type="node-js"
@@ -131,10 +143,13 @@ tune_domain() {
 	# decides state and writes the governance state JSON; the same JSON is
 	# echoed on stdout.
 	local out=""
+	local dry_flag=()
+	[ "$DRY_RUN" -eq 1 ] && dry_flag=(--dry-run)
 	if [ -x "$ENGINE" ] && [ -x "$(command -v python3)" ]; then
 		out=$("$ENGINE" --user "$u" --domain "$d" --priority "$prio" \
 			--gov-dir "$GOV_DIR" --homedir "$HOMEDIR" \
-			${engine_extra[@]+"${engine_extra[@]}"} 2>/dev/null) || out=""
+			${dry_flag[@]+"${dry_flag[@]}"} \
+			${engine_extra[@]+"${engine_extra[@]}"} 2> /dev/null) || out=""
 	fi
 
 	local status="active"
@@ -158,9 +173,106 @@ tune_domain() {
 	local old_max=$(get_object_value 'web' 'DOMAIN' "$d" '$WEB_CGROUP_MAX')
 	local old_cpu=$(get_object_value 'web' 'DOMAIN' "$d" '$WEB_CPU_QUOTA')
 
-	if [ "$old_high" != "$mem_high" ] || [ "$old_max" != "$mem_max" ] || [ "$old_cpu" != "$cpu_quota" ]; then
-		$BIN/v-change-web-domain-cgroup "$u" "$d" "$mem_high" "$mem_max" "$cpu_quota" >/dev/null 2>&1 || true
+	if [ "$DRY_RUN" -eq 0 ]; then
+		if [ "$old_high" != "$mem_high" ] || [ "$old_max" != "$mem_max" ] || [ "$old_cpu" != "$cpu_quota" ]; then
+			$BIN/v-change-web-domain-cgroup "$u" "$d" "$mem_high" "$mem_max" "$cpu_quota" > /dev/null 2>&1 || true
+		fi
 	fi
+}
+
+# Host-wide RAM budget guard: prevents overcommitting host RAM across all tuned domains.
+enforce_host_ram_budget() {
+	[ "$DRY_RUN" -eq 1 ] && return 0
+	[ -r /proc/meminfo ] || return 0
+	python3 - "$GOV_DIR" "$BIN/v-change-web-domain-cgroup" << 'PYEOF' 2> /dev/null || true
+import glob, json, os, re, subprocess, sys
+
+gov_dir = sys.argv[1]
+cgroup_bin = sys.argv[2]
+
+def to_mb(val):
+    s = str(val or "").strip().upper()
+    m = re.match(r"^(\d+(?:\.\d+)?)([KMG]?)$", s)
+    if not m:
+        return 0
+    num, unit = float(m.group(1)), m.group(2)
+    if unit == "G":
+        return int(num * 1024)
+    if unit == "K":
+        return max(1, int(num / 1024))
+    return int(num)
+
+def fmt_mb(mb):
+    mb = max(64, int(round(mb / 32.0) * 32))
+    return f"{mb // 1024}G" if mb >= 1024 and mb % 1024 == 0 else f"{mb}M"
+
+total_mb = 0
+with open("/proc/meminfo") as fh:
+    for ln in fh:
+        if ln.startswith("MemTotal:"):
+            total_mb = int(ln.split()[1]) // 1024
+            break
+if total_mb < 512:
+    sys.exit(0)
+
+budget_pct = 85
+pol_path = os.path.join(os.environ.get("NEXVIA_AUTOPILOT_DIR", "/var/lib/hestia/autopilot"), "policy.json")
+try:
+    if os.path.exists(pol_path):
+        pol = json.load(open(pol_path))
+        budget_pct = max(50, min(95, int(pol.get("safety", {}).get("host_ram_budget_pct", 85))))
+except Exception:
+    pass
+
+budget_mb = int(total_mb * (budget_pct / 100.0))
+rows = []
+for jf in glob.glob(os.path.join(gov_dir, "*.json")):
+    bn = os.path.basename(jf)
+    if bn in ("ddos-guard.json", "docker-stats.snapshot.json"):
+        continue
+    try:
+        doc = json.load(open(jf))
+        if doc.get("DOMAIN") and doc.get("USER"):
+            doc["_file"] = jf
+            doc["_max_mb"] = to_mb(doc.get("MEMORY_MAX"))
+            doc["_high_mb"] = to_mb(doc.get("MEMORY_HIGH"))
+            rows.append(doc)
+    except Exception:
+        continue
+
+total_alloc = sum(r["_max_mb"] for r in rows)
+if total_alloc <= budget_mb or total_alloc <= 0:
+    sys.exit(0)
+
+# Scale down auto-managed non-VIP domains proportionally to stay within host RAM budget
+vip_mb = sum(r["_max_mb"] for r in rows if int(r.get("PRIORITY", 0)) >= 4)
+flex_rows = [r for r in rows if int(r.get("PRIORITY", 0)) < 4 and r["_max_mb"] > 128]
+flex_alloc = sum(r["_max_mb"] for r in flex_rows)
+remaining_mb = max(256, budget_mb - vip_mb)
+if flex_alloc <= 0 or flex_alloc <= remaining_mb:
+    sys.exit(0)
+
+ratio = remaining_mb / float(flex_alloc)
+for r in flex_rows:
+    new_max_mb = max(128, int(r["_max_mb"] * ratio))
+    new_high_mb = max(64, min(new_max_mb - 32, int(r["_high_mb"] * ratio)))
+    new_max = fmt_mb(new_max_mb)
+    new_high = fmt_mb(new_high_mb)
+    if new_max != r.get("MEMORY_MAX"):
+        r["MEMORY_MAX"] = new_max
+        r["MEMORY_HIGH"] = new_high
+        reasons = list(r.get("REASONS") or [])
+        if "host_ram_budget_capped" not in reasons:
+            reasons.append("host_ram_budget_capped")
+        r["REASONS"] = reasons
+        with open(r["_file"] + ".tmp", "w") as out:
+            json.dump({k: v for k, v in r.items() if not k.startswith("_")}, out)
+        os.replace(r["_file"] + ".tmp", r["_file"])
+        subprocess.run(
+            [cgroup_bin, r["USER"], r["DOMAIN"], new_high, new_max, r.get("CPU_QUOTA", "100%")],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+        )
+PYEOF
 }
 
 # Main Execution Loop
@@ -190,6 +302,7 @@ else
 			done
 		done
 	fi
+	enforce_host_ram_budget
 fi
 
 exit 0

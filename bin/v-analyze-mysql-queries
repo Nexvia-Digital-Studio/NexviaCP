@@ -201,19 +201,85 @@ def normalize_sql(query_str):
     q_norm = re.sub(r'\bIN\s*\(\s*\?(?:\s*,\s*\?)*\s*\)', 'IN (?)', q_norm, flags=re.IGNORECASE)
     return q_norm, q
 
-# AI Recommendation Engine
+# Schema & EXPLAIN verification helpers (prevents fake/duplicate/wrong-table index advice)
+_schema_cache = {}
+
+def _mysql_query_lines(sql, db=None):
+    cmd = ["mysql", "-N", "-B"]
+    if db and re.match(r"^[a-zA-Z0-9_.-]{1,128}$", db):
+        cmd.append(db)
+    cmd.extend(["-e", sql])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+        if r.returncode == 0:
+            return [ln for ln in r.stdout.splitlines() if ln.strip()]
+    except Exception:
+        pass
+    return []
+
+def _get_table_schema(db_name, table_name):
+    key = (db_name, table_name)
+    if key in _schema_cache:
+        return _schema_cache[key]
+    info = {"columns": set(), "indexed_prefixes": set(), "pk_cols": set(), "verified": False}
+    if not db_name or not table_name or not re.match(r"^[a-zA-Z0-9_]+$", db_name) or not re.match(r"^[a-zA-Z0-9_]+$", table_name):
+        _schema_cache[key] = info
+        return info
+    cols = _mysql_query_lines(
+        f"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='{db_name}' AND TABLE_NAME='{table_name}';"
+    )
+    if cols:
+        info["columns"] = set(cols)
+        info["verified"] = True
+        stats = _mysql_query_lines(
+            f"SELECT INDEX_NAME, SEQ_IN_INDEX, COLUMN_NAME FROM information_schema.STATISTICS "
+            f"WHERE TABLE_SCHEMA='{db_name}' AND TABLE_NAME='{table_name}' ORDER BY INDEX_NAME, SEQ_IN_INDEX;"
+        )
+        by_idx = {}
+        for ln in stats:
+            parts = ln.split("\t")
+            if len(parts) >= 3:
+                iname, _seq, cname = parts[0], parts[1], parts[2]
+                by_idx.setdefault(iname, []).append(cname)
+                if iname == "PRIMARY":
+                    info["pk_cols"].add(cname)
+        for seq_cols in by_idx.values():
+            for k in range(1, len(seq_cols) + 1):
+                info["indexed_prefixes"].add(tuple(seq_cols[:k]))
+    _schema_cache[key] = info
+    return info
+
+def _run_explain_select(db_name, sample_sql):
+    if not db_name or not re.match(r"^\s*SELECT\b", sample_sql, re.IGNORECASE):
+        return None
+    if re.search(r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|INTO\s+OUTFILE)\b", sample_sql, re.IGNORECASE):
+        return None
+    lines = _mysql_query_lines("EXPLAIN FORMAT=JSON " + sample_sql.rstrip(";"), db=db_name)
+    if not lines:
+        return None
+    try:
+        doc = json.loads("\n".join(lines))
+        raw = json.dumps(doc)
+        return {
+            "full_scan": '"access_type": "ALL"' in raw,
+            "filesort": '"using_filesort": true' in raw,
+            "temp_table": '"using_temporary_table": true' in raw,
+        }
+    except Exception:
+        return None
+
+# Smart EXPLAIN-Backed Index Recommendation Engine
 def analyze_query_for_indexes(sample_sql, avg_rows_examined, avg_rows_sent, avg_time, db_name):
     clean_sql = re.sub(r'\s+', ' ', sample_sql.strip())
-    
-    # Detect primary statement type
+
     match_select = re.search(r'\bSELECT\b(.*?)\bFROM\b\s+([`\w]+)(.*)', clean_sql, re.IGNORECASE)
     match_update = re.search(r'\bUPDATE\b\s+([`\w]+)\s+\bSET\b(.*)', clean_sql, re.IGNORECASE)
     match_delete = re.search(r'\bDELETE\b\s+\bFROM\b\s+([`\w]+)(.*)', clean_sql, re.IGNORECASE)
-    
+
     table_name = "unknown_table"
     clause_str = ""
     stmt_type = "SELECT"
-    
+
     if match_select:
         table_name = match_select.group(2).replace('`', '')
         clause_str = match_select.group(3)
@@ -226,31 +292,48 @@ def analyze_query_for_indexes(sample_sql, avg_rows_examined, avg_rows_sent, avg_
         table_name = match_delete.group(1).replace('`', '')
         clause_str = match_delete.group(2)
         stmt_type = "DELETE"
-    
-    # Extract WHERE predicates
+
+    scan_ratio = avg_rows_examined / max(avg_rows_sent, 1.0)
+    is_sys_db = (db_name.lower() in ("information_schema", "performance_schema", "mysql", "sys")
+                 or "information_schema" in table_name.lower()
+                 or "performance_schema" in table_name.lower())
+
+    if is_sys_db or table_name == "unknown_table":
+        return {
+            "table": table_name,
+            "statement_type": stmt_type,
+            "index_name": "",
+            "index_columns": [],
+            "suggested_sql": "",
+            "ai_explanation": "MySQL/MariaDB sistem kataloğu veya çözümlenemeyen sorgu — manuel indeks önerilmez.",
+            "scan_ratio": round(scan_ratio, 2),
+            "is_system_db": True,
+            "schema_verified": False,
+        }
+
+    schema = _get_table_schema(db_name, table_name)
+    explain = _run_explain_select(db_name, clean_sql)
+
     where_cols = []
     where_match = re.search(r'\bWHERE\b(.*?)(?:\bGROUP\b|\bORDER\b|\bLIMIT\b|\bHAVING\b|$)', clause_str, re.IGNORECASE)
     if where_match:
         where_body = where_match.group(1)
-        # Find column = / > / < / IN / LIKE
         predicates = re.findall(r'([`\w\.]+)\s*(?:=|!=|<>|>=|<=|>|<|\bIN\b|\bLIKE\b|\bBETWEEN\b|\bIS\b)', where_body, re.IGNORECASE)
         for pred in predicates:
             col = pred.split('.')[-1].replace('`', '').strip()
             if col and col.lower() not in ('and', 'or', 'not', 'null', 'true', 'false', 'select') and col not in where_cols:
                 where_cols.append(col)
 
-    # Extract JOIN conditions
     join_cols = []
     joins = re.findall(r'\b(?:INNER|LEFT|RIGHT|CROSS)?\s*JOIN\s+[`\w]+\s+ON\s+([^()]+?)(?:\bWHERE\b|\bJOIN\b|\bGROUP\b|\bORDER\b|\bLIMIT\b|$)', clause_str, re.IGNORECASE)
     for j in joins:
         j_preds = re.findall(r'([`\w\.]+)\s*=\s*([`\w\.]+)', j)
         for p1, p2 in j_preds:
-            c1 = p1.split('.')[-1].replace('`', '').strip()
-            c2 = p2.split('.')[-1].replace('`', '').strip()
-            if c1 and c1 not in join_cols: join_cols.append(c1)
-            if c2 and c2 not in join_cols: join_cols.append(c2)
+            for p_item in (p1, p2):
+                c = p_item.split('.')[-1].replace('`', '').strip()
+                if c and c not in join_cols:
+                    join_cols.append(c)
 
-    # Extract ORDER BY columns
     order_cols = []
     order_match = re.search(r'\bORDER\s+BY\b(.*?)(?:\bLIMIT\b|$)', clause_str, re.IGNORECASE)
     if order_match:
@@ -261,76 +344,80 @@ def analyze_query_for_indexes(sample_sql, avg_rows_examined, avg_rows_sent, avg_
             if col and col.lower() not in ('asc', 'desc', 'rand') and col not in order_cols:
                 order_cols.append(col)
 
-    # Apply ESR (Equality, Sort, Range) ordering rule for optimal composite index
+    # Filter candidate columns against real table schema (eliminates JOIN wrong-table bugs)
     indexed_columns = []
-    for c in join_cols:
-        if c not in indexed_columns:
-            indexed_columns.append(c)
-    for c in where_cols:
-        if c not in indexed_columns:
-            indexed_columns.append(c)
-    for c in order_cols:
-        if c not in indexed_columns and len(indexed_columns) < 4:
+    for c in (join_cols + where_cols + order_cols):
+        if schema["verified"] and c not in schema["columns"]:
+            continue
+        if c not in indexed_columns and len(indexed_columns) < 3:
             indexed_columns.append(c)
 
-    # Limit composite index to max 3-4 key columns for optimal B-Tree performance
-    target_index_cols = indexed_columns[:3] if indexed_columns else ["id"]
-    idx_name = f"idx_{table_name}_{'_'.join(target_index_cols)}"[:64]
-    cols_joined = ", ".join([f"`{c}`" for c in target_index_cols])
-    
-    suggested_sql = f"CREATE INDEX `{idx_name}` ON `{table_name}` ({cols_joined});"
-    
-    # Calculate Scan Efficiency Ratio
-    scan_ratio = avg_rows_examined / max(avg_rows_sent, 1.0)
-    
-    is_sys_db = (db_name.lower() in ("information_schema", "performance_schema", "mysql", "sys") 
-                 or "information_schema" in table_name.lower() 
-                 or "performance_schema" in table_name.lower())
-
-    if is_sys_db:
+    # Never blindly fabricate an index on `id` if no real filter/join/order columns exist
+    if not indexed_columns:
         return {
             "table": table_name,
             "statement_type": stmt_type,
             "index_name": "",
             "index_columns": [],
             "suggested_sql": "",
-            "ai_explanation": "MySQL/MariaDB dahili sistem kataloğu sorgusudur. Dahili tablolar sanal bellek motoru üzerinde çalıştığı için manuel indeks gerekmez/oluşturulamaz.",
+            "ai_explanation": f"Sorguda `{table_name}` tablosu için güvenli bir WHERE/JOIN/ORDER sütunu bulunamadı (ör. tam tablo taraması veya LIMIT/OFFSET sorgusu — sorgu yeniden yazımı önerilir).",
             "scan_ratio": round(scan_ratio, 2),
-            "is_system_db": True
+            "is_system_db": False,
+            "schema_verified": schema["verified"],
+            "explain": explain,
         }
 
-    # Limit composite index to max 3-4 key columns for optimal B-Tree performance
-    target_index_cols = indexed_columns[:3] if indexed_columns else ["id"]
+    # Check if an existing index (or PRIMARY KEY) already covers this column prefix
+    if schema["verified"] and tuple(indexed_columns) in schema["indexed_prefixes"]:
+        return {
+            "table": table_name,
+            "statement_type": stmt_type,
+            "index_name": "",
+            "index_columns": indexed_columns,
+            "suggested_sql": "",
+            "already_indexed": True,
+            "ai_explanation": f"`{table_name}` ({', '.join(indexed_columns)}) sütunları zaten mevcut bir indeks/PRIMARY KEY tarafından kapsanıyor. Gecikme nedeni büyük sonuç kümesi, kilit beklemesi veya sorgu yapısı olabilir.",
+            "scan_ratio": round(scan_ratio, 2),
+            "is_system_db": False,
+            "schema_verified": True,
+            "explain": explain,
+        }
+
+    target_index_cols = indexed_columns[:3]
     idx_name = f"idx_{table_name}_{'_'.join(target_index_cols)}"[:64]
     cols_joined = ", ".join([f"`{c}`" for c in target_index_cols])
-    
     suggested_sql = f"CREATE INDEX `{idx_name}` ON `{table_name}` ({cols_joined});"
-    
-    # Formulate AI Insight
+
     reasons = []
+    if explain and explain.get("full_scan"):
+        reasons.append("EXPLAIN confirmed full table scan (access_type=ALL).")
+    if explain and explain.get("filesort"):
+        reasons.append("EXPLAIN confirmed filesort.")
     if scan_ratio > 20:
-        reasons.append(f"High Full-Table Scan Ratio ({scan_ratio:.1f}x): Query examined {avg_rows_examined:,.0f} rows to retrieve only {avg_rows_sent:,.0f} rows.")
+        reasons.append(f"High scan ratio ({scan_ratio:.1f}x: {avg_rows_examined:,.0f} examined vs {avg_rows_sent:,.0f} returned).")
     if order_cols:
-        reasons.append(f"Filesort bottleneck: ORDER BY ({', '.join(order_cols)}) requires temporary buffer sorting.")
+        reasons.append(f"ORDER BY sorting on ({', '.join(order_cols[:2])}).")
     if join_cols:
-        reasons.append(f"Nested-loop JOIN contention on join keys ({', '.join(join_cols)}).")
+        reasons.append(f"JOIN lookup on ({', '.join(join_cols[:2])}).")
     if stmt_type in ("UPDATE", "DELETE"):
-        reasons.append(f"Unindexed {stmt_type} acquires full table locks, blocking concurrent write transactions.")
-    
+        reasons.append(f"Unindexed {stmt_type} risks wide row/table locks.")
     if not reasons:
-        reasons.append(f"Index on ({cols_joined}) reduces disk I/O and converts sequential scan to logarithmic B-Tree lookup.")
-        
-    ai_explanation = " ".join(reasons) + f" Creating index `{idx_name}` will reduce latency from {avg_time:.3f}s to <0.01s."
-    
+        reasons.append(f"Composite B-Tree index on ({cols_joined}) avoids sequential scan (avg {avg_time:.3f}s).")
+    if schema["verified"]:
+        reasons.append("Columns & non-existence verified against information_schema.")
+
     return {
         "table": table_name,
         "statement_type": stmt_type,
         "index_name": idx_name,
         "index_columns": target_index_cols,
         "suggested_sql": suggested_sql,
-        "ai_explanation": ai_explanation,
+        "ai_explanation": " ".join(reasons),
         "scan_ratio": round(scan_ratio, 2),
-        "is_system_db": False
+        "is_system_db": False,
+        "schema_verified": schema["verified"],
+        "already_indexed": False,
+        "explain": explain,
     }
 
 # Parse slow query log

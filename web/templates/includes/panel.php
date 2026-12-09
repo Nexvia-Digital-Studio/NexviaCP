@@ -67,7 +67,8 @@ $nx_tab_meta = [
 	"API_SERVICES" => [_("API"), "/list/api/", $nx_tr("API & Backend Services", "API & Arka Plan Servisleri"), $nx_tr("Standalone backend services and runtime ports", "Bağımsız API servisleri ve çalışma portları")],
 	"API" => [_("API"), "/list/api/", $nx_tr("API & Backend Services", "API & Arka Plan Servisleri"), $nx_tr("Standalone backend services and runtime ports", "Bağımsız API servisleri ve çalışma portları")],
 	"DOCKER" => [_("Docker"), "/list/docker/", $nx_tr("Docker Manager", "Docker Yönetimi"), $nx_tr("Containers, stacks, and runtime orchestration", "Konteynerler ve servis orkestrasyonu")],
-	"RESOURCES" => [$nx_tr("Resources", "Kaynaklar"), "/list/resources/", $nx_tr("Resource Governance", "Kaynak Yönetimi"), $nx_tr("Live CPU/RAM monitoring and per-domain limits", "Anlık CPU/RAM izleme ve domain kaynak limitleri")],
+	"AUTOPILOT" => [$nx_tr("Autopilot Center", "Otopilot Merkezi"), "/list/autopilot/", $nx_tr("Smart Autopilot Control Center", "Akıllı Otopilot Kontrol Merkezi"), $nx_tr("Unified autonomous security, self-healing, resource governance, anomalies & operations", "Tek çatı altında oto-güvenlik, oto-onarım, akıllı kaynak, anomali ve operasyon yönetimi")],
+	"RESOURCES" => [$nx_tr("Resources", "Kaynaklar"), "/list/autopilot/?tab=resources", $nx_tr("Resource Governance", "Kaynak Yönetimi"), $nx_tr("Live CPU/RAM monitoring and per-domain limits", "Anlık CPU/RAM izleme ve domain kaynak limitleri")],
 	"GOVERNANCE" => [$nx_tr("Resources", "Kaynaklar"), "/list/resources/", $nx_tr("Resource Governance", "Kaynak Yönetimi"), $nx_tr("Live CPU/RAM monitoring and per-domain limits", "Anlık CPU/RAM izleme ve domain kaynak limitleri")],
 	"CACHE" => [$nx_tr("Cache", "Önbellek"), "/list/cache/", $nx_tr("Cache & Performance", "Önbellek & Performans"), $nx_tr("Redis isolation, Nginx microcache, and SQL query insights", "Redis izolasyonu, Nginx önbelleği ve yavaş SQL analizi")],
 	"PERFORMANCE" => [$nx_tr("Cache", "Önbellek"), "/list/cache/", $nx_tr("Cache & Performance", "Önbellek & Performans"), $nx_tr("Redis isolation, Nginx microcache, and SQL query insights", "Redis izolasyonu, Nginx önbelleği ve yavaş SQL analizi")],
@@ -153,6 +154,9 @@ $nx_std_list_tabs = [
 	"API_SERVICES",
 	"API",
 	"UPDATES",
+	"AUTOPILOT",
+	"RESOURCES",
+	"GOVERNANCE",
 	"WAF",
 	"SECURITY",
 	"THREATS",
@@ -463,13 +467,6 @@ try {
 					</li>
 
 					<li class="nx-nav-item">
-						<a class="nx-nav-link <?php if ($TAB == "RESOURCES" || $TAB == "GOVERNANCE") { echo "active"; } ?>" href="/list/resources/" title="<?= $nx_tr("Smart Resource Governance", "Akıllı Kaynak Yönetimi") ?>" <?= ($TAB == "RESOURCES" || $TAB == "GOVERNANCE") ? 'aria-current="page"' : "" ?>>
-							<i class="fas fa-microchip nx-nav-icon"></i>
-							<span class="nx-nav-label"><?= $nx_tr("Resources", "Kaynak") ?></span>
-						</a>
-					</li>
-
-					<li class="nx-nav-item">
 						<a class="nx-nav-link <?php if ($TAB == "CACHE" || $TAB == "PERFORMANCE") { echo "active"; } ?>" href="/list/cache/" title="<?= $nx_tr("Cache & Performance Optimizer", "Önbellek & Performans") ?>" <?= ($TAB == "CACHE" || $TAB == "PERFORMANCE") ? 'aria-current="page"' : "" ?>>
 							<i class="fas fa-gauge-high nx-nav-icon"></i>
 							<span class="nx-nav-label"><?= $nx_tr("Cache", "Önbellek") ?></span>
@@ -493,36 +490,18 @@ try {
 				</ul>
 			</div>
 
-			<!-- Group 4: Manage & Security (Admin Only) -->
+			<!-- Group 4: Manage & Autonomous Control (Admin Only) -->
 			<div class="nx-nav-group" data-group-label="<?= $nx_tr("Manage", "Yönetim") ?>">
 				<div class="nx-nav-group-title"><?= $nx_tr("Manage", "Yönetim") ?></div>
 				<ul class="nx-nav-list">
-
+					<?php
+					$nx_autopilot_tabs = ["AUTOPILOT", "WAF", "SECURITY", "THREATS", "AI_HEALING", "HEALING", "HEALTH", "ANOMALIES", "CVES", "NOTIFY", "MAINTENANCE", "RESOURCES", "GOVERNANCE"];
+					$nx_is_autopilot_active = in_array($TAB, $nx_autopilot_tabs, true);
+					?>
 					<li class="nx-nav-item">
-						<a class="nx-nav-link <?php if ($TAB == "WAF" || $TAB == "SECURITY" || $TAB == "THREATS") { echo "active"; } ?>" href="/list/waf/" title="<?= $nx_tr("Threat Shield & WAF", "Güvenlik & WAF") ?>" <?= ($TAB == "WAF" || $TAB == "SECURITY" || $TAB == "THREATS") ? 'aria-current="page"' : "" ?>>
-							<i class="fas fa-shield-halved nx-nav-icon"></i>
-							<span class="nx-nav-label"><?= $nx_tr("Security & WAF", "Güvenlik & WAF") ?></span>
-						</a>
-					</li>
-
-					<li class="nx-nav-item">
-						<a class="nx-nav-link <?php if ($TAB == "AI_HEALING" || $TAB == "HEALING") { echo "active"; } ?>" href="/list/ai-healing/" title="<?= $nx_tr("AI Ops & Self-Healing Hub", "AI Onarım Merkezi") ?>" <?= ($TAB == "AI_HEALING" || $TAB == "HEALING") ? 'aria-current="page"' : "" ?>>
-							<i class="fas fa-heart-pulse nx-nav-icon"></i>
-							<span class="nx-nav-label"><?= $nx_tr("AI Healing", "AI Onarım") ?></span>
-						</a>
-					</li>
-
-					<li class="nx-nav-item">
-						<a class="nx-nav-link <?php if ($TAB == "HEALTH") { echo "active"; } ?>" href="/list/health/" title="<?= $nx_tr("Health & Certificates", "Sağlık ve Sertifikalar") ?>" <?= $TAB == "HEALTH" ? 'aria-current="page"' : "" ?>>
-							<i class="fas fa-tower-broadcast nx-nav-icon"></i>
-							<span class="nx-nav-label"><?= $nx_tr("Health & SSL", "Sağlık & SSL") ?></span>
-						</a>
-					</li>
-
-					<li class="nx-nav-item">
-						<a class="nx-nav-link <?php if ($TAB == "ANOMALIES") { echo "active"; } ?>" href="/list/anomalies/" title="<?= $nx_tr("Domain Anomaly Monitor", "Domain Anomali İzleme") ?>" <?= $TAB == "ANOMALIES" ? 'aria-current="page"' : "" ?>>
-							<i class="fas fa-satellite-dish nx-nav-icon"></i>
-							<span class="nx-nav-label"><?= $nx_tr("Anomalies", "Anomali İzleme") ?></span>
+						<a class="nx-nav-link <?php if ($nx_is_autopilot_active) { echo "active"; } ?>" href="/list/autopilot/" title="<?= $nx_tr("Smart Autopilot Control Center (Security, Healing, Resources, Anomalies, Ops)", "Akıllı Otopilot Kontrol Merkezi (Güvenlik, Onarım, Kaynak, Anomali, Bakım)") ?>" <?= $nx_is_autopilot_active ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-radar nx-nav-icon fa-shield-halved"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Autopilot Center", "Otopilot Merkezi") ?></span>
 						</a>
 					</li>
 
@@ -530,13 +509,6 @@ try {
 						<a class="nx-nav-link <?php if ($TAB == "DOMAIN_EXPIRY") { echo "active"; } ?>" href="/list/domain-expiry/" title="<?= $nx_tr("Domain Validity & Expiry", "Domain Süreleri") ?>" <?= $TAB == "DOMAIN_EXPIRY" ? 'aria-current="page"' : "" ?>>
 							<i class="fas fa-hourglass-half nx-nav-icon"></i>
 							<span class="nx-nav-label"><?= $nx_tr("Expirations", "Domain Süreleri") ?></span>
-						</a>
-					</li>
-
-					<li class="nx-nav-item">
-						<a class="nx-nav-link <?php if ($TAB == "CVES") { echo "active"; } ?>" href="/list/cves/" title="<?= $nx_tr("Security & CVE Scan", "Güvenlik ve CVE Taraması") ?>" <?= $TAB == "CVES" ? 'aria-current="page"' : "" ?>>
-							<i class="fas fa-bug-slash nx-nav-icon"></i>
-							<span class="nx-nav-label"><?= $nx_tr("CVE Scan", "CVE Taraması") ?></span>
 						</a>
 					</li>
 
@@ -551,20 +523,6 @@ try {
 						<a class="nx-nav-link <?php if ($TAB == "API_AUDIT") { echo "active"; } ?>" href="/list/api-audit/" title="<?= $nx_tr("API Audit", "API Denetimi") ?>" <?= $TAB == "API_AUDIT" ? 'aria-current="page"' : "" ?>>
 							<i class="fas fa-key nx-nav-icon"></i>
 							<span class="nx-nav-label"><?= $nx_tr("API Audit", "API Denetimi") ?></span>
-						</a>
-					</li>
-
-					<li class="nx-nav-item">
-						<a class="nx-nav-link <?php if ($TAB == "NOTIFY") { echo "active"; } ?>" href="/list/notify/" title="<?= $nx_tr("Notification Channels", "Bildirim Kanalları") ?>" <?= $TAB == "NOTIFY" ? 'aria-current="page"' : "" ?>>
-							<i class="fas fa-bell nx-nav-icon"></i>
-							<span class="nx-nav-label"><?= $nx_tr("Notifications", "Bildirim Kanalları") ?></span>
-						</a>
-					</li>
-
-					<li class="nx-nav-item">
-						<a class="nx-nav-link <?php if ($TAB == "MAINTENANCE") { echo "active"; } ?>" href="/list/maintenance/" title="<?= $nx_tr("System Maintenance", "Sistem Bakımı") ?>" <?= $TAB == "MAINTENANCE" ? 'aria-current="page"' : "" ?>>
-							<i class="fas fa-screwdriver-wrench nx-nav-icon"></i>
-							<span class="nx-nav-label"><?= $nx_tr("Maintenance", "Sistem Bakımı") ?></span>
 						</a>
 					</li>
 

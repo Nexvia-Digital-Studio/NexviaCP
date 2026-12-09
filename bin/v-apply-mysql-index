@@ -26,9 +26,15 @@ check_args '3' "$#" 'USER DATABASE_NAME INDEX_SQL'
 is_format_valid 'user'
 check_hestia_demo_mode
 
+# Strict database identifier validation (prevents SQL injection in information_schema checks)
+if ! [[ "$database" =~ ^[a-zA-Z0-9_$-]{1,64}$ ]]; then
+	echo "ERROR: Invalid database identifier ($database)." >&2
+	exit 1
+fi
+
 # Reject internal system databases
 case "$(echo "$database" | tr '[:upper:]' '[:lower:]')" in
-	information_schema|performance_schema|mysql|sys|template0|template1)
+	information_schema | performance_schema | mysql | sys | template0 | template1)
 		echo "ERROR: Cannot create indexes on internal system catalog schema ($database)." >&2
 		exit 1
 		;;
@@ -83,7 +89,7 @@ docker_container=""
 
 # 1. Check user db.conf if database is registered in panel
 if [ -f "$HESTIA/data/users/$user/db.conf" ]; then
-	stored_type=$(grep -F "DB='$database'" "$HESTIA/data/users/$user/db.conf" 2>/dev/null | grep -o "TYPE='[^']*'" | cut -d"'" -f2)
+	stored_type=$(grep -F "DB='$database'" "$HESTIA/data/users/$user/db.conf" 2> /dev/null | grep -o "TYPE='[^']*'" | cut -d"'" -f2)
 	if [ "$stored_type" = "pgsql" ] || [ "$stored_type" = "postgresql" ]; then
 		db_engine="pgsql"
 	elif [ "$stored_type" = "mysql" ] || [ "$stored_type" = "mariadb" ]; then
@@ -92,10 +98,10 @@ if [ -f "$HESTIA/data/users/$user/db.conf" ]; then
 fi
 
 # 2. If not determined, check Docker containers (PostgreSQL / MySQL containers)
-if [ -z "$db_engine" ] && command -v docker >/dev/null 2>&1; then
+if [ -z "$db_engine" ] && command -v docker > /dev/null 2>&1; then
 	# Check for running PostgreSQL containers
-	for c_id in $(docker ps -q --filter "ancestor=postgres" --filter "name=postgres" --filter "name=pgsql" 2>/dev/null); do
-		if docker exec "$c_id" psql -U postgres -lqt 2>/dev/null | cut -d \| -f 1 | tr -d ' ' | grep -qx "$database"; then
+	for c_id in $(docker ps -q --filter "ancestor=postgres" --filter "name=postgres" --filter "name=pgsql" 2> /dev/null); do
+		if docker exec "$c_id" psql -U postgres -lqt 2> /dev/null | cut -d \| -f 1 | tr -d ' ' | grep -qx "$database"; then
 			db_engine="docker-pgsql"
 			docker_container="$c_id"
 			break
@@ -104,8 +110,8 @@ if [ -z "$db_engine" ] && command -v docker >/dev/null 2>&1; then
 
 	# Check for running MySQL / MariaDB containers
 	if [ -z "$db_engine" ]; then
-		for c_id in $(docker ps -q --filter "ancestor=mysql" --filter "ancestor=mariadb" --filter "name=mysql" --filter "name=mariadb" 2>/dev/null); do
-			if docker exec "$c_id" mysql -e "SHOW DATABASES;" 2>/dev/null | grep -qx "$database"; then
+		for c_id in $(docker ps -q --filter "ancestor=mysql" --filter "ancestor=mariadb" --filter "name=mysql" --filter "name=mariadb" 2> /dev/null); do
+			if docker exec "$c_id" mysql -e "SHOW DATABASES;" 2> /dev/null | grep -qx "$database"; then
 				db_engine="docker-mysql"
 				docker_container="$c_id"
 				break
@@ -119,7 +125,7 @@ if [ -n "$explicit_type" ] && [ -z "$db_engine" ]; then
 	db_engine="$explicit_type"
 elif [ -z "$db_engine" ]; then
 	# Check if native pgsql has this db
-	if command -v psql >/dev/null 2>&1 && sudo -u postgres psql -lqt 2>/dev/null | cut -d \| -f 1 | tr -d ' ' | grep -qx "$database"; then
+	if command -v psql > /dev/null 2>&1 && sudo -u postgres psql -lqt 2> /dev/null | cut -d \| -f 1 | tr -d ' ' | grep -qx "$database"; then
 		db_engine="pgsql"
 	else
 		db_engine="mysql"
@@ -132,7 +138,7 @@ fi
 if [ "$db_engine" = "pgsql" ] || [ "$db_engine" = "docker-pgsql" ] || [ "$db_engine" = "postgresql" ]; then
 	# Build safe Postgres CREATE INDEX CONCURRENTLY statement
 	pg_sql="CREATE INDEX CONCURRENTLY IF NOT EXISTS \"$idx_name\" ON \"$tbl_name\" ($cols_raw);"
-	
+
 	if [ "$db_engine" = "docker-pgsql" ] && [ -n "$docker_container" ]; then
 		# Execute inside docker container
 		exec_out=$(docker exec -i "$docker_container" psql -U postgres -d "$database" -c "$pg_sql" 2>&1)
@@ -167,14 +173,20 @@ fi
 
 if [ "$db_engine" = "docker-mysql" ] && [ -n "$docker_container" ]; then
 	# Check if index already exists in container
-	idx_exists=$(docker exec -i "$docker_container" mysql -N -e "SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='$database' AND TABLE_NAME='$tbl_name' AND INDEX_NAME='$idx_name' LIMIT 1;" 2>/dev/null)
+	idx_exists=$(docker exec -i "$docker_container" mysql -N -e "SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='$database' AND TABLE_NAME='$tbl_name' AND INDEX_NAME='$idx_name' LIMIT 1;" 2> /dev/null)
 	if [ "$idx_exists" = "1" ]; then
 		echo "OK: Index '$idx_name' already exists on table '$tbl_name' in Docker database '$database'."
 		exit 0
 	fi
 
-	exec_out=$(docker exec -i "$docker_container" mysql "$database" -e "$clean_sql" 2>&1)
+	# Online non-blocking DDL: prefer ALGORITHM=INPLACE, LOCK=NONE to avoid table write stalls
+	online_sql="${clean_sql%;} ALGORITHM=INPLACE, LOCK=NONE;"
+	exec_out=$(docker exec -i "$docker_container" mysql "$database" -e "$online_sql" 2>&1)
 	exec_rc=$?
+	if [ $exec_rc -ne 0 ] && echo "$exec_out" | grep -qiE "ALGORITHM=INPLACE|LOCK=NONE|not supported"; then
+		exec_out=$(docker exec -i "$docker_container" mysql "$database" -e "$clean_sql" 2>&1)
+		exec_rc=$?
+	fi
 else
 	# Prepare Native MySQL connection
 	mysql_cnf=""
@@ -198,29 +210,34 @@ else
 	trap 'rm -f "$mysql_cnf"' EXIT
 
 	# 1. Verify that database exists
-	db_exists=$($MYSQL_CMD -N -e "SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$database' LIMIT 1;" 2>/dev/null)
+	db_exists=$($MYSQL_CMD -N -e "SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='$database' LIMIT 1;" 2> /dev/null)
 	if [ "$db_exists" != "1" ]; then
 		echo "ERROR: Target database '$database' does not exist on this MySQL server." >&2
 		exit 5
 	fi
 
 	# 2. Verify that table exists in database
-	tbl_exists=$($MYSQL_CMD -N -e "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA='$database' AND TABLE_NAME='$tbl_name' LIMIT 1;" 2>/dev/null)
+	tbl_exists=$($MYSQL_CMD -N -e "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA='$database' AND TABLE_NAME='$tbl_name' LIMIT 1;" 2> /dev/null)
 	if [ "$tbl_exists" != "1" ]; then
 		echo "ERROR: Target table '$tbl_name' does not exist in database '$database'." >&2
 		exit 6
 	fi
 
 	# 3. Check if index already exists
-	idx_exists=$($MYSQL_CMD -N -e "SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='$database' AND TABLE_NAME='$tbl_name' AND INDEX_NAME='$idx_name' LIMIT 1;" 2>/dev/null)
+	idx_exists=$($MYSQL_CMD -N -e "SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='$database' AND TABLE_NAME='$tbl_name' AND INDEX_NAME='$idx_name' LIMIT 1;" 2> /dev/null)
 	if [ "$idx_exists" = "1" ]; then
 		echo "OK: Index '$idx_name' already exists on table '$tbl_name' in database '$database'."
 		exit 0
 	fi
 
-	# 4. Execute CREATE INDEX safely
-	exec_out=$($MYSQL_CMD "$database" -e "$clean_sql" 2>&1)
+	# 4. Execute CREATE INDEX safely (prefer non-blocking online DDL)
+	online_sql="${clean_sql%;} ALGORITHM=INPLACE, LOCK=NONE;"
+	exec_out=$($MYSQL_CMD "$database" -e "$online_sql" 2>&1)
 	exec_rc=$?
+	if [ $exec_rc -ne 0 ] && echo "$exec_out" | grep -qiE "ALGORITHM=INPLACE|LOCK=NONE|not supported"; then
+		exec_out=$($MYSQL_CMD "$database" -e "$clean_sql" 2>&1)
+		exec_rc=$?
+	fi
 fi
 
 if [ $exec_rc -ne 0 ]; then

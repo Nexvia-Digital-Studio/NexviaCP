@@ -31,7 +31,13 @@ fi
 is_object_valid 'user' 'USER' "$user"
 is_object_valid 'web' 'DOMAIN' "$domain"
 
-docroot="$HOMEDIR/$user/web/$domain/public_html"
+USER_DATA="$HESTIA/data/users/$user"
+custom_docroot=$(get_object_value 'web' 'DOMAIN' "$domain" '$CUSTOM_DOCROOT' 2> /dev/null || true)
+if [ -n "$custom_docroot" ] && [ -d "$HOMEDIR/$user/web/$custom_docroot" ]; then
+	docroot="$HOMEDIR/$user/web/$custom_docroot"
+else
+	docroot="$HOMEDIR/$user/web/$domain/public_html"
+fi
 if [ ! -d "$docroot" ]; then
 	echo "ERROR: docroot not found: $docroot"
 	exit 21
@@ -53,7 +59,7 @@ while IFS=: read -r file line content; do
 	report="$report
 [!!] localhost referansi: $file:$line -> $content"
 done < <(grep -rIn --include=".env*" --include="*config*.php" --include="settings*.php" \
-	-E "https?://localhost" "$docroot" 2>/dev/null)
+	-E "https?://localhost" "$docroot" 2> /dev/null)
 
 # --- 2) sensitive files inside docroot -------------------------------------
 while IFS= read -r sfile; do
@@ -63,19 +69,22 @@ while IFS= read -r sfile; do
 [!!] Hassas dosya web kokunde: $sfile"
 done < <(find "$docroot" -maxdepth 3 -type f \( -name "*.sql" -o -name "*.sql.gz" \
 	-o -name "*.bak" -o -name "*.old" -o -name "*.log" -o -name "*.sqlite" \
-	-o -name "*.db" -o -name ".env.bak*" -o -name ".env.copy*" \) 2>/dev/null)
+	-o -name "*.db" -o -name ".env.bak*" -o -name ".env.copy*" \) 2> /dev/null)
 
 # --- fix mode: rewrite SITE_URL inside .env files --------------------------
 if [ "$mode" = "fix" ]; then
+	backup_dir="$HESTIA/data/users/$user/backups/config-scan"
+	mkdir -p "$backup_dir" 2> /dev/null || true
+	chmod 700 "$backup_dir" 2> /dev/null || true
 	for envfile in "$docroot"/.env "$docroot"/.env.*; do
 		[ -f "$envfile" ] || continue
 		[[ "$envfile" == *".example"* || "$envfile" == *".bak"* ]] && continue
 		grep -q "^SITE_URL=.*localhost" "$envfile" || continue
-		cp -a "$envfile" "${envfile}.bak-$(date +%Y%m%d%H%M%S)"
+		cp -a "$envfile" "$backup_dir/${domain}_$(basename "$envfile").bak-$(date +%Y%m%d%H%M%S)"
 		sed -i "s|^SITE_URL=.*|SITE_URL=https://$domain|" "$envfile"
 		findings=$((findings - 1))
 		report="$report
-[OK] SITE_URL duzeltildi: $envfile -> https://$domain (yedek alindi)"
+[OK] SITE_URL duzeltildi: $envfile -> https://$domain (yedek: $backup_dir)"
 	done
 fi
 
@@ -87,10 +96,10 @@ fi
 echo "[!!] $domain icin $findings bulgu:$report"
 
 $BIN/v-add-user-notification "$user" "Yapilandirma taramasi: $domain" \
-	"Web sitesi yapilandirmasinda <b>$findings</b> bulgu tespit edildi. Ayrintilar icin: v-scan-web-domain-config $user $domain" >/dev/null 2>&1
+	"Web sitesi yapilandirmasinda <b>$findings</b> bulgu tespit edildi. Ayrintilar icin: v-scan-web-domain-config $user $domain" > /dev/null 2>&1
 
 $BIN/v-send-sys-notification "Yapilandirma taramasi: $domain" \
 	"$findings bulgu tespit edildi. Detay: v-scan-web-domain-config $user $domain (duzeltme icin 'fix' modu)." \
-	"WARNING" "" "config-scan" >/dev/null 2>&1
+	"WARNING" "" "config-scan" > /dev/null 2>&1
 
 exit 2

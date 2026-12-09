@@ -12,7 +12,13 @@ if ($_SESSION["userContext"] != "admin") {
 	exit();
 }
 
-$is_tr = (($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr");
+// Unified Autopilot Hub redirect on GET (preserves POST & ?legacy=1)
+if ($_SERVER["REQUEST_METHOD"] === "GET" && empty($_GET["legacy"])) {
+	header("Location: /list/autopilot/?tab=operations");
+	exit();
+}
+
+$is_tr = ($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr";
 
 // Validate a heartbeat URL against the same strict rules the CLI enforces:
 // https:// host[:port]/path only - no query string, no fragment, no userinfo
@@ -23,9 +29,9 @@ function is_valid_heartbeat_url(string $url): bool {
 	if (filter_var($url, FILTER_VALIDATE_URL) === false) {
 		return false;
 	}
-	return (bool)preg_match(
+	return (bool) preg_match(
 		'#^https://[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*(:[0-9]{1,5})?(/[a-zA-Z0-9._~-]+)*/?$#',
-		$url
+		$url,
 	);
 }
 
@@ -45,26 +51,30 @@ if (!empty($_POST["action"]) && $_POST["action"] === "save_heartbeat") {
 			: "Invalid URL. Only the strict https://host[:port]/path form is accepted (no query string or fragment).";
 	} elseif (
 		!preg_match('/^[0-9]{1,4}$/', $v_minutes) ||
-		(int)$v_minutes < 1 ||
-		(int)$v_minutes > 1440
+		(int) $v_minutes < 1 ||
+		(int) $v_minutes > 1440
 	) {
 		$_SESSION["error_msg"] = $is_tr
 			? "Geçersiz dakika aralığı. 1-1440 arası bir tam sayı girin."
 			: "Invalid interval. Enter an integer between 1 and 1440 minutes.";
 	} else {
 		exec(
-			HESTIA_CMD . "v-set-sys-heartbeat " .
-				quoteshellarg($v_url) . " " .
+			HESTIA_CMD .
+				"v-set-sys-heartbeat " .
+				quoteshellarg($v_url) .
+				" " .
 				quoteshellarg($v_minutes),
 			$output,
-			$return_var
+			$return_var,
 		);
 		if ($return_var === 0) {
 			$_SESSION["ok_msg"] = $is_tr
 				? "Heartbeat izleyici kaydedildi: " . implode(" ", $output)
 				: "Heartbeat watchdog saved: " . implode(" ", $output);
 		} else {
-			$_SESSION["error_msg"] = ($is_tr ? "Heartbeat kaydedilirken hata oluştu: " : "Error saving heartbeat: ") . implode(" ", $output);
+			$_SESSION["error_msg"] =
+				($is_tr ? "Heartbeat kaydedilirken hata oluştu: " : "Error saving heartbeat: ") .
+				implode(" ", $output);
 		}
 		unset($output);
 	}
@@ -82,7 +92,9 @@ if (!empty($_POST["action"]) && $_POST["action"] === "delete_heartbeat") {
 			? "Heartbeat izleyici kaldırıldı (konfigürasyon, cron ve durum dosyası silindi)."
 			: "Heartbeat watchdog removed (config, cron entry and state file deleted).";
 	} else {
-		$_SESSION["error_msg"] = ($is_tr ? "Heartbeat silinirken hata oluştu: " : "Error deleting heartbeat: ") . implode(" ", $output);
+		$_SESSION["error_msg"] =
+			($is_tr ? "Heartbeat silinirken hata oluştu: " : "Error deleting heartbeat: ") .
+			implode(" ", $output);
 	}
 	unset($output);
 	header("Location: /list/health/");

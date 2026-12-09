@@ -14,6 +14,7 @@
 #----------------------------------------------------------#
 
 target_domain=${1:-all}
+window_mode=${2:-current}
 
 # Validate domain argument (prevents path traversal via crafted names)
 if [ "$target_domain" != "all" ]; then
@@ -37,7 +38,12 @@ fi
 ANOMALY_DIR="$HESTIA/data/anomalies"
 NGINX_LOG_DIR="/var/log/nginx/domains"
 NOW=$(date +%s)
-HOUR_KEY=$(date +"%Y-%m-%dT%H:00:00")
+if [ "$window_mode" = "prev" ]; then
+	# Previous completed full hour (eliminates partial-hour baseline distortion in cron)
+	HOUR_KEY=$(date -d "1 hour ago" +"%Y-%m-%dT%H:00:00" 2> /dev/null || date -v-1H +"%Y-%m-%dT%H:00:00" 2> /dev/null || date +"%Y-%m-%dT%H:00:00")
+else
+	HOUR_KEY=$(date +"%Y-%m-%dT%H:00:00")
+fi
 RETENTION_DAYS=30
 
 mkdir -p "$ANOMALY_DIR"
@@ -62,7 +68,11 @@ collect_domain_metrics() {
 	# Nginx writes local-time timestamps by default; LC_ALL=C keeps
 	# month abbreviations in English regardless of server locale
 	local current_hour
-	current_hour=$(LC_ALL=C date +"%d/%b/%Y:%H")
+	if [ "$window_mode" = "prev" ]; then
+		current_hour=$(LC_ALL=C date -d "1 hour ago" +"%d/%b/%Y:%H" 2> /dev/null || LC_ALL=C date -v-1H +"%d/%b/%Y:%H" 2> /dev/null || LC_ALL=C date +"%d/%b/%Y:%H")
+	else
+		current_hour=$(LC_ALL=C date +"%d/%b/%Y:%H")
+	fi
 
 	# Initialize counters so unmatched hours don't break comparisons
 	local total_requests=0
@@ -86,11 +96,13 @@ collect_domain_metrics() {
 		s200=0; s301=0; s302=0; s403=0; s404=0; s500=0; s502=0; s503=0;
 	}
 	{
-		# Check if line is from current hour
+		# Check if line is from target hour
 		if (index($4, cur_hour) > 0) {
 			total++
-			status = $9 + 0
-			byt = $10 + 0
+			s_raw = $9; gsub(/"/, "", s_raw)
+			b_raw = $10; gsub(/"/, "", b_raw)
+			status = s_raw + 0
+			byt = b_raw + 0
 			bytes += byt
 			ip = $1
 
@@ -117,7 +129,7 @@ collect_domain_metrics() {
 		printf "total_requests=%d error_4xx=%d error_5xx=%d total_bytes=%d unique_ip_count=%d ", total, e4xx, e5xx, bytes, uip
 		printf "status_200=%d status_301=%d status_302=%d status_403=%d status_404=%d status_500=%d status_502=%d status_503=%d", s200, s301, s302, s403, s404, s500, s502, s503
 	}
-	' "$log_file" 2>/dev/null)
+	' "$log_file" 2> /dev/null)
 
 	# Calculate error rate
 	local error_rate=0
@@ -133,37 +145,38 @@ collect_domain_metrics() {
 
 	# Build new metric entry
 	local new_entry
-	new_entry=$(cat <<-ENTRY
-{
-  "timestamp": "$HOUR_KEY",
-  "epoch": $NOW,
-  "requests": $total_requests,
-  "error_4xx": $error_4xx,
-  "error_5xx": $error_5xx,
-  "error_rate": $error_rate,
-  "bandwidth_kb": $bandwidth_kb,
-  "unique_ips": ${unique_ip_count:-0},
-  "status": {
-    "200": $status_200,
-    "301": $status_301,
-    "302": $status_302,
-    "403": $status_403,
-    "404": $status_404,
-    "500": $status_500,
-    "502": $status_502,
-    "503": $status_503
-  }
-}
-ENTRY
-)
+	new_entry=$(
+		cat <<- ENTRY
+			{
+			  "timestamp": "$HOUR_KEY",
+			  "epoch": $NOW,
+			  "requests": $total_requests,
+			  "error_4xx": $error_4xx,
+			  "error_5xx": $error_5xx,
+			  "error_rate": $error_rate,
+			  "bandwidth_kb": $bandwidth_kb,
+			  "unique_ips": ${unique_ip_count:-0},
+			  "status": {
+			    "200": $status_200,
+			    "301": $status_301,
+			    "302": $status_302,
+			    "403": $status_403,
+			    "404": $status_404,
+			    "500": $status_500,
+			    "502": $status_502,
+			    "503": $status_503
+			  }
+			}
+		ENTRY
+	)
 
 	# Append to metrics file (or create new)
 	if [ -f "$metrics_file" ]; then
 		# Read existing, replace same-hour entry or append, trim to retention window
 		local cutoff
-		cutoff=$(( NOW - RETENTION_DAYS * 86400 ))
+		cutoff=$((NOW - RETENTION_DAYS * 86400))
 		# Paths/entry passed via argv — never interpolated into Python source
-		python3 - "$metrics_file" "$cutoff" "$new_entry" <<'PYEOF' 2>/dev/null
+		python3 - "$metrics_file" "$cutoff" "$new_entry" << 'PYEOF' 2> /dev/null
 import json, sys
 
 metrics_file, cutoff, entry_raw = sys.argv[1], int(sys.argv[2]), sys.argv[3]

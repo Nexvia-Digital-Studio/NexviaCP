@@ -1,0 +1,292 @@
+"""Comprehensive test suite for NexviaCP Unified Smart Autopilot Engine & upgraded autonomous modules."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LIB_DIR = REPO_ROOT / "lib"
+if str(LIB_DIR) not in sys.path:
+    sys.path.insert(0, str(LIB_DIR))
+
+from nexvia_autopilot.correlator import build_unified_status, compute_scores, correlate_and_react
+from nexvia_autopilot.executor import (
+    approve_queued_action,
+    dispatch_action,
+    reject_queued_action,
+    rollback_recorded_action,
+)
+from nexvia_autopilot.policy import get_module_mode, load_policy, save_policy, set_global_enabled, set_module_mode
+from nexvia_autopilot.store import (
+    check_circuit_breaker,
+    clear_attack_lock,
+    is_under_attack,
+    list_actions,
+    list_approvals,
+    record_breaker_event,
+    reset_circuit_breaker,
+    set_attack_lock,
+)
+from nexvia_autopilot.telemetry import (
+    parse_nginx_line,
+    parse_nginx_timestamp,
+    parse_psi_text,
+    read_recent_log_events,
+    summarize_domain_events,
+    tail_file_incremental,
+)
+
+
+def _load_script_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestAutopilotCore(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="nx-autopilot-test-")
+        self.state_dir = Path(self._tmp.name) / "autopilot"
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self._old_env = os.environ.get("NEXVIA_AUTOPILOT_DIR")
+        os.environ["NEXVIA_AUTOPILOT_DIR"] = str(self.state_dir)
+
+    def tearDown(self) -> None:
+        if self._old_env is None:
+            os.environ.pop("NEXVIA_AUTOPILOT_DIR", None)
+        else:
+            os.environ["NEXVIA_AUTOPILOT_DIR"] = self._old_env
+        self._tmp.cleanup()
+
+    def test_hybrid_policy_defaults_and_clamping(self) -> None:
+        pol = load_policy()
+        self.assertTrue(pol["enabled"])
+        self.assertEqual(get_module_mode("healing", pol), "auto")
+        self.assertEqual(get_module_mode("resources", pol), "auto")
+        self.assertEqual(get_module_mode("ddos", pol), "auto")
+        self.assertEqual(get_module_mode("waf", pol), "approve")
+        self.assertEqual(get_module_mode("malware", pol), "approve")
+        self.assertEqual(get_module_mode("db_optimizer", pol), "approve")
+
+        set_module_mode("waf", "auto")
+        self.assertEqual(get_module_mode("waf"), "auto")
+
+        set_global_enabled(False)
+        self.assertEqual(get_module_mode("healing"), "off")
+        set_global_enabled(True)
+
+        pol = load_policy()
+        pol["safety"]["host_ram_budget_pct"] = 999
+        saved = save_policy(pol)
+        self.assertEqual(saved["safety"]["host_ram_budget_pct"], 95)
+
+    def test_telemetry_tz_quoted_status_psi_and_offsets(self) -> None:
+        # UTC+3 timestamp must parse cleanly to exact UTC epoch
+        ts_plus3 = parse_nginx_timestamp("09/Dec/2026:16:00:00 +0300")
+        ts_utc = parse_nginx_timestamp("09/Dec/2026:13:00:00 +0000")
+        self.assertIsNotNone(ts_plus3)
+        self.assertEqual(ts_plus3, ts_utc)
+
+        # Quoted status (Hestia format) & unquoted status (Combined format)
+        ev_quoted = parse_nginx_line(
+            '203.0.113.42 - - [09/Dec/2026:16:00:00 +0300] "GET /wp-login.php HTTP/2.0" "403" "512" "-" "sqlmap/1.7"'
+        )
+        self.assertIsNotNone(ev_quoted)
+        assert ev_quoted is not None
+        self.assertEqual(ev_quoted.status, 403)
+        self.assertEqual(ev_quoted.body_bytes, 512)
+        self.assertTrue(ev_quoted.is_bot)
+
+        ev_plain = parse_nginx_line(
+            '198.51.100.5 - - [09/Dec/2026:16:00:01 +0300] "GET /assets/app.js HTTP/2.0" 200 1024 "-" "Mozilla/5.0"'
+        )
+        self.assertIsNotNone(ev_plain)
+        assert ev_plain is not None
+        self.assertEqual(ev_plain.status, 200)
+        self.assertTrue(ev_plain.is_static)
+
+        # Linux space-separated PSI format
+        psi_sample = "some avg10=4.20 avg60=17.85 avg300=9.10 total=123456\nfull avg10=1.00 avg60=3.50 avg300=1.20 total=789\n"
+        self.assertAlmostEqual(parse_psi_text(psi_sample, metric="avg60", level="some"), 17.85)
+        self.assertAlmostEqual(parse_psi_text(psi_sample, metric="avg60", level="full"), 3.50)
+
+        # Incremental offset reader + rotation handling
+        log_f = Path(self._tmp.name) / "site.log"
+        log_f.write_text("line1\nline2\n", encoding="utf-8")
+        first = tail_file_incremental(log_f, "test_consumer")
+        self.assertEqual(first, ["line1", "line2"])
+        second = tail_file_incremental(log_f, "test_consumer")
+        self.assertEqual(second, [])
+        with log_f.open("a", encoding="utf-8") as fh:
+            fh.write("line3\n")
+        third = tail_file_incremental(log_f, "test_consumer")
+        self.assertEqual(third, ["line3"])
+
+    def test_approval_queue_rollback_and_circuit_breaker(self) -> None:
+        # WAF defaults to approve -> queues deduplicated approval
+        r1 = dispatch_action(
+            module="waf",
+            action_type="firewall_ban",
+            target="198.51.100.77",
+            title="Ban Repeat Offender",
+            summary="Ban 198.51.100.77 on WEB chain",
+            payload={"ip": "198.51.100.77", "chain": "WEB"},
+            rollback_spec={"action_type": "firewall_unban", "payload": {"ip": "198.51.100.77", "chain": "WEB"}},
+            severity="high",
+        )
+        self.assertEqual(r1["disposition"], "queued_for_approval")
+        apr_id = r1["approval"]["id"]
+
+        # Duplicate proposal increments occurrences instead of creating duplicate row
+        r2 = dispatch_action(
+            module="waf",
+            action_type="firewall_ban",
+            target="198.51.100.77",
+            title="Ban Repeat Offender",
+            summary="Ban 198.51.100.77 on WEB chain",
+            payload={"ip": "198.51.100.77", "chain": "WEB"},
+        )
+        self.assertEqual(r2["approval"]["id"], apr_id)
+        self.assertEqual(len(list_approvals(status="pending")), 1)
+
+        # Approve (dry-run) -> creates rollbackable action journal entry
+        app_res = approve_queued_action(apr_id, actor="admin", dry_run=True)
+        self.assertEqual(app_res["rc"], 0)
+        act_id = app_res["action"]["id"]
+        self.assertTrue(app_res["action"]["rollback_available"])
+
+        # Rollback (dry-run) executes cleanly
+        rb_res = rollback_recorded_action(act_id, actor="admin", dry_run=True)
+        self.assertEqual(rb_res["rc"], 0)
+        self.assertIn("v-delete-firewall-ban", rb_res["output"])
+
+        # Circuit breaker trips after 3 restarts in window
+        for _ in range(3):
+            record_breaker_event("heal:test-app", max_count=3, window_sec=1800)
+        brk = check_circuit_breaker("heal:test-app", max_count=3, window_sec=1800)
+        self.assertTrue(brk["open"])
+
+        blocked = dispatch_action(
+            module="healing",
+            action_type="service_restart",
+            target="test-app",
+            title="Restart test-app",
+            summary="Restart failed test-app",
+            payload={"service": "test-app"},
+            breaker_key="heal:test-app",
+            dry_run=True,
+        )
+        self.assertEqual(blocked["disposition"], "blocked_by_circuit_breaker")
+
+        reset_circuit_breaker("heal:test-app")
+        self.assertFalse(check_circuit_breaker("heal:test-app", max_count=3, window_sec=1800)["open"])
+
+    def test_cross_module_waf_offender_correlation_respects_whitelist(self) -> None:
+        log_dir = Path(self._tmp.name) / "domains"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        tz_plus3 = timezone(timedelta(hours=3))
+        now_str = datetime.now(tz_plus3).strftime("%d/%b/%Y:%H:%M:%S %z")
+
+        lines = []
+        # External attacker triggers 20 HTTP 403 blocks
+        for _ in range(20):
+            lines.append(f'203.0.113.99 - - [{now_str}] "GET /admin.php HTTP/2.0" "403" "128" "-" "nikto"')
+        # Localhost/private IP triggers 25 HTTP 403 blocks -> MUST NEVER be banned!
+        for _ in range(25):
+            lines.append(f'127.0.0.1 - - [{now_str}] "GET /test HTTP/2.0" "403" "128" "-" "curl/8.0"')
+        (log_dir / "shop.example.com.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        res = correlate_and_react(nginx_log_dir=log_dir, dry_run=True)
+        pending = list_approvals(status="pending")
+        targets = [p["target"] for p in pending]
+        self.assertIn("203.0.113.99", targets)
+        self.assertNotIn("127.0.0.1", targets)
+        self.assertGreaterEqual(res["incidents_updated"], 1)
+
+    def test_ddos_guard_tz_psi_and_targeted_zone(self) -> None:
+        ddos = _load_script_module("nexvia_ddos_guard", LIB_DIR / "nexvia-ddos-guard.py")
+        # PSI parser fix
+        self.assertAlmostEqual(
+            ddos._parse_psi_line("some avg10=2.00 avg60=14.50 avg300=5.00 total=100\n"),
+            14.50,
+        )
+        # TZ-aware UTC parsing
+        dt = ddos._parse_nginx_ts_utc("09/Dec/2026:16:30:00 +0300")
+        self.assertIsNotNone(dt)
+        self.assertEqual(dt.tzinfo, timezone.utc)
+        self.assertEqual(dt.hour, 13)
+
+        # Targeted zone selection: only a.test should be escalated
+        fake = ddos.FakeCF()
+        orig_z, orig_g, orig_s = ddos.cf_zones, ddos.cf_get_level, ddos.cf_set_level
+        try:
+            ddos.cf_zones, ddos.cf_get_level, ddos.cf_set_level = fake.zones, fake.get, fake.set
+            st = {}
+            changed, kept, failed = ddos.engage(st, target_domains=["api.a.test"])
+            self.assertEqual(changed, ["a.test"])
+            self.assertEqual(fake.levels["z1"], "under_attack")
+            self.assertEqual(fake.levels["z2"], "high")  # untouched!
+        finally:
+            ddos.cf_zones, ddos.cf_get_level, ddos.cf_set_level = orig_z, orig_g, orig_s
+
+    def test_demand_engine_utc_plus3_and_attack_lock(self) -> None:
+        de = _load_script_module("nexvia_demand_engine", LIB_DIR / "nexvia-demand-engine.py")
+        # UTC+3 timestamp must match real UTC epoch (previously dropped 100% of requests on UTC+3!)
+        now_utc = int(time.time())
+        tz_plus3 = timezone(timedelta(hours=3))
+        ts_local = datetime.fromtimestamp(now_utc - 60, tz=tz_plus3).strftime("%d/%b/%Y:%H:%M:%S %z")
+        parsed = de.parse_ts(ts_local)
+        self.assertIsNotNone(parsed)
+        self.assertLess(abs(parsed - (now_utc - 60)), 3)
+
+        # Write slow traffic log in UTC+3 and set attack lock -> must NOT scale to busy/boosted
+        gov_dir = Path(self._tmp.name) / "gov"
+        gov_dir.mkdir(parents=True, exist_ok=True)
+        log_p = Path(self._tmp.name) / "victim.log"
+        rows = []
+        for i in range(80):
+            ts_i = datetime.fromtimestamp(now_utc - (i % 200) - 5, tz=tz_plus3).strftime("%d/%b/%Y:%H:%M:%S %z")
+            rows.append(f'203.0.113.{i % 10 + 1} - - [{ts_i}] "GET /api/heavy HTTP/2.0" 200 500 "-" "Mozilla/5.0" "" 3.500')
+        log_p.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+        set_attack_lock("victim.test", score=88.0, reason="DDoS test", ttl_sec=600)
+        self.assertTrue(is_under_attack("victim.test"))
+
+        res, _ = de.run(de.Args(user="u1", domain="victim.test", gov_dir=str(gov_dir), dry_run=True, log=str(log_p)))
+        self.assertGreater(res["REQ_COUNT_10M"], 50)  # proves UTC+3 lines were NOT dropped!
+        self.assertEqual(res["STATUS"], "active")     # proves attack lock capped scale-up!
+        self.assertIn("attack_lock_capped", res["REASONS"])
+        self.assertTrue(res["ATTACK_LOCKED"])
+        clear_attack_lock("victim.test")
+
+    def test_cli_status_json(self) -> None:
+        env = dict(os.environ)
+        env["NEXVIA_AUTOPILOT_DIR"] = str(self.state_dir)
+        proc = subprocess.run(
+            [str(REPO_ROOT / "bin" / "v-autopilot"), "status", "json"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertIn("scores", data)
+        self.assertIn("policy", data)
+        self.assertEqual(data["scores"]["health_score"], 100)
+
+
+if __name__ == "__main__":
+    unittest.main()

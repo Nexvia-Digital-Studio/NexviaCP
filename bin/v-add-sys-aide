@@ -48,8 +48,8 @@ DATA_DIR="$HESTIA/data/aide"
 check_hestia_demo_mode
 
 # Validate argument
-if [ -n "$arg1" ] && [ "$arg1" != "--remove" ]; then
-	echo "Usage: v-add-sys-aide [--remove]"
+if [ -n "$arg1" ] && [ "$arg1" != "--remove" ] && [ "$arg1" != "reinit" ]; then
+	echo "Usage: v-add-sys-aide [--remove|reinit]"
 	exit "$E_INVALID"
 fi
 
@@ -92,7 +92,7 @@ if [ ! -f /etc/debian_version ]; then
 fi
 
 # Install aide packages if missing
-if ! dpkg -s aide >/dev/null 2>&1 || ! dpkg -s aide-common >/dev/null 2>&1; then
+if ! dpkg -s aide > /dev/null 2>&1 || ! dpkg -s aide-common > /dev/null 2>&1; then
 	echo "Installing aide and aide-common via apt..."
 	apt-get update -qq
 	DEBIAN_FRONTEND=noninteractive apt-get -y install aide aide-common
@@ -110,8 +110,12 @@ NEXVIACP_CONTENT = p+i+n+u+g+sha256
 
 /usr/local/hestia/bin  NEXVIACP_CONTENT
 /usr/local/hestia/func NEXVIACP_CONTENT
+/usr/local/hestia/lib  NEXVIACP_CONTENT
+/usr/local/hestia/web  NEXVIACP_CONTENT
 /etc/nginx             NEXVIACP_CONTENT
 /etc/hestiacp          NEXVIACP_CONTENT
+/etc/cron.d            NEXVIACP_CONTENT
+/etc/systemd/system    NEXVIACP_CONTENT
 # END NexviaCP AIDE'
 
 deployed="none"
@@ -121,7 +125,7 @@ deployed="none"
 #   @@x_include /etc/aide/aide.conf.d ^[a-zA-Z0-9_-]+$   (NO dots allowed)
 # so we default to a dotless name; if the include glob expects "*.conf"
 # we use a dotted name instead. No include line at all -> managed block.
-include_line="$(grep -E '@@(x_)?include.*aide\.conf\.d' "$AIDE_MAIN_CONF" 2>/dev/null | head -1)"
+include_line="$(grep -E '@@(x_)?include.*aide\.conf\.d' "$AIDE_MAIN_CONF" 2> /dev/null | head -1)"
 if [ -d "$AIDE_CONFD_DIR" ] && [ -n "$include_line" ]; then
 	if echo "$include_line" | grep -q '\*\.conf'; then
 		AIDE_CONFD_FILE="$AIDE_CONFD_DIR/95_nexvia.conf"
@@ -140,7 +144,7 @@ else
 fi
 
 # Install cron job (daily 03:40, root)
-cat > "$CRON_FILE" <<EOF
+cat > "$CRON_FILE" << EOF
 # NexviaCP AIDE daily integrity check (managed by v-add-sys-aide)
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
@@ -151,13 +155,13 @@ chmod 644 "$CRON_FILE"
 # Build the initial AIDE database.
 # NOTE: this reads and hashes every watched file and can take minutes.
 echo "Building initial AIDE database (this can take several minutes)..."
-AIDEINIT_BIN="$(command -v aideinit 2>/dev/null || echo /usr/sbin/aideinit)"
+AIDEINIT_BIN="$(command -v aideinit 2> /dev/null || echo /usr/sbin/aideinit)"
 if [ -x "$AIDEINIT_BIN" ]; then
 	timeout 1800 "$AIDEINIT_BIN" -y -f
 	aideinit_rc=$?
 else
 	# Fallback: manual init with plain aide
-	AIDE_BIN="$(command -v aide 2>/dev/null || echo /usr/sbin/aide)"
+	AIDE_BIN="$(command -v aide 2> /dev/null || echo /usr/sbin/aide)"
 	timeout 1800 "$AIDE_BIN" --init
 	aideinit_rc=$?
 	[ -f /var/lib/aide/aide.db.new ] && mv -f /var/lib/aide/aide.db.new /var/lib/aide/aide.db

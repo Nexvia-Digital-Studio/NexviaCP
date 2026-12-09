@@ -1,0 +1,861 @@
+<?php
+use function Hestiacp\quoteshellarg\quoteshellarg;
+
+ob_start();
+$TAB = "AUTOPILOT";
+
+include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
+
+// Admin-only guard
+if ($_SESSION["userContext"] !== "admin") {
+	header("Location: /list/web/");
+	exit();
+}
+
+$is_tr = ($_SESSION["language"] ?? ($_SESSION["LANGUAGE"] ?? "")) === "tr";
+$valid_tabs = ["overview", "security", "healing", "resources", "anomalies", "operations"];
+$active_tab = strtolower(trim((string) ($_GET["tab"] ?? ($_POST["active_tab"] ?? "overview"))));
+if (!in_array($active_tab, $valid_tabs, true)) {
+	$active_tab = "overview";
+}
+
+$redirect_url = "/list/autopilot/?tab=" . urlencode($active_tab);
+
+// ---------------------------------------------------------------------------
+// POST Action Handlers (All CSRF-verified + PRG redirect)
+// ---------------------------------------------------------------------------
+if ($_SERVER["REQUEST_METHOD"] === "POST") {
+	verify_csrf($_POST);
+	$act = trim((string) ($_POST["ap_action"] ?? ""));
+	$actor = $_SESSION["user"] ?? "admin";
+
+	if ($act === "toggle_global") {
+		$val = !empty($_POST["enabled"]) && $_POST["enabled"] === "1" ? "on" : "off";
+		exec(HESTIA_CMD . "v-autopilot policy set-global " . quoteshellarg($val), $out, $rc);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Autopilot master switch updated.", "Otopilot ana anahtarı güncellendi.")
+				: implode(" ", $out);
+		header("Location: " . $redirect_url);
+		exit();
+	}
+
+	if ($act === "set_module_mode") {
+		$mod = trim((string) ($_POST["module"] ?? ""));
+		$mode = trim((string) ($_POST["mode"] ?? "observe"));
+		exec(
+			HESTIA_CMD .
+				"v-autopilot policy set-module " .
+				quoteshellarg($mod) .
+				" " .
+				quoteshellarg($mode),
+			$out,
+			$rc,
+		);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Module autonomy mode updated: ", "Modül otonomi modu güncellendi: ") .
+					htmlspecialchars($mod . " -> " . strtoupper($mode))
+				: implode(" ", $out);
+		header("Location: " . $redirect_url);
+		exit();
+	}
+
+	if ($act === "save_safety") {
+		$patch = [
+			"host_ram_budget_pct" => max(50, min(95, (int) ($_POST["host_ram_budget_pct"] ?? 85))),
+			"circuit_breaker_max_restarts" => max(
+				1,
+				min(10, (int) ($_POST["circuit_breaker_max_restarts"] ?? 3)),
+			),
+			"circuit_breaker_window_sec" => max(
+				300,
+				min(86400, (int) ($_POST["circuit_breaker_window_sec"] ?? 1800)),
+			),
+			"waf_autoban_threshold" => max(
+				3,
+				min(500, (int) ($_POST["waf_autoban_threshold"] ?? 15)),
+			),
+			"anomaly_mad_threshold" => max(
+				2.0,
+				min(10.0, (float) ($_POST["anomaly_mad_threshold"] ?? 3.5)),
+			),
+			"notify_min_severity" => in_array(
+				$_POST["notify_min_severity"] ?? "warning",
+				["info", "warning", "high", "critical"],
+				true,
+			)
+				? $_POST["notify_min_severity"]
+				: "warning",
+		];
+		exec(
+			HESTIA_CMD . "v-autopilot policy set-safety " . quoteshellarg(json_encode($patch)),
+			$out,
+			$rc,
+		);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Safety rails saved.", "Güvenlik sınırları kaydedildi.")
+				: implode(" ", $out);
+		header("Location: " . $redirect_url);
+		exit();
+	}
+
+	if ($act === "run_cycle") {
+		$cycle = in_array($_POST["cycle"] ?? "normal", ["fast", "normal", "deep"], true)
+			? $_POST["cycle"]
+			: "normal";
+		$dry = !empty($_POST["dry_run"]) ? " --dry-run" : "";
+		exec(HESTIA_CMD . "v-autopilot run --cycle " . quoteshellarg($cycle) . $dry, $out, $rc);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Autopilot cycle completed: ", "Otopilot döngüsü tamamlandı: ") .
+					strtoupper($cycle) .
+					($dry ? " (Dry-Run)" : "")
+				: implode(" ", $out);
+		header("Location: " . $redirect_url);
+		exit();
+	}
+
+	if ($act === "approve_action" || $act === "reject_action") {
+		$aid = trim((string) ($_POST["approval_id"] ?? ""));
+		$sub = $act === "approve_action" ? "approve" : "reject";
+		exec(
+			HESTIA_CMD .
+				"v-autopilot " .
+				$sub .
+				" " .
+				quoteshellarg($aid) .
+				" --actor " .
+				quoteshellarg($actor),
+			$out,
+			$rc,
+		);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? ($act === "approve_action"
+					? __tr("Action approved and executed.", "Aksiyon onaylandı ve uygulandı.")
+					: __tr("Action rejected.", "Aksiyon reddedildi."))
+				: implode(" ", $out);
+		header("Location: " . $redirect_url);
+		exit();
+	}
+
+	if ($act === "rollback_action") {
+		$act_id = trim((string) ($_POST["action_id"] ?? ""));
+		exec(
+			HESTIA_CMD .
+				"v-autopilot rollback " .
+				quoteshellarg($act_id) .
+				" --actor " .
+				quoteshellarg($actor),
+			$out,
+			$rc,
+		);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Action rolled back successfully.", "Aksiyon başarıyla geri alındı.")
+				: implode(" ", $out);
+		header("Location: " . $redirect_url);
+		exit();
+	}
+
+	if ($act === "resolve_incident") {
+		$iid = trim((string) ($_POST["incident_id"] ?? ""));
+		exec(
+			HESTIA_CMD .
+				"v-autopilot resolve-incident " .
+				quoteshellarg($iid) .
+				" --actor " .
+				quoteshellarg($actor),
+			$out,
+			$rc,
+		);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Incident marked as resolved.", "Olay çözüldü olarak işaretlendi.")
+				: implode(" ", $out);
+		header("Location: " . $redirect_url);
+		exit();
+	}
+
+	if ($act === "reset_breaker") {
+		$bkey = trim((string) ($_POST["breaker_key"] ?? ""));
+		exec(HESTIA_CMD . "v-autopilot breaker-reset " . quoteshellarg($bkey), $out, $rc);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Circuit breaker reset.", "Devre kesici sıfırlandı.")
+				: implode(" ", $out);
+		header("Location: " . $redirect_url);
+		exit();
+	}
+
+	if ($act === "clear_attack_lock") {
+		$target = trim((string) ($_POST["lock_target"] ?? ""));
+		exec(HESTIA_CMD . "v-autopilot attack-lock clear " . quoteshellarg($target), $out, $rc);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Attack lock cleared.", "Saldırı kilidi temizlendi.")
+				: implode(" ", $out);
+		header("Location: " . $redirect_url);
+		exit();
+	}
+
+	// ---- Security Tab Actions ----
+	if ($act === "ddos_control") {
+		$dcmd = trim((string) ($_POST["ddos_mode"] ?? "run"));
+		$flag_map = [
+			"force-on" => "--force-on",
+			"force-off" => "--force-off",
+			"auto" => "--auto",
+			"run" => "--run",
+		];
+		$flag = $flag_map[$dcmd] ?? "--run";
+		exec(HESTIA_CMD . "v-ddos-guard " . $flag, $out, $rc);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("DDoS Shield updated: ", "DDoS Kalkanı güncellendi: ") . strtoupper($dcmd)
+				: implode(" ", $out);
+		header("Location: /list/autopilot/?tab=security");
+		exit();
+	}
+
+	if ($act === "waf_mode") {
+		$u = trim((string) ($_POST["waf_user"] ?? $actor));
+		$d = trim((string) ($_POST["waf_domain"] ?? ""));
+		$m = strtolower(trim((string) ($_POST["waf_mode"] ?? "block")));
+		if ($d !== "") {
+			exec(
+				HESTIA_CMD .
+					"v-add-web-domain-waf " .
+					quoteshellarg($u) .
+					" " .
+					quoteshellarg($d) .
+					" " .
+					quoteshellarg($m) .
+					" 'yes'",
+				$out,
+				$rc,
+			);
+			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+				$rc === 0
+					? __tr("WAF mode updated: ", "WAF modu güncellendi: ") .
+						htmlspecialchars($d) .
+						" -> " .
+						strtoupper($m)
+					: implode(" ", $out);
+		}
+		header("Location: /list/autopilot/?tab=security");
+		exit();
+	}
+
+	if ($act === "scan_malware") {
+		$u = trim((string) ($_POST["scan_user"] ?? $actor));
+		$d = trim((string) ($_POST["scan_domain"] ?? ""));
+		$q = !empty($_POST["quarantine"]) && $_POST["quarantine"] === "yes" ? "yes" : "no";
+		if ($d !== "") {
+			exec(
+				HESTIA_CMD .
+					"v-scan-web-domain-malware " .
+					quoteshellarg($u) .
+					" " .
+					quoteshellarg($d) .
+					" " .
+					quoteshellarg($q) .
+					" 'json'",
+				$out,
+				$rc,
+			);
+			$res = json_decode(implode("\n", $out), true);
+			$found = (int) ($res["threats_found"] ?? 0);
+			$_SESSION["ok_msg"] =
+				$found > 0
+					? sprintf(
+						__tr(
+							"Scan finished on %s: %d threat(s) found.",
+							"%s tarandı: %d tehdit tespit edildi.",
+						),
+						htmlspecialchars($d),
+						$found,
+					)
+					: sprintf(
+						__tr("Scan finished on %s: Clean.", "%s tarandı: Temiz."),
+						htmlspecialchars($d),
+					);
+		}
+		header("Location: /list/autopilot/?tab=security");
+		exit();
+	}
+
+	if ($act === "scan_config") {
+		$u = trim((string) ($_POST["scan_user"] ?? $actor));
+		$d = trim((string) ($_POST["scan_domain"] ?? ""));
+		$mode = !empty($_POST["fix_mode"]) && $_POST["fix_mode"] === "fix" ? "fix" : "report";
+		if ($d !== "") {
+			exec(
+				HESTIA_CMD .
+					"v-scan-web-domain-config " .
+					quoteshellarg($u) .
+					" " .
+					quoteshellarg($d) .
+					" " .
+					quoteshellarg($mode),
+				$out,
+				$rc,
+			);
+			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] = htmlspecialchars(
+				implode(" | ", array_slice($out, 0, 5)),
+			);
+		}
+		header("Location: /list/autopilot/?tab=security");
+		exit();
+	}
+
+	if ($act === "unban_ip") {
+		$ip = trim((string) ($_POST["ban_ip"] ?? ""));
+		$chain = trim((string) ($_POST["ban_chain"] ?? "WEB"));
+		if ($ip !== "") {
+			exec(
+				HESTIA_CMD .
+					"v-delete-firewall-ban " .
+					quoteshellarg($ip) .
+					" " .
+					quoteshellarg($chain),
+				$out,
+				$rc,
+			);
+			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+				$rc === 0
+					? __tr("IP unbanned: ", "IP engeli kaldırıldı: ") . htmlspecialchars($ip)
+					: implode(" ", $out);
+		}
+		header("Location: /list/autopilot/?tab=security");
+		exit();
+	}
+
+	if ($act === "whitelist_save") {
+		$mode = trim((string) ($_POST["wl_mode"] ?? "set"));
+		$ips =
+			$mode === "add_my_ip"
+				? $_SERVER["REMOTE_ADDR"] ?? ""
+				: trim((string) ($_POST["wl_ips"] ?? ""));
+		$cli_mode = $mode === "add_my_ip" ? "add" : "set";
+		exec(
+			HESTIA_CMD .
+				"v-set-sys-global-whitelist " .
+				quoteshellarg($cli_mode) .
+				" " .
+				quoteshellarg($ips),
+			$out,
+			$rc,
+		);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Global IP whitelist updated.", "Global IP beyaz listesi güncellendi.")
+				: implode(" ", $out);
+		header("Location: /list/autopilot/?tab=security");
+		exit();
+	}
+
+	if ($act === "aide_check" || $act === "aide_rebaseline" || $act === "aide_setup") {
+		if ($act === "aide_check") {
+			exec(HESTIA_CMD . "v-run-sys-aide-check", $out, $rc);
+		} elseif ($act === "aide_rebaseline") {
+			exec(HESTIA_CMD . "v-add-sys-aide reinit", $out, $rc);
+		} else {
+			exec(HESTIA_CMD . "v-add-sys-aide", $out, $rc);
+		}
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr(
+					"AIDE integrity operation completed.",
+					"AIDE dosya bütünlüğü işlemi tamamlandı.",
+				)
+				: htmlspecialchars(implode(" ", array_slice($out, -3)));
+		header("Location: /list/autopilot/?tab=security");
+		exit();
+	}
+
+	if ($act === "cve_rescan") {
+		$upd = !empty($_POST["refresh_apt"]) ? "--update" : "";
+		exec(
+			HESTIA_CMD .
+				"v-check-sys-cves " .
+				($upd !== "" ? quoteshellarg($upd) . " " : "") .
+				"json",
+			$out,
+			$rc,
+		);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr(
+					"CVE & PHP security audit refreshed.",
+					"CVE ve PHP güvenlik taraması güncellendi.",
+				)
+				: implode(" ", $out);
+		header("Location: /list/autopilot/?tab=security");
+		exit();
+	}
+
+	if ($act === "queue_security_patch") {
+		exec(
+			HESTIA_CMD .
+				"v-autopilot dispatch --module maintenance --action-type security_patch --target system" .
+				" --title " .
+				quoteshellarg("Install OS Security Updates") .
+				" --summary " .
+				quoteshellarg(
+					"Install pending Debian/Ubuntu security-only apt updates (skipping Nginx cache purge).",
+				) .
+				" --severity high",
+			$out,
+			$rc,
+		);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr(
+					"Security patch routed via Autopilot policy.",
+					"Güvenlik yaması Otopilot politikasına iletildi.",
+				)
+				: implode(" ", $out);
+		header("Location: /list/autopilot/?tab=security");
+		exit();
+	}
+
+	// ---- Healing Tab Actions ----
+	if ($act === "healing_scan") {
+		$mode = ($_POST["scan_mode"] ?? "force") === "observe" ? "observe" : "force";
+		exec(HESTIA_CMD . "v-monitor-sys-healing " . quoteshellarg($mode), $out, $rc);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Self-healing scan finished.", "Oto-onarım taraması tamamlandı.")
+				: implode(" ", $out);
+		header("Location: /list/autopilot/?tab=healing");
+		exit();
+	}
+
+	if ($act === "healing_clear") {
+		exec(HESTIA_CMD . "v-monitor-sys-healing clear", $out, $rc);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Healing event history cleared.", "Onarım olay geçmişi temizlendi.")
+				: implode(" ", $out);
+		header("Location: /list/autopilot/?tab=healing");
+		exit();
+	}
+
+	// ---- Resources & DB Tab Actions ----
+	if ($act === "tune_resources") {
+		$dry = !empty($_POST["dry_run"]) ? " --dry-run" : "";
+		exec(HESTIA_CMD . "v-tune-sys-resources" . $dry, $out, $rc);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr(
+					"Smart resource tuning completed.",
+					"Akıllı kaynak optimizasyonu tamamlandı.",
+				)
+				: implode(" ", $out);
+		header("Location: /list/autopilot/?tab=resources");
+		exit();
+	}
+
+	if ($act === "change_priority") {
+		$u = trim((string) ($_POST["target_user"] ?? $actor));
+		$d = trim((string) ($_POST["target_domain"] ?? ""));
+		$p = max(0, min(5, (int) ($_POST["priority"] ?? 0)));
+		if ($d !== "") {
+			exec(
+				HESTIA_CMD .
+					"v-set-web-domain-priority " .
+					quoteshellarg($u) .
+					" " .
+					quoteshellarg($d) .
+					" " .
+					quoteshellarg((string) $p),
+				$out,
+				$rc,
+			);
+			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+				$rc === 0
+					? __tr("Priority updated for ", "Öncelik güncellendi: ") . htmlspecialchars($d)
+					: implode(" ", $out);
+		}
+		header("Location: /list/autopilot/?tab=resources");
+		exit();
+	}
+
+	if ($act === "service_action") {
+		$svc = trim((string) ($_POST["service_name"] ?? ""));
+		$op = in_array($_POST["service_op"] ?? "restart", ["start", "stop", "restart"], true)
+			? $_POST["service_op"]
+			: "restart";
+		if ($svc !== "") {
+			exec(HESTIA_CMD . "v-" . $op . "-service " . quoteshellarg($svc) . " no", $out, $rc);
+			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+				$rc === 0 ? htmlspecialchars($svc) . " -> " . strtoupper($op) : implode(" ", $out);
+		}
+		header("Location: /list/autopilot/?tab=resources");
+		exit();
+	}
+
+	if ($act === "docker_action") {
+		$app = trim((string) ($_POST["app_name"] ?? ""));
+		$op = in_array($_POST["docker_op"] ?? "restart", ["restart", "suspend", "unsuspend"], true)
+			? $_POST["docker_op"]
+			: "restart";
+		if ($app !== "") {
+			exec(HESTIA_CMD . "v-" . $op . "-docker-app " . quoteshellarg($app), $out, $rc);
+			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+				$rc === 0
+					? "Docker " . htmlspecialchars($app) . " -> " . strtoupper($op)
+					: implode(" ", $out);
+		}
+		header("Location: /list/autopilot/?tab=resources");
+		exit();
+	}
+
+	if ($act === "apply_sql_index") {
+		$u = trim((string) ($_POST["db_user"] ?? $actor));
+		$db = trim((string) ($_POST["db_name"] ?? ""));
+		$sql = trim((string) ($_POST["index_sql"] ?? ""));
+		$via_policy = !empty($_POST["via_policy"]);
+		if ($db !== "" && $sql !== "") {
+			if ($via_policy) {
+				$payload = json_encode(["user" => $u, "database" => $db, "sql" => $sql]);
+				exec(
+					HESTIA_CMD .
+						"v-autopilot dispatch --module db_optimizer --action-type apply_sql_index --target " .
+						quoteshellarg($db) .
+						" --title " .
+						quoteshellarg("Apply EXPLAIN Index on $db") .
+						" --summary " .
+						quoteshellarg($sql) .
+						" --payload " .
+						quoteshellarg($payload) .
+						" --severity warning",
+					$out,
+					$rc,
+				);
+			} else {
+				exec(
+					HESTIA_CMD .
+						"v-apply-mysql-index " .
+						quoteshellarg($u) .
+						" " .
+						quoteshellarg($db) .
+						" " .
+						quoteshellarg($sql),
+					$out,
+					$rc,
+				);
+			}
+			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+				$rc === 0
+					? __tr("Index operation processed.", "İndeks işlemi işlendi.")
+					: htmlspecialchars(implode(" ", $out));
+		}
+		header("Location: /list/autopilot/?tab=resources");
+		exit();
+	}
+
+	if ($act === "toggle_slow_log") {
+		$op = ($_POST["slow_op"] ?? "on") === "reset" ? "reset" : "on 1";
+		exec(HESTIA_CMD . "v-change-sys-mysql-slowlog " . $op, $out, $rc);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("MySQL slow query log updated.", "MySQL yavaş sorgu günlüğü güncellendi.")
+				: implode(" ", $out);
+		header("Location: /list/autopilot/?tab=resources");
+		exit();
+	}
+
+	// ---- Anomalies Tab Actions ----
+	if ($act === "collect_anomalies") {
+		exec(HESTIA_CMD . "v-collect-domain-metrics all", $o1, $r1);
+		exec(HESTIA_CMD . "v-detect-domain-anomalies all", $o2, $r2);
+		$_SESSION["ok_msg"] = __tr(
+			"Seasonal anomaly metrics collected and analyzed.",
+			"Mevsimsel anomali metrikleri toplandı ve analiz edildi.",
+		);
+		header("Location: /list/autopilot/?tab=anomalies");
+		exit();
+	}
+
+	if ($act === "ack_anomaly") {
+		$dom = trim((string) ($_POST["anom_domain"] ?? ""));
+		$aid = trim((string) ($_POST["anom_id"] ?? ""));
+		if ($dom !== "" && $aid !== "") {
+			exec(
+				HESTIA_CMD .
+					"v-detect-domain-anomalies ack " .
+					quoteshellarg($dom) .
+					" " .
+					quoteshellarg($aid),
+				$out,
+				$rc,
+			);
+			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+				$rc === 0
+					? __tr("Anomaly acknowledged and closed.", "Anomali onaylandı ve kapatıldı.")
+					: __tr("Could not acknowledge anomaly.", "Anomali kapatılamadı.");
+		}
+		header("Location: /list/autopilot/?tab=anomalies");
+		exit();
+	}
+
+	// ---- Operations Tab Actions ----
+	if ($act === "save_heartbeat") {
+		$url = trim((string) ($_POST["hb_url"] ?? ""));
+		$mins = max(1, min(1440, (int) ($_POST["hb_minutes"] ?? 5)));
+		if ($url !== "" && preg_match("#^https://#i", $url)) {
+			exec(
+				HESTIA_CMD .
+					"v-set-sys-heartbeat " .
+					quoteshellarg($url) .
+					" " .
+					quoteshellarg((string) $mins),
+				$out,
+				$rc,
+			);
+			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+				$rc === 0
+					? __tr("Heartbeat watchdog saved.", "Heartbeat izleyici kaydedildi.")
+					: implode(" ", $out);
+		} else {
+			$_SESSION["error_msg"] = __tr(
+				"Heartbeat URL must start with https://",
+				"Heartbeat URL'si https:// ile başlamalıdır.",
+			);
+		}
+		header("Location: /list/autopilot/?tab=operations");
+		exit();
+	}
+
+	if ($act === "delete_heartbeat") {
+		exec(HESTIA_CMD . "v-set-sys-heartbeat delete", $out, $rc);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Heartbeat watchdog removed.", "Heartbeat izleyici kaldırıldı.")
+				: implode(" ", $out);
+		header("Location: /list/autopilot/?tab=operations");
+		exit();
+	}
+
+	if ($act === "run_maintenance") {
+		$sec = !empty($_POST["security_updates"]) ? " --security-updates" : "";
+		$keep_cache = !empty($_POST["skip_cache_purge"]) ? " --skip-cache-purge" : "";
+		exec(HESTIA_CMD . "v-run-sys-maintenance" . $sec . $keep_cache . " json", $out, $rc);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("System maintenance pass completed.", "Sistem bakım turu tamamlandı.")
+				: implode(" ", $out);
+		header("Location: /list/autopilot/?tab=operations");
+		exit();
+	}
+
+	if ($act === "save_email_notify") {
+		$email = trim((string) ($_POST["notify_email"] ?? ""));
+		$level = in_array($_POST["notify_level"] ?? "warning", ["all", "warning", "critical"], true)
+			? $_POST["notify_level"]
+			: "warning";
+		$sname = trim((string) ($_POST["sender_name"] ?? "NexviaCP Autopilot"));
+		$semail = trim((string) ($_POST["sender_email"] ?? ""));
+		$enabled = !empty($_POST["notify_enabled"]) ? "yes" : "no";
+		exec(
+			HESTIA_CMD .
+				"v-set-sys-notification-email " .
+				quoteshellarg($email) .
+				" " .
+				quoteshellarg($level) .
+				" " .
+				quoteshellarg($sname) .
+				" " .
+				quoteshellarg($semail) .
+				" " .
+				quoteshellarg($enabled),
+			$out,
+			$rc,
+		);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr(
+					"Email notification settings updated.",
+					"E-posta bildirim ayarları güncellendi.",
+				)
+				: implode(" ", $out);
+		header("Location: /list/autopilot/?tab=operations");
+		exit();
+	}
+
+	if ($act === "add_notify_channel") {
+		$cname = trim((string) ($_POST["ch_name"] ?? ""));
+		$ctype = in_array(
+			$_POST["ch_type"] ?? "telegram",
+			["telegram", "discord", "slack", "webhook"],
+			true,
+		)
+			? $_POST["ch_type"]
+			: "telegram";
+		$ctarget = trim((string) ($_POST["ch_target"] ?? ""));
+		$cevents = trim((string) ($_POST["ch_events"] ?? "all"));
+		if ($cname !== "" && $ctarget !== "") {
+			exec(
+				HESTIA_CMD .
+					"v-set-sys-notify-channel " .
+					quoteshellarg($cname) .
+					" " .
+					quoteshellarg($ctype) .
+					" " .
+					quoteshellarg($ctarget) .
+					" " .
+					quoteshellarg($cevents),
+				$out,
+				$rc,
+			);
+			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+				$rc === 0
+					? __tr("Notification channel saved.", "Bildirim kanalı kaydedildi.")
+					: implode(" ", $out);
+		}
+		header("Location: /list/autopilot/?tab=operations");
+		exit();
+	}
+
+	if ($act === "delete_notify_channel") {
+		$cname = trim((string) ($_POST["ch_name"] ?? ""));
+		if ($cname !== "") {
+			exec(HESTIA_CMD . "v-delete-sys-notify-channel " . quoteshellarg($cname), $out, $rc);
+			$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+				$rc === 0 ? __tr("Channel removed.", "Kanal silindi.") : implode(" ", $out);
+		}
+		header("Location: /list/autopilot/?tab=operations");
+		exit();
+	}
+
+	if ($act === "test_notify_channel") {
+		$cname = trim((string) ($_POST["ch_name"] ?? ""));
+		exec(
+			HESTIA_CMD .
+				"v-notify-sys-channel " .
+				quoteshellarg("NexviaCP Autopilot test alert") .
+				" " .
+				quoteshellarg("all") .
+				" " .
+				quoteshellarg("Test: " . $cname),
+			$out,
+			$rc,
+		);
+		$_SESSION[$rc === 0 ? "ok_msg" : "error_msg"] =
+			$rc === 0
+				? __tr("Test notification sent.", "Test bildirimi gönderildi.")
+				: implode(" ", $out);
+		header("Location: /list/autopilot/?tab=operations");
+		exit();
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Data Loading: Unified Autopilot Snapshot + Active Tab Subsystem Details
+// ---------------------------------------------------------------------------
+$ap_out = [];
+exec(HESTIA_CMD . "v-autopilot status json", $ap_out, $ap_rc);
+$autopilot = json_decode(implode("\n", $ap_out), true);
+if (!is_array($autopilot)) {
+	$autopilot = [
+		"policy" => ["enabled" => true, "modules" => [], "safety" => []],
+		"modules" => [],
+		"scores" => [
+			"health_score" => 100,
+			"shield_score" => 100,
+			"health_reasons" => [],
+			"shield_reasons" => [],
+		],
+		"host" => [
+			"memory" => ["total_mb" => 0, "used_mb" => 0, "used_pct" => 0],
+			"ram_budget_pct" => 85,
+			"ram_budget_mb" => 0,
+			"allocated_mb" => 0,
+			"psi_cpu_avg60" => 0,
+			"psi_mem_avg60" => 0,
+			"loadavg" => [0, 0, 0],
+		],
+		"subsystems" => [],
+		"counts" => [
+			"pending_approvals" => 0,
+			"active_incidents" => 0,
+			"open_breakers" => 0,
+			"attack_locks" => 0,
+			"rollbackable_actions" => 0,
+		],
+		"approvals" => [],
+		"incidents" => [],
+		"actions" => [],
+		"circuit_breakers" => [],
+		"attack_locks" => [],
+	];
+}
+
+// Tab-scoped lazy data fetches (keeps every tab fast)
+$security_data = [];
+$global_whitelist = [];
+$cve_data = [];
+$healing_data = [];
+$gov_data = [];
+$services_data = [];
+$docker_apps = [];
+$slow_queries_data = [];
+$anomalies_data = [];
+$anom_period = in_array($_GET["period"] ?? "7d", ["24h", "7d", "30d", "90d", "all"], true)
+	? $_GET["period"]
+	: "7d";
+$heartbeat_status = "";
+$certs_data = [];
+$maintenance_data = [];
+$notify_channels = [];
+
+if ($active_tab === "security") {
+	exec(HESTIA_CMD . "v-list-sys-security-threats all json", $o_sec, $r_sec);
+	$security_data = json_decode(implode("", $o_sec), true) ?: [];
+	exec(HESTIA_CMD . "v-set-sys-global-whitelist list", $o_wl, $r_wl);
+	$global_whitelist = array_values(array_filter(array_map("trim", $o_wl)));
+	$cve_data = $autopilot["subsystems"]["cves"]["raw"] ?? [];
+	if (empty($cve_data)) {
+		exec(HESTIA_CMD . "v-check-sys-cves json", $o_cve, $r_cve);
+		$cve_data = json_decode(implode("", $o_cve), true) ?: [];
+	}
+} elseif ($active_tab === "healing") {
+	exec(HESTIA_CMD . "v-list-sys-healing-events json", $o_heal, $r_heal);
+	$healing_data = json_decode(implode("", $o_heal), true) ?: [];
+} elseif ($active_tab === "resources") {
+	exec(HESTIA_CMD . "v-list-resource-governance json", $o_gov, $r_gov);
+	$gov_data = json_decode(implode("", $o_gov), true) ?: [];
+	exec(HESTIA_CMD . "v-list-sys-services json", $o_svc, $r_svc);
+	$services_data = json_decode(implode("", $o_svc), true) ?: [];
+	exec(HESTIA_CMD . "v-list-docker-apps json", $o_dck, $r_dck);
+	$docker_apps = json_decode(implode("", $o_dck), true) ?: [];
+	exec(HESTIA_CMD . "v-analyze-mysql-queries auto 10 json", $o_sql, $r_sql);
+	$slow_queries_data = json_decode(implode("", $o_sql), true) ?: [];
+} elseif ($active_tab === "anomalies") {
+	exec(
+		HESTIA_CMD . "v-list-domain-anomalies all " . quoteshellarg($anom_period) . " json",
+		$o_an,
+		$r_an,
+	);
+	$anomalies_data = json_decode(implode("", $o_an), true) ?: [];
+} elseif ($active_tab === "operations") {
+	exec(HESTIA_CMD . "v-ping-sys-heartbeat status", $o_hb, $r_hb);
+	$heartbeat_status = implode("\n", $o_hb);
+	exec(HESTIA_CMD . "v-check-sys-certs json", $o_ct, $r_ct);
+	$certs_data = json_decode(implode("", $o_ct), true) ?: [];
+	exec(HESTIA_CMD . "v-list-sys-maintenance json", $o_mt, $r_mt);
+	$maintenance_data = json_decode(implode("", $o_mt), true) ?: [];
+	exec(HESTIA_CMD . "v-list-sys-notify-channels json", $o_nc, $r_nc);
+	$notify_channels = json_decode(implode("", $o_nc), true) ?: [];
+	exec(HESTIA_CMD . "v-list-sys-healing-events json", $o_he, $r_he);
+	$healing_data = json_decode(implode("", $o_he), true) ?: [];
+}
+
+render_page($user, $TAB, "list_autopilot");
+flush();
+unset($_SESSION["error_msg"]);
+unset($_SESSION["ok_msg"]);

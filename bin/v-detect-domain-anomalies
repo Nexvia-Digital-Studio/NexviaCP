@@ -16,6 +16,41 @@
 
 target_domain=${1:-all}
 sensitivity=${2:-2.5}
+extra_arg=${3:-}
+
+# Optional acknowledge / resolve action: v-detect-domain-anomalies ack <domain> <alert_id>
+if [ "$target_domain" = "ack" ] && [ -n "$2" ] && [ -n "$3" ]; then
+	ack_domain="$2"
+	ack_id="$3"
+	if ! [[ "$ack_domain" =~ ^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$ ]] || [[ "$ack_domain" == *..* ]]; then
+		echo "ERROR: Invalid domain name."
+		exit 1
+	fi
+	[ -f /etc/hestiacp/hestia.conf ] && source /etc/hestiacp/hestia.conf
+	[ -z "$HESTIA" ] && HESTIA="/usr/local/hestia"
+	python3 - "$HESTIA/data/anomalies/$ack_domain/alerts.json" "$ack_id" << 'PYEOF'
+import json, os, sys
+from datetime import datetime, timezone
+p, aid = sys.argv[1], sys.argv[2]
+if not os.path.exists(p):
+    sys.exit(1)
+rows = json.load(open(p))
+found = False
+for r in rows:
+    if r.get("id") == aid:
+        r["acknowledged"] = True
+        r["resolved"] = True
+        r["resolved_at"] = datetime.now(timezone.utc).isoformat()
+        found = True
+        break
+if found:
+    with open(p + ".tmp", "w") as fh:
+        json.dump(rows, fh, indent=2, ensure_ascii=False)
+    os.replace(p + ".tmp", p)
+sys.exit(0 if found else 1)
+PYEOF
+	exit $?
+fi
 
 # Validate domain argument (prevents path traversal via crafted names)
 if [ "$target_domain" != "all" ]; then
@@ -60,7 +95,7 @@ detect_anomalies_for_domain() {
 	fi
 
 	# Run Z-score anomaly detection with Python
-	python3 - "$metrics_file" "$alerts_file" "$domain" "$sensitivity" "$NOW" "$NOW_ISO" <<'PYEOF'
+	python3 - "$metrics_file" "$alerts_file" "$domain" "$sensitivity" "$NOW" "$NOW_ISO" << 'PYEOF'
 import json, sys, math, os
 
 metrics_file = sys.argv[1]
@@ -117,37 +152,74 @@ current_anomalous_metrics = set()
 # instead of spawning a duplicate entry + email on every run
 COOLDOWN_SECONDS = 6 * 3600
 
+# Seasonal hour-of-day (±2h) robust Median + MAD Z-score detection
+from datetime import datetime
+
+def _extract_hour(entry):
+    ts = str(entry.get('timestamp', ''))
+    if 'T' in ts:
+        try:
+            return int(ts.split('T', 1)[1].split(':', 1)[0])
+        except ValueError:
+            pass
+    if entry.get('epoch'):
+        return datetime.fromtimestamp(int(entry['epoch'])).hour
+    return None
+
+cur_hour = _extract_hour(current)
+seasonal_baseline = []
+if cur_hour is not None:
+    for m in baseline:
+        mh = _extract_hour(m)
+        if mh is not None:
+            delta = abs(mh - cur_hour)
+            if min(delta, 24 - delta) <= 2:
+                seasonal_baseline.append(m)
+
+active_baseline = seasonal_baseline if len(seasonal_baseline) >= 4 else baseline
+
+def _median(vals):
+    s = sorted(vals)
+    n = len(s)
+    mid = n // 2
+    return (s[mid - 1] + s[mid]) / 2.0 if n % 2 == 0 else float(s[mid])
+
 for field, label_tr, label_en in check_fields:
-    values = [m.get(field, 0) for m in baseline if m.get(field) is not None]
-    current_val = current.get(field, 0)
+    values = [float(m.get(field, 0)) for m in active_baseline if m.get(field) is not None]
+    current_val = float(current.get(field, 0))
 
     if not values or len(values) < 3:
         continue
 
-    # Calculate mean and standard deviation
     mean = sum(values) / len(values)
     variance = sum((x - mean) ** 2 for x in values) / len(values)
     std_dev = math.sqrt(variance) if variance > 0 else 0.001
 
-    # Z-score
-    z_score = abs(current_val - mean) / std_dev if std_dev > 0 else 0
+    median = _median(values)
+    abs_devs = [abs(x - median) for x in values]
+    mad = _median(abs_devs)
+
+    # Robust Modified Z-score using seasonal median & MAD (resistant to outlier contamination)
+    if mad > 1e-6:
+        z_score = 0.6745 * abs(current_val - median) / mad
+        ref_center = median
+    else:
+        z_score = abs(current_val - mean) / std_dev if std_dev > 0 else 0.0
+        ref_center = mean
 
     if z_score < sensitivity:
         continue
 
-    # Flat-baseline guard: when variance is near zero, any tiny deviation
-    # produces a huge Z-score (e.g. 20 -> 21 unique visitors on a quiet
-    # site). Require at least a 20% deviation to report it.
-    if std_dev < abs(mean) * 0.05 and abs(current_val - mean) < abs(mean) * 0.2:
+    # Flat-baseline guard: require at least 20% deviation when spread is near zero
+    if max(mad, std_dev) < abs(ref_center) * 0.05 and abs(current_val - ref_center) < abs(ref_center) * 0.2:
         continue
 
-    # Zero-baseline guard: a single stray error on a historically clean
-    # metric (0 -> 1) is noise; require a small burst to report it
-    if mean == 0 and current_val < 3:
+    # Zero-baseline guard: ignore tiny 0->1 noise
+    if ref_center == 0 and current_val < 3:
         continue
 
     # Determine severity
-    if z_score >= 3.0:
+    if z_score >= max(3.5, sensitivity + 1.0):
         severity = "critical"
         severity_tr = "KRİTİK"
         severity_icon = "🔴"
@@ -157,7 +229,7 @@ for field, label_tr, label_en in check_fields:
         severity_icon = "🟡"
 
     # Determine direction
-    if current_val > mean:
+    if current_val > ref_center:
         direction = "spike"
         direction_tr = "Ani Yükselme"
     else:
@@ -205,8 +277,13 @@ for field, label_tr, label_en in check_fields:
         "label_tr": label_tr,
         "label_en": label_en,
         "current_value": round(current_val, 2),
+        "actual": round(current_val, 2),
+        "expected": round(ref_center, 2),
         "baseline_mean": round(mean, 2),
+        "baseline_median": round(median, 2),
+        "baseline_mad": round(mad, 2),
         "baseline_std": round(std_dev, 2),
+        "seasonal_samples": len(seasonal_baseline),
         "z_score": round(z_score, 2),
         "severity": severity,
         "severity_tr": severity_tr,
@@ -270,11 +347,11 @@ send_anomaly_email() {
 
 	# Get admin email
 	local admin_email
-	admin_email=$(grep "^CONTACT" "$HESTIA/data/users/admin/user.conf" 2>/dev/null | cut -d"'" -f2)
+	admin_email=$(grep "^CONTACT" "$HESTIA/data/users/admin/user.conf" 2> /dev/null | cut -d"'" -f2)
 	[ -z "$admin_email" ] && return 0
 
 	local hostname
-	hostname=$(hostname -f 2>/dev/null || hostname)
+	hostname=$(hostname -f 2> /dev/null || hostname)
 
 	local subject="⚠️ NexviaCP Anomali Tespiti - $domain [$hostname]"
 
@@ -294,10 +371,10 @@ Bu e-posta otomatik olarak NexviaCP Anomali Tespit Motoru tarafından gönderilm
 "
 
 	# Send via hestia notification or mail command
-	if command -v mail >/dev/null 2>&1; then
-		echo "$body" | mail -s "$subject" "$admin_email" 2>/dev/null
+	if command -v mail > /dev/null 2>&1; then
+		echo "$body" | mail -s "$subject" "$admin_email" 2> /dev/null
 	elif [ -x "$HESTIA/bin/v-add-user-notification" ]; then
-		$HESTIA/bin/v-add-user-notification admin "Anomali: $domain" "$(echo "$anomaly_output" | head -5 | sed 's/ANOMALY|//g' | sed 's/|/ /g')" 2>/dev/null
+		$HESTIA/bin/v-add-user-notification admin "Anomali: $domain" "$(echo "$anomaly_output" | head -5 | sed 's/ANOMALY|//g' | sed 's/|/ /g')" 2> /dev/null
 	fi
 }
 
@@ -308,17 +385,24 @@ Bu e-posta otomatik olarak NexviaCP Anomali Tespit Motoru tarafından gönderilm
 process_domain() {
 	local domain="$1"
 	local anomaly_output
-	anomaly_output=$(detect_anomalies_for_domain "$domain" 2>/dev/null)
+	anomaly_output=$(detect_anomalies_for_domain "$domain" 2> /dev/null)
 
 	if [ -n "$anomaly_output" ]; then
 		echo "$anomaly_output"
-		send_anomaly_email "$domain" "$anomaly_output"
+		local clean_summary
+		clean_summary=$(printf '%s' "$anomaly_output" | sed 's/ANOMALY|//g' | sed 's/|/ | /g' | head -5)
+		local sev="warning"
+		echo "$anomaly_output" | grep -qi "KRİTİK\|CRITICAL" && sev="critical"
 
-		# Mirror the alert to configured notify channels (Telegram/Discord/Slack/webhook)
-		if [ -x "$HESTIA/bin/v-notify-sys-channel" ] && ls "$HESTIA/data/notify-channels/"*.conf >/dev/null 2>&1; then
-			notify_msg="Anomaly detected on $domain ($(hostname -f 2>/dev/null || hostname))
-$(printf '%s' "$anomaly_output" | sed 's/ANOMALY|//g' | sed 's/|/ | /g' | head -5)"
-			$HESTIA/bin/v-notify-sys-channel "$notify_msg" "all" "Anomaly: $domain" >/dev/null 2>&1 || true
+		if [ -x "$HESTIA/bin/v-autopilot" ]; then
+			"$HESTIA/bin/v-autopilot" notify "$sev" "Domain Anomaly: $domain" "$clean_summary" --tag "anomalies" > /dev/null 2>&1 || true
+		else
+			send_anomaly_email "$domain" "$anomaly_output"
+			if [ -x "$HESTIA/bin/v-notify-sys-channel" ] && ls "$HESTIA/data/notify-channels/"*.conf > /dev/null 2>&1; then
+				notify_msg="Anomaly detected on $domain ($(hostname -f 2> /dev/null || hostname))
+$clean_summary"
+				$HESTIA/bin/v-notify-sys-channel "$notify_msg" "all" "Anomaly: $domain" > /dev/null 2>&1 || true
+			fi
 		fi
 	fi
 }

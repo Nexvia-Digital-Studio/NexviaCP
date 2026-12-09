@@ -158,15 +158,36 @@ def first_public_ip(candidate):
 
 
 def parse_ts(ts):
-    m = re.match(r"(\d+)/(\w+)/(\d+):(\d+):(\d+):(\d+)", ts or "")
+    """Parse Nginx timestamp preserving real %z timezone offset (fixes UTC+3 / non-UTC servers)."""
+    raw = (ts or "").strip()
+    if not raw:
+        return None
+    try:
+        return int(datetime.strptime(raw, "%d/%b/%Y:%H:%M:%S %z").astimezone(timezone.utc).timestamp())
+    except ValueError:
+        pass
+    m = re.match(r"(\d+)/(\w+)/(\d+):(\d+):(\d+):(\d+)", raw)
     if not m or m.group(2) not in MONTHS:
         return None
     d, mon, y, h, mi, s = m.groups()
     try:
+        local_tz = datetime.now().astimezone().tzinfo or timezone.utc
         return int(datetime(int(y), MONTHS[mon], int(d), int(h), int(mi),
-                            int(s), tzinfo=timezone.utc).timestamp())
+                            int(s), tzinfo=local_tz).astimezone(timezone.utc).timestamp())
     except ValueError:
         return None
+
+
+def _is_attack_locked(domain):
+    """Check cross-module Autopilot attack lock so DDoS waves never trigger RAM/CPU boosts."""
+    try:
+        lib_dir = os.path.dirname(os.path.abspath(__file__))
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
+        from nexvia_autopilot.store import is_under_attack
+        return bool(is_under_attack(domain))
+    except Exception:
+        return False
 
 
 def analyze_log(log_file, now_ts):
@@ -678,6 +699,14 @@ def run(args):
     status, last_change, reasons = decide(prev_state, score, tr["req10"],
                                           idle_sec, last_change, now_ts,
                                           learning, api_mode=api_mode)
+    # Cross-module security guard: if Autopilot reports active DDoS / bot-flood lock
+    # for this domain (or globally), never scale UP beyond active/prev_state.
+    attack_locked = _is_attack_locked(args.domain)
+    if attack_locked and status in ("busy", "boosted"):
+        rank = {"idle": 0, "active": 1, "busy": 2, "boosted": 3}
+        cap_state = prev_state if rank.get(prev_state, 1) <= 1 else "active"
+        status = cap_state
+        reasons.append("attack_lock_capped")
     if err5xx_ratio >= 0.10 and tr["req10"] >= 10:
         reasons.append("high_5xx_errors")
     
@@ -704,6 +733,7 @@ def run(args):
         BASELINE_MEAN_10M=round(base_mean, 1), BASELINE_SAMPLES=base_n,
         SPIKE_RATIO=round(spike_ratio, 2), WORKERS_EST=workers,
         REASONS=reasons,
+        ATTACK_LOCKED=attack_locked,
         LAST_TUNED=_utcnow_str(),
         LAST_CHANGE=datetime.fromtimestamp(last_change, timezone.utc)
         .strftime("%Y-%m-%dT%H:%M:%SZ"),

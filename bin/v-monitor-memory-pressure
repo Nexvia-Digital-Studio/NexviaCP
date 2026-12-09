@@ -33,10 +33,15 @@ source $HESTIA/func/main.sh
 source_conf "$HESTIA/conf/hestia.conf"
 
 STATE_DIR="/var/lib/hestia/memory-state"
-mkdir -p "$STATE_DIR" 2>/dev/null || true
+mkdir -p "$STATE_DIR" 2> /dev/null || true
+
+# Yield to Unified Smart Autopilot / Demand Engine when installed (prevents dual-autoscaler races)
+if [ -x "$HESTIA/bin/v-autopilot" ] && [ -x "$HESTIA/lib/nexvia-demand-engine.py" ]; then
+	exit 0
+fi
 
 # Tunables (override via hestia.conf if desired).
-SCALE_UP_PRESSURE_THRESHOLD="${MEM_MONITOR_UP_PRESSURE:-60}"   # avg10 % some
+SCALE_UP_PRESSURE_THRESHOLD="${MEM_MONITOR_UP_PRESSURE:-60}"    # avg10 % some
 SCALE_DOWN_PRESSURE_THRESHOLD="${MEM_MONITOR_DOWN_PRESSURE:-5}" # avg10 % some
 SCALE_UP_USAGE_RATIO="${MEM_MONITOR_UP_USAGE:-0.85}"            # current/high
 SCALE_DOWN_USAGE_RATIO="${MEM_MONITOR_DOWN_USAGE:-0.40}"        # current/high
@@ -51,10 +56,10 @@ memory_to_bytes() {
 	num=$(echo "$val" | grep -oE '^[0-9]+')
 	unit=$(echo "$val" | grep -oE '[A-Za-z]+$' | tr '[:lower:]' '[:upper:]')
 	case "$unit" in
-		K|KB) echo $((num * 1024)) ;;
-		M|MB) echo $((num * 1048576)) ;;
-		G|GB) echo $((num * 1073741824)) ;;
-		T|TB) echo $((num * 1099511627776)) ;;
+		K | KB) echo $((num * 1024)) ;;
+		M | MB) echo $((num * 1048576)) ;;
+		G | GB) echo $((num * 1073741824)) ;;
+		T | TB) echo $((num * 1099511627776)) ;;
 		*) echo "$num" ;;
 	esac
 }
@@ -76,16 +81,22 @@ bytes_to_human() {
 # Read cgroup v2 PSI avg10 "some" percentage for a path (0-100 integer).
 read_pressure_some() {
 	local f="$1/memory.pressure"
-	[ -f "$f" ] || { echo "0"; return; }
+	[ -f "$f" ] || {
+		echo "0"
+		return
+	}
 	# Format: "some avg10=12.34 avg60=... avg300=... total=..."
-	awk -F'[= ]' '/^some / {for(i=1;i<=NF;i++) if($i=="avg10"){print $(i+1); exit}}' "$f" 2>/dev/null \
+	awk -F'[= ]' '/^some / {for(i=1;i<=NF;i++) if($i=="avg10"){print $(i+1); exit}}' "$f" 2> /dev/null \
 		| awk -F. '{print $1}'
 }
 
 read_memory_current() {
 	local f="$1/memory.current"
-	[ -f "$f" ] || { echo "0"; return; }
-	cat "$f" 2>/dev/null | tr -d '[:space:]'
+	[ -f "$f" ] || {
+		echo "0"
+		return
+	}
+	cat "$f" 2> /dev/null | tr -d '[:space:]'
 }
 
 #----------------------------------------------------------#
@@ -103,7 +114,7 @@ fi
 #----------------------------------------------------------#
 
 # Iterate every user with web domains.
-for user in $("$BIN/v-list-users" list 2>/dev/null); do
+for user in $("$BIN/v-list-users" list 2> /dev/null); do
 	[ -z "$user" ] && continue
 	user_data="$HESTIA/data/users/$user/web.conf"
 	[ -f "$user_data" ] || continue
@@ -143,9 +154,9 @@ for user in $("$BIN/v-list-users" list 2>/dev/null); do
 		up_hits=0
 		down_hits=0
 		if [ -f "$state_file" ]; then
-			current_high=$(grep '^current_high=' "$state_file" 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -d '"'"'"' \t\r\n')
-			up_hits=$(grep '^up_hits=' "$state_file" 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -dc '0-9')
-			down_hits=$(grep '^down_hits=' "$state_file" 2>/dev/null | head -n 1 | cut -d'=' -f2 | tr -dc '0-9')
+			current_high=$(grep '^current_high=' "$state_file" 2> /dev/null | head -n 1 | cut -d'=' -f2 | tr -d '"'"'"' \t\r\n')
+			up_hits=$(grep '^up_hits=' "$state_file" 2> /dev/null | head -n 1 | cut -d'=' -f2 | tr -dc '0-9')
+			down_hits=$(grep '^down_hits=' "$state_file" 2> /dev/null | head -n 1 | cut -d'=' -f2 | tr -dc '0-9')
 			[ -z "$up_hits" ] && up_hits=0
 			[ -z "$down_hits" ] && down_hits=0
 		fi
@@ -155,8 +166,8 @@ for user in $("$BIN/v-list-users" list 2>/dev/null); do
 		peak_bytes=$(memory_to_bytes "$peak")
 		high_bytes=$(memory_to_bytes "$current_high")
 		# Clamp current_high to [baseline, peak].
-		[ "$high_bytes" -lt "$base_bytes" ] 2>/dev/null && high_bytes=$base_bytes && current_high="$baseline"
-		[ "$high_bytes" -gt "$peak_bytes" ] 2>/dev/null && high_bytes=$peak_bytes && current_high="$peak"
+		[ "$high_bytes" -lt "$base_bytes" ] 2> /dev/null && high_bytes=$base_bytes && current_high="$baseline"
+		[ "$high_bytes" -gt "$peak_bytes" ] 2> /dev/null && high_bytes=$peak_bytes && current_high="$peak"
 
 		# Ratio: current usage / current high.
 		usage_ratio=0
@@ -168,7 +179,7 @@ for user in $("$BIN/v-list-users" list 2>/dev/null); do
 		action="idle"
 
 		# SCALE UP: high pressure AND usage near the ceiling.
-		if [ "$pressure" -ge "$SCALE_UP_PRESSURE_THRESHOLD" ] 2>/dev/null; then
+		if [ "$pressure" -ge "$SCALE_UP_PRESSURE_THRESHOLD" ] 2> /dev/null; then
 			usage_check=$(awk -v r="$usage_ratio" -v t="$SCALE_UP_USAGE_RATIO" 'BEGIN{print (r>=t)?1:0}')
 			if [ "$usage_check" = "1" ]; then
 				up_hits=$((up_hits + 1))
@@ -188,7 +199,7 @@ for user in $("$BIN/v-list-users" list 2>/dev/null); do
 				up_hits=0
 			fi
 		# SCALE DOWN: low pressure AND low usage for a sustained window.
-		elif [ "$pressure" -le "$SCALE_DOWN_PRESSURE_THRESHOLD" ] 2>/dev/null; then
+		elif [ "$pressure" -le "$SCALE_DOWN_PRESSURE_THRESHOLD" ] 2> /dev/null; then
 			usage_check=$(awk -v r="$usage_ratio" -v t="$SCALE_DOWN_USAGE_RATIO" 'BEGIN{print (r<=t)?1:0}')
 			if [ "$usage_check" = "1" ]; then
 				down_hits=$((down_hits + 1))
@@ -213,33 +224,33 @@ for user in $("$BIN/v-list-users" list 2>/dev/null); do
 			down_hits=0
 		fi
 
-	# Apply the new MemoryHigh to the live cgroup if it changed.
-	# IMPORTANT: we do NOT set systemctl set-property on $pool_unit (php<X>-fpm.service)
-	# because that unit covers ALL domains sharing this PHP version — setting
-	# MemoryMax/MemoryHigh there would coerce every site to the same value (the
-	# original bug). Instead the per-site envelope is enforced correctly via the
-	# per-worker php_admin_value[memory_limit] in THIS domain's pool file only.
-	if [ "$action" != "idle" ]; then
-		# Relax/tighten the per-worker php_admin_value via this domain's pool file.
-		pool_file="/etc/php/$backend/fpm/pool.d/$domain.conf"
-		if [ -f "$pool_file" ]; then
-			sed -i "/;# nexvia-cgroup-begin/,/;# nexvia-cgroup-end/{
+		# Apply the new MemoryHigh to the live cgroup if it changed.
+		# IMPORTANT: we do NOT set systemctl set-property on $pool_unit (php<X>-fpm.service)
+		# because that unit covers ALL domains sharing this PHP version — setting
+		# MemoryMax/MemoryHigh there would coerce every site to the same value (the
+		# original bug). Instead the per-site envelope is enforced correctly via the
+		# per-worker php_admin_value[memory_limit] in THIS domain's pool file only.
+		if [ "$action" != "idle" ]; then
+			# Relax/tighten the per-worker php_admin_value via this domain's pool file.
+			pool_file="/etc/php/$backend/fpm/pool.d/$domain.conf"
+			if [ -f "$pool_file" ]; then
+				sed -i "/;# nexvia-cgroup-begin/,/;# nexvia-cgroup-end/{
 				s/php_admin_value\[memory_limit\] = .*/php_admin_value[memory_limit] = $new_high/
-			}" "$pool_file" 2>/dev/null
-			systemctl reload "php${backend}-fpm" >/dev/null 2>&1 || true
+			}" "$pool_file" 2> /dev/null
+				systemctl reload "php${backend}-fpm" > /dev/null 2>&1 || true
+			fi
+			# Persist the live value so the next run uses it as the baseline.
+			current_high="$new_high"
+			$BIN/v-log-action "system" "Info" "Web" "Dynamic RAM $action for $domain: memory_limit now $new_high (baseline=$baseline peak=$peak pressure=${pressure}% usage=${current}B)."
 		fi
-		# Persist the live value so the next run uses it as the baseline.
-		current_high="$new_high"
-		$BIN/v-log-action "system" "Info" "Web" "Dynamic RAM $action for $domain: memory_limit now $new_high (baseline=$baseline peak=$peak pressure=${pressure}% usage=${current}B)."
-	fi
 
 		# Persist state for next run.
-		cat > "$state_file" <<EOF
+		cat > "$state_file" << EOF
 current_high="$current_high"
 up_hits=$up_hits
 down_hits=$down_hits
 EOF
-	done < <(grep -v "^TIME" "$user_data" 2>/dev/null)
+	done < <(grep -v "^TIME" "$user_data" 2> /dev/null)
 done
 
 exit 0

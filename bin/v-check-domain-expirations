@@ -44,7 +44,7 @@ if [ -z "$BIN" ]; then
 fi
 
 today=$(date +%F)
-today_ts=$(date -d "$today" +%s 2>/dev/null || date -j -f "%Y-%m-%d" "$today" +%s 2>/dev/null || date +%s)
+today_ts=$(date -d "$today" +%s 2> /dev/null || date -j -f "%Y-%m-%d" "$today" +%s 2> /dev/null || date +%s)
 
 total_domains=0
 active_domains=0
@@ -60,12 +60,13 @@ domains_json=""
 if [ -n "$target_user" ]; then
 	user_list="$target_user"
 else
-	user_list=$(ls -1 "$HESTIA/data/users" 2>/dev/null)
+	user_list=$(ls -1 "$HESTIA/data/users" 2> /dev/null)
 fi
 
 # Process domains
 for user in $user_list; do
-	conf_file="$HESTIA/data/users/$user/web.conf"
+	USER_DATA="$HESTIA/data/users/$user"
+	conf_file="$USER_DATA/web.conf"
 	[ ! -f "$conf_file" ] && continue
 
 	# We process line by line
@@ -78,10 +79,10 @@ for user in $user_list; do
 
 		# 1. Migration for legacy domains without EXPIRY_DATE
 		if [ -z "$EXPIRY_DATE" ]; then
-			if [ -n "$DATE" ] && date -d "$DATE" +%F >/dev/null 2>&1; then
-				EXPIRY_DATE=$(date -d "$DATE + 1 year" +%F 2>/dev/null || date -d "+1 year" +%F)
+			if [ -n "$DATE" ] && date -d "$DATE" +%F > /dev/null 2>&1; then
+				EXPIRY_DATE=$(date -d "$DATE + 1 year" +%F 2> /dev/null || date -d "+1 year" +%F)
 			else
-				EXPIRY_DATE=$(date -d "+1 year" +%F 2>/dev/null)
+				EXPIRY_DATE=$(date -d "+1 year" +%F 2> /dev/null)
 			fi
 			EXPIRY_TYPE="1y"
 			EXPIRY_UPDATED="$today"
@@ -105,7 +106,7 @@ for user in $user_list; do
 			status="unlimited"
 			days_left=99999
 		else
-			exp_ts=$(date -d "$EXPIRY_DATE" +%s 2>/dev/null || date -j -f "%Y-%m-%d" "$EXPIRY_DATE" +%s 2>/dev/null || echo 0)
+			exp_ts=$(date -d "$EXPIRY_DATE" +%s 2> /dev/null || date -j -f "%Y-%m-%d" "$EXPIRY_DATE" +%s 2> /dev/null || echo 0)
 			if [ "$exp_ts" -gt 0 ]; then
 				diff_sec=$((exp_ts - today_ts))
 				days_left=$((diff_sec / 86400))
@@ -115,19 +116,19 @@ for user in $user_list; do
 				status="expired"
 				((expired_domains++))
 
-				# Auto-suspend expired domain if not already suspended
-				if [ "$SUSPENDED" != "yes" ] && [ "$action" != "json_only" ]; then
-					$BIN/v-suspend-web-domain "$user" "$DOMAIN" "yes" >/dev/null 2>&1
+				# Auto-suspend expired domain ONLY on active check runs (never on read-only json view)
+				if [ "$SUSPENDED" != "yes" ] && [ "$action" = "check" ]; then
+					$BIN/v-suspend-web-domain "$user" "$DOMAIN" "yes" > /dev/null 2>&1
 					SUSPENDED="yes"
-					
+
 					# Send notification to panel and system
 					if [ -x "$BIN/v-add-user-notification" ]; then
-						$BIN/v-add-user-notification "$user" "Domain Süresi Doldu" "<strong>$DOMAIN</strong> web sitesinin geçerlilik süresi ($EXPIRY_DATE) doldu. Site yayını ve yönlendirmesi durduruldu." "warning" >/dev/null 2>&1 || true
+						$BIN/v-add-user-notification "$user" "Domain Süresi Doldu" "<strong>$DOMAIN</strong> web sitesinin geçerlilik süresi ($EXPIRY_DATE) doldu. Site yayını ve yönlendirmesi durduruldu." "warning" > /dev/null 2>&1 || true
 					fi
 					if [ -x "$BIN/v-send-sys-notification" ]; then
 						notif_msg="Domainin lisans/yönlendirme süresi dolduğu için yayın ve yönlendirmesi otomatik olarak durduruldu ve askıya alındı.\n\nKullanıcı: $user\nDomain: $DOMAIN\nBitiş Tarihi: $EXPIRY_DATE"
 						notif_extra=$(jq -nc --arg d "$DOMAIN" --arg u "$user" --arg exp "$EXPIRY_DATE" '{"service":"Web Expiry","status":"EXPIRED_SUSPENDED","domain":$d,"user":$u,"expiry":$exp}')
-						$BIN/v-send-sys-notification "Domain Süresi Doldu (Askıya Alındı): $DOMAIN" "$notif_msg" "WARNING" "" "domain_expiry" "$notif_extra" >/dev/null 2>&1 &
+						$BIN/v-send-sys-notification "Domain Süresi Doldu (Askıya Alındı): $DOMAIN" "$notif_msg" "WARNING" "" "domain_expiry" "$notif_extra" > /dev/null 2>&1 &
 					fi
 					$BIN/v-log-action "$user" "Warning" "Web" "Domain $DOMAIN expired ($EXPIRY_DATE) and was suspended automatically."
 				fi
@@ -135,6 +136,17 @@ for user in $user_list; do
 				status="expiring_soon"
 				((expiring_soon_domains++))
 				((active_domains++))
+				# Send proactive 30d / 7d / 1d pre-expiry reminders during check runs
+				if [ "$action" = "check" ] && { [ "$days_left" -eq 30 ] || [ "$days_left" -eq 7 ] || [ "$days_left" -eq 1 ]; }; then
+					warn_marker="$HESTIA/data/health/expiry_warn_${user}_${DOMAIN}_${days_left}_${today}"
+					if [ ! -f "$warn_marker" ]; then
+						mkdir -p "$HESTIA/data/health" 2> /dev/null || true
+						touch "$warn_marker" 2> /dev/null || true
+						if [ -x "$BIN/v-autopilot" ]; then
+							"$BIN/v-autopilot" notify "warning" "Domain Expiring Soon: $DOMAIN" "Domain $DOMAIN (user: $user) expires in $days_left day(s) on $EXPIRY_DATE." --tag "domain_expiry" > /dev/null 2>&1 || true
+						fi
+					fi
+				fi
 			else
 				status="active"
 				((active_domains++))

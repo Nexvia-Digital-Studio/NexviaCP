@@ -3753,6 +3753,548 @@ body.page-reset2fa .app {
 	margin-top: 32px;
 }
 
+/* ==========================================================================
+   Nexvia Smart Autopilot Control Center (.nx-ap-*)
+   ========================================================================== */
+
+.nx-ap-root {
+	display: flex;
+	flex-direction: column;
+	gap: 18px;
+}
+
+.nx-ap-inline-form {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin: 0;
+}
+
+/* Single-row horizontally scrollable navigation tabs (WCAG border-bottom indicator) */
+.nx-ap-tabs {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	overflow-x: auto;
+	scroll-snap-type: inline proximity;
+	border-bottom: 1px solid var(--nx-border);
+	padding-bottom: 2px;
+	scrollbar-width: thin;
+}
+
+.nx-ap-tab {
+	position: relative;
+	flex: none;
+	scroll-snap-align: start;
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 14px;
+	font-size: 13.5px;
+	font-weight: 500;
+	color: var(--nx-text-muted);
+	text-decoration: none;
+	border-radius: var(--nx-radius-sm) var(--nx-radius-sm) 0 0;
+	transition:
+		color var(--nx-duration-fast) var(--nx-ease),
+		background var(--nx-duration-fast) var(--nx-ease);
+}
+
+.nx-ap-tab:hover {
+	color: var(--nx-text-heading);
+	background: var(--nx-surface-2);
+}
+
+.nx-ap-tab[aria-current="page"],
+.nx-ap-tab.is-active {
+	color: var(--nx-text-heading);
+	font-weight: 600;
+}
+
+.nx-ap-tab[aria-current="page"]::after,
+.nx-ap-tab.is-active::after {
+	content: "";
+	position: absolute;
+	inset: auto 8px -2px;
+	border-block-end: 3px solid var(--nx-accent);
+	border-radius: 3px 3px 0 0;
+}
+
+.nx-ap-pill {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 18px;
+	height: 18px;
+	padding: 0 5px;
+	font-size: 11px;
+	font-weight: 700;
+	border-radius: var(--nx-radius-pill);
+	background: var(--nx-surface-2);
+	color: var(--nx-text-heading);
+}
+
+.nx-ap-pill--warn {
+	background: var(--nx-accent-soft);
+	color: var(--nx-accent);
+}
+
+/* Cards & Grids */
+.nx-ap-card {
+	background: var(--nx-surface);
+	border: 1px solid var(--nx-border);
+	border-radius: var(--nx-radius-lg);
+	padding: 18px 20px;
+	box-shadow: var(--nx-shadow-xs);
+}
+
+.nx-ap-kpi-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+	gap: 14px;
+}
+
+.nx-ap-kpi {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.nx-ap-kpi-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--nx-text-muted);
+}
+
+.nx-ap-kpi-val {
+	font-size: 28px;
+	font-weight: 700;
+	letter-spacing: -0.02em;
+	color: var(--nx-text-heading);
+	line-height: 1.15;
+}
+
+.nx-ap-kpi-val span {
+	font-size: 14px;
+	font-weight: 500;
+	color: var(--nx-text-muted);
+}
+
+.nx-ap-kpi-sub {
+	font-size: 12.5px;
+	color: var(--nx-text-muted);
+}
+
+.nx-ap-tone--ok {
+	color: var(--icon-color-green);
+}
+
+.nx-ap-tone--warn {
+	color: var(--icon-color-orange);
+}
+
+.nx-ap-tone--crit {
+	color: var(--icon-color-red);
+}
+
+.nx-ap-sec-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 14px;
+}
+
+.nx-ap-sec-head h2 {
+	margin: 0;
+	font-size: 16px;
+	font-weight: 600;
+	color: var(--nx-text-heading);
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.nx-ap-sec-head p {
+	margin: 4px 0 0;
+	font-size: 12.5px;
+	color: var(--nx-text-muted);
+}
+
+.nx-ap-two-col {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+	gap: 16px;
+}
+
+/* Module 4-Mode Autonomy Grid */
+.nx-ap-mod-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+	gap: 12px;
+}
+
+.nx-ap-mod-item {
+	background: var(--nx-surface-2);
+	border: 1px solid var(--nx-border);
+	border-radius: var(--nx-radius-md);
+	padding: 12px 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.nx-ap-mod-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	font-size: 13.5px;
+	color: var(--nx-text-heading);
+}
+
+.nx-ap-mode-bar {
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 4px;
+	background: var(--nx-surface);
+	border: 1px solid var(--nx-border);
+	border-radius: var(--nx-radius-sm);
+	padding: 3px;
+}
+
+.nx-ap-seg {
+	border: 0;
+	background: transparent;
+	color: var(--nx-text-muted);
+	font-size: 11.5px;
+	font-weight: 600;
+	padding: 5px 4px;
+	border-radius: 5px;
+	cursor: pointer;
+	transition:
+		background var(--nx-duration-fast) var(--nx-ease),
+		color var(--nx-duration-fast) var(--nx-ease);
+}
+
+.nx-ap-seg:hover {
+	color: var(--nx-text-heading);
+	background: var(--nx-surface-2);
+}
+
+.nx-ap-seg.is-selected {
+	background: var(--nx-primary);
+	color: #ffffff;
+}
+
+/* Badges, Rows, Meters */
+.nx-ap-badge {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 8px;
+	font-size: 11px;
+	font-weight: 700;
+	border-radius: var(--nx-radius-pill);
+	letter-spacing: 0.02em;
+}
+
+.nx-ap-badge--ok {
+	background: rgba(22, 163, 74, 0.14);
+	color: var(--icon-color-green);
+}
+
+.nx-ap-badge--warn {
+	background: rgba(217, 119, 6, 0.16);
+	color: var(--icon-color-orange);
+}
+
+.nx-ap-badge--crit {
+	background: rgba(220, 38, 38, 0.15);
+	color: var(--icon-color-red);
+}
+
+.nx-ap-badge--muted {
+	background: var(--nx-surface-2);
+	color: var(--nx-text-muted);
+}
+
+.nx-ap-stack {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.nx-ap-row-box {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 12px 14px;
+	background: var(--nx-surface-2);
+	border: 1px solid var(--nx-border);
+	border-radius: var(--nx-radius-md);
+}
+
+.nx-ap-row-main {
+	flex: 1 1 260px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.nx-ap-row-main p {
+	margin: 0;
+	font-size: 13px;
+	color: var(--nx-text);
+}
+
+.nx-ap-row-main small,
+.nx-ap-muted {
+	font-size: 12px;
+	color: var(--nx-text-muted);
+}
+
+.nx-ap-row-actions,
+.nx-ap-btn-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+
+.nx-ap-meta-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 14px;
+	margin-bottom: 12px;
+	font-size: 13px;
+	color: var(--nx-text);
+}
+
+.nx-ap-alert-strip {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 12px;
+	margin-bottom: 12px;
+	border-radius: var(--nx-radius-sm);
+	background: var(--nx-accent-soft);
+	border: 1px solid var(--nx-accent);
+	font-size: 12.5px;
+}
+
+.nx-ap-chip-grid {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.nx-ap-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 10px;
+	border-radius: var(--nx-radius-pill);
+	background: var(--nx-surface-2);
+	border: 1px solid var(--nx-border);
+	font-size: 12.5px;
+}
+
+.nx-ap-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+}
+
+.nx-ap-dot--ok {
+	background: var(--icon-color-green);
+}
+
+.nx-ap-dot--crit {
+	background: var(--icon-color-red);
+}
+
+.nx-ap-meter {
+	height: 10px;
+	background: var(--nx-surface-2);
+	border-radius: var(--nx-radius-pill);
+	overflow: hidden;
+	border: 1px solid var(--nx-border);
+}
+
+.nx-ap-meter-fill {
+	height: 100%;
+	background: linear-gradient(90deg, var(--nx-primary), var(--nx-accent));
+	border-radius: var(--nx-radius-pill);
+}
+
+.nx-ap-btn-xs {
+	padding: 4px 10px !important;
+	min-height: 28px !important;
+	font-size: 12px !important;
+}
+
+.nx-ap-select-xs {
+	padding: 4px 8px !important;
+	min-height: 28px !important;
+	font-size: 12px !important;
+	width: auto !important;
+}
+
+.nx-ap-empty {
+	margin: 0;
+	padding: 18px 8px;
+	text-align: center;
+	color: var(--nx-text-muted);
+	font-size: 13px;
+}
+
+.nx-ap-mt-sm {
+	margin-top: 10px;
+}
+
+.nx-ap-form-grid {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.nx-ap-form-grid label {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	font-size: 12.5px;
+	font-weight: 500;
+	color: var(--nx-text);
+}
+
+.nx-ap-check {
+	flex-direction: row !important;
+	align-items: center;
+	gap: 8px !important;
+	cursor: pointer;
+}
+
+.nx-ap-pre {
+	margin: 0 0 10px;
+	padding: 12px;
+	border-radius: var(--nx-radius-sm);
+	background: var(--nx-surface-2);
+	border: 1px solid var(--nx-border);
+	font-family: var(--font-family-monospace);
+	font-size: 12px;
+	white-space: pre-wrap;
+	word-break: break-word;
+	max-height: 360px;
+	overflow: auto;
+}
+
+.nx-ap-step-list {
+	list-style: none;
+	margin: 8px 0 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 12.5px;
+}
+
+/* Responsive Semantic Table with Sticky Header (Modern Web Guidance) */
+.nx-ap-table-wrap {
+	overflow: auto;
+	max-inline-size: 100%;
+	max-block-size: min(520px, 75vh);
+	container-type: inline-size;
+	border: 1px solid var(--nx-border);
+	border-radius: var(--nx-radius-md);
+}
+
+.nx-ap-table {
+	width: 100%;
+	border-collapse: separate;
+	border-spacing: 0;
+	font-size: 13px;
+}
+
+.nx-ap-table thead {
+	position: sticky;
+	inset-block-start: 0;
+	z-index: 2;
+	background: var(--nx-surface-2);
+}
+
+.nx-ap-table th,
+.nx-ap-table td {
+	padding: 10px 12px;
+	text-align: left;
+	border-bottom: 1px solid var(--nx-border);
+	vertical-align: middle;
+}
+
+.nx-ap-table thead th {
+	font-size: 11.5px;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--nx-text-muted);
+	white-space: nowrap;
+}
+
+.nx-ap-table tbody th {
+	font-weight: 600;
+	color: var(--nx-text-heading);
+}
+
+.nx-ap-table tbody tr:hover {
+	background: var(--nx-surface-hover);
+}
+
+/* Native Modal Dialogs (Modern Web Guidance: scroll containment) */
+.nx-ap-dialog {
+	border: 1px solid var(--nx-border-strong);
+	border-radius: var(--nx-radius-lg);
+	background: var(--nx-surface);
+	color: var(--nx-text);
+	box-shadow: var(--nx-shadow-lg);
+	padding: 20px 22px;
+	width: min(560px, calc(100vw - 32px));
+	max-height: 85vh;
+	overflow: auto;
+}
+
+.nx-ap-dialog:modal {
+	overscroll-behavior: contain;
+}
+
+.nx-ap-dialog::backdrop {
+	background: rgba(15, 23, 42, 0.56);
+	backdrop-filter: blur(4px);
+	overflow: hidden;
+	overscroll-behavior: contain;
+}
+
+.nx-ap-dialog-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 14px;
+}
+
+.nx-ap-dialog-head h1 {
+	margin: 0;
+	font-size: 17px;
+	font-weight: 700;
+	color: var(--nx-text-heading);
+}
+
 /* Reduced Motion Accessibility
    ========================================================================== */
 
