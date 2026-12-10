@@ -1,0 +1,2 @@
+ROLE='admin'
+COMMANDS='v-add-web-domain-alias,v-delete-web-domain-alias,v-add-letsencrypt-domain,v-add-mail-domain,v-add-remote-dns-host-cloudflare,v-check-remote-dns-domain-cloudflare,v-add-remote-dns-alias-cloudflare,v-delete-remote-dns-alias-cloudflare,v-add-remote-dns-mail-cloudflare,v-add-mail-account,v-list-mail-accounts,v-delete-mail-account,v-change-mail-account-password'
