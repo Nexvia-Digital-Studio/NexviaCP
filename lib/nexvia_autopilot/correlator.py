@@ -572,10 +572,14 @@ def correlate_and_react(
     if not dry_run:
         for inc in list_incidents(active_only=True):
             key = inc["correlation_key"]
-            if key not in immediate_keys or key in present_keys:
+            if key in present_keys:
                 continue
             last_seen = datetime.fromisoformat(inc["updated_at"]).timestamp()
-            if key == "malware_detected" or now - last_seen >= 900:
+            if key.startswith("anomaly_domain:"):
+                resolve_incident(inc["id"], actor="autopilot")
+            elif key.startswith("waf_offender:") and now - last_seen >= 1800:
+                resolve_incident(inc["id"], actor="autopilot")
+            elif key in immediate_keys and (key == "malware_detected" or now - last_seen >= 900):
                 resolve_incident(inc["id"], actor="autopilot")
 
     if new_incidents:

@@ -35,7 +35,7 @@ VERBOSE='no'
 # release branch. Forks cut from a development branch otherwise keep an
 # alpha version string (e.g. 1.10.0~alpha) that is NOT published in the
 # package repository, which makes the pinned apt install fail outright.
-HESTIA_INSTALL_VER="$(curl -fsSL --max-time 20 https://raw.githubusercontent.com/hestiacp/hestiacp/release/src/deb/hestia/control 2>/dev/null | awk '/^Version:/{print $2; exit}')"
+HESTIA_INSTALL_VER="$(curl -fsSL --max-time 20 https://raw.githubusercontent.com/hestiacp/hestiacp/release/src/deb/hestia/control 2> /dev/null | awk '/^Version:/{print $2; exit}')"
 if [ -z "$HESTIA_INSTALL_VER" ]; then
 	HESTIA_INSTALL_VER='1.10.4'
 fi
@@ -1157,12 +1157,12 @@ fi
 # (userns-remap) is applied post-install by v-add-sys-docker-hardening.
 if [ "$docker" = 'yes' ]; then
 	echo "[ * ] Adding Docker official APT repository..."
-	mkdir -p /etc/apt/keyrings 2>/dev/null
-	curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc 2>/dev/null
-	chmod a+r /etc/apt/keyrings/docker.asc 2>/dev/null
-	os_codename=$(lsb_release -cs 2>/dev/null)
+	mkdir -p /etc/apt/keyrings 2> /dev/null
+	curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc 2> /dev/null
+	chmod a+r /etc/apt/keyrings/docker.asc 2> /dev/null
+	os_codename=$(lsb_release -cs 2> /dev/null)
 	if [ -n "$os_codename" ] && [ -f /etc/apt/keyrings/docker.asc ]; then
-		echo "deb [arch=$(dpkg --print-architecture 2>/dev/null) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $os_codename stable" \
+		echo "deb [arch=$(dpkg --print-architecture 2> /dev/null) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $os_codename stable" \
 			> /etc/apt/sources.list.d/docker.list
 	fi
 	software="$software docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
@@ -1171,16 +1171,16 @@ fi
 # deploy.sh (dotnet publish) rely on it being present.
 if [ "$dotnet" = 'yes' ]; then
 	echo "[ * ] Preparing .NET SDK repositories..."
-	os_codename=$(lsb_release -cs 2>/dev/null)
+	os_codename=$(lsb_release -cs 2> /dev/null)
 	ms_repo="https://packages.microsoft.com/ubuntu/${os_codename}/prod"
 	# Only add the Microsoft repo when it actually publishes a Release file.
 	# Some codenames never got a Microsoft prod repo (e.g. ubuntu noble) and a
 	# dangling source list makes the later apt-get update fail hard.
-	if [ -n "$os_codename" ] && curl -fsSL --max-time 20 -o /dev/null "$ms_repo/dists/$os_codename/Release" 2>/dev/null; then
+	if [ -n "$os_codename" ] && curl -fsSL --max-time 20 -o /dev/null "$ms_repo/dists/$os_codename/Release" 2> /dev/null; then
 		echo "[ * ] Adding Microsoft .NET APT repository..."
-		curl -fsSL https://packages.microsoft.com/keys/microsoft.asc -o /usr/share/keyrings/microsoft.asc 2>/dev/null
+		curl -fsSL https://packages.microsoft.com/keys/microsoft.asc -o /usr/share/keyrings/microsoft.asc 2> /dev/null
 		if [ -f /usr/share/keyrings/microsoft.asc ]; then
-			echo "deb [arch=$(dpkg --print-architecture 2>/dev/null) signed-by=/usr/share/keyrings/microsoft.asc] $ms_repo $os_codename main" \
+			echo "deb [arch=$(dpkg --print-architecture 2> /dev/null) signed-by=/usr/share/keyrings/microsoft.asc] $ms_repo $os_codename main" \
 				> /etc/apt/sources.list.d/microsoft-prod.list
 			apt-get update >> $LOG 2>&1
 		fi
@@ -1191,7 +1191,7 @@ if [ "$dotnet" = 'yes' ]; then
 	# Pinning a missing package (e.g. the EOL STS dotnet-sdk-9.0) aborts the
 	# ENTIRE apt transaction and therefore breaks the whole installation.
 	for dotnet_sdk in dotnet-sdk-8.0 dotnet-sdk-9.0 dotnet-sdk-10.0; do
-		if apt-cache show "$dotnet_sdk" >/dev/null 2>&1; then
+		if apt-cache show "$dotnet_sdk" > /dev/null 2>&1; then
 			software="$software $dotnet_sdk"
 		fi
 	done
@@ -1846,7 +1846,7 @@ if [ "$apache" = 'yes' ]; then
 
 	echo "# Powered by hestia" > /etc/apache2/sites-available/default
 	echo "# Powered by hestia" > /etc/apache2/sites-available/default-ssl
-	cat > /etc/apache2/ports.conf <<'EOF'
+	cat > /etc/apache2/ports.conf << 'EOF'
 Listen 8080
 Listen 8443 https
 EOF
@@ -2223,6 +2223,8 @@ if [ "$exim" = 'yes' ]; then
 	cp -f $HESTIA_INSTALL_DIR/exim/spam-blocks.conf /etc/exim4/
 	cp -f $HESTIA_INSTALL_DIR/exim/limit.conf /etc/exim4/
 	cp -f $HESTIA_INSTALL_DIR/exim/system.filter /etc/exim4/
+	cp -f $HESTIA_INSTALL_DIR/exim/bounce_message.txt /etc/exim4/
+	chmod 644 /etc/exim4/bounce_message.txt
 	touch /etc/exim4/white-blocks.conf
 
 	if [ "$spamd" = 'yes' ]; then

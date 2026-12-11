@@ -74,132 +74,145 @@ collect_domain_metrics() {
 		current_hour=$(LC_ALL=C date +"%d/%b/%Y:%H")
 	fi
 
-	# Initialize counters so unmatched hours don't break comparisons
-	local total_requests=0
-	local error_4xx=0
-	local error_5xx=0
-	local total_bytes=0
-	local unique_ip_count=0
-	local status_200=0
-	local status_301=0
-	local status_302=0
-	local status_403=0
-	local status_404=0
-	local status_500=0
-	local status_502=0
-	local status_503=0
+	# Single-pass Python parser handles both quoted ("GET ... HTTP/1.1" 200 123)
+	# and native Hestia (GET ... HTTP/2.0 "200" 123) Nginx log formats, records
+	# actor-concentration & bot attribution, and atomically updates metrics.json.
+	local cutoff=$((NOW - RETENTION_DAYS * 86400))
+	python3 - "$log_file" "$metrics_file" "$current_hour" "$HOUR_KEY" "$NOW" "$cutoff" << 'PYEOF'
+import json
+import os
+import re
+import sys
+import tempfile
+from collections import Counter
 
-	# Use awk for efficient single-pass parsing
-	eval $(awk -v cur_hour="$current_hour" '
-	BEGIN {
-		total=0; e4xx=0; e5xx=0; bytes=0;
-		s200=0; s301=0; s302=0; s403=0; s404=0; s500=0; s502=0; s503=0;
-	}
-	{
-		# Check if line is from target hour
-		if (index($4, cur_hour) > 0) {
-			total++
-			s_raw = $9; gsub(/"/, "", s_raw)
-			b_raw = $10; gsub(/"/, "", b_raw)
-			status = s_raw + 0
-			byt = b_raw + 0
-			bytes += byt
-			ip = $1
+log_file, metrics_file, cur_hour, hour_key = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+now_epoch, cutoff = int(sys.argv[5]), int(sys.argv[6])
 
-			# Track unique IPs
-			ips[ip] = 1
+LINE_RE = re.compile(
+    r'^(?P<ip>\S+)\s+\S+\s+\S+\s+\[(?P<ts>[^\]]+)\]\s+'
+    r'"?(?:[A-Z]+\s+\S+(?:\s+HTTP/[^"\s]*)?|[^"]*)"?\s+'
+    r'"?(?P<status>\d{3}|-)"?\s+'
+    r'"?(?P<bytes>\d+|-)"?'
+    r'(?:\s+"[^"]*"\s+"(?P<ua>[^"]*)")?'
+)
 
-			# Status code tracking
-			if (status == 200) s200++
-			else if (status == 301) s301++
-			else if (status == 302) s302++
-			else if (status == 403) s403++
-			else if (status == 404) s404++
-			else if (status == 500) s500++
-			else if (status == 502) s502++
-			else if (status == 503) s503++
+BOT_UA_RE = re.compile(
+    r'(bot|crawl|spider|slurp|bingpreview|ahrefs|semrush|mj12|dotbot|bytespider|'
+    r'gptbot|claudebot|anthropic|ccbot|yandex|baidu|petalbot|facebookexternalhit|'
+    r'python-requests|curl/|wget/|go-http-client|scrapy|nikto|sqlmap|masscan|nmap|'
+    r'l9scan|dataprovider|scanner|internetmeasurement|censys|shodan|zgrab|nuclei|'
+    r'httpx|wpscan|acunetix|nessus|qualys|adsbot|googleother|meta-externalagent|'
+    r'oai-searchbot|amazonbot|applebot|barkrowler|blexbot|sogou|duckduck)',
+    re.IGNORECASE,
+)
 
-			if (status >= 400 && status < 500) e4xx++
-			if (status >= 500) e5xx++
-		}
-	}
-	END {
-		uip = 0
-		for (i in ips) uip++
-		printf "total_requests=%d error_4xx=%d error_5xx=%d total_bytes=%d unique_ip_count=%d ", total, e4xx, e5xx, bytes, uip
-		printf "status_200=%d status_301=%d status_302=%d status_403=%d status_404=%d status_500=%d status_502=%d status_503=%d", s200, s301, s302, s403, s404, s500, s502, s503
-	}
-	' "$log_file" 2> /dev/null)
+total = 0
+e4xx = 0
+e5xx = 0
+total_bytes = 0
+bot_reqs = 0
+statuses = {code: 0 for code in ("200", "301", "302", "403", "404", "500", "502", "503")}
+ip_reqs = Counter()
+ip_bytes = Counter()
+err4_ips = Counter()
+err5_ips = Counter()
 
-	# Calculate error rate
-	local error_rate=0
-	if [ "$total_requests" -gt 0 ]; then
-		error_rate=$(awk "BEGIN { printf \"%.2f\", (($error_4xx + $error_5xx) / $total_requests) * 100 }")
-	fi
-
-	# Calculate bandwidth in KB
-	local bandwidth_kb=0
-	if [ "$total_bytes" -gt 0 ]; then
-		bandwidth_kb=$(awk "BEGIN { printf \"%.1f\", $total_bytes / 1024 }")
-	fi
-
-	# Build new metric entry
-	local new_entry
-	new_entry=$(
-		cat <<- ENTRY
-			{
-			  "timestamp": "$HOUR_KEY",
-			  "epoch": $NOW,
-			  "requests": $total_requests,
-			  "error_4xx": $error_4xx,
-			  "error_5xx": $error_5xx,
-			  "error_rate": $error_rate,
-			  "bandwidth_kb": $bandwidth_kb,
-			  "unique_ips": ${unique_ip_count:-0},
-			  "status": {
-			    "200": $status_200,
-			    "301": $status_301,
-			    "302": $status_302,
-			    "403": $status_403,
-			    "404": $status_404,
-			    "500": $status_500,
-			    "502": $status_502,
-			    "503": $status_503
-			  }
-			}
-		ENTRY
-	)
-
-	# Append to metrics file (or create new)
-	if [ -f "$metrics_file" ]; then
-		# Read existing, replace same-hour entry or append, trim to retention window
-		local cutoff
-		cutoff=$((NOW - RETENTION_DAYS * 86400))
-		# Paths/entry passed via argv — never interpolated into Python source
-		python3 - "$metrics_file" "$cutoff" "$new_entry" << 'PYEOF' 2> /dev/null
-import json, sys
-
-metrics_file, cutoff, entry_raw = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 try:
-    with open(metrics_file, 'r') as f:
-        data = json.load(f)
-except Exception:
-    data = []
-new_entry = json.loads(entry_raw)
-# Replace same-hour entry so manual scans don't duplicate cron data
-data = [d for d in data if d.get('timestamp') != new_entry['timestamp']]
-data.append(new_entry)
-data.sort(key=lambda d: d.get('epoch', 0))
-# Trim old entries beyond retention
-data = [d for d in data if d.get('epoch', 0) > cutoff]
-with open(metrics_file, 'w') as f:
-    json.dump(data, f, indent=2)
-PYEOF
-	else
-		echo "[$new_entry]" > "$metrics_file"
-	fi
+    with open(log_file, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if cur_hour not in line:
+                continue
+            m = LINE_RE.match(line)
+            if not m or cur_hour not in m.group("ts"):
+                continue
+            total += 1
+            ip = m.group("ip")
+            ip_reqs[ip] += 1
 
-	chmod 640 "$metrics_file"
+            raw_st = m.group("status")
+            status = int(raw_st) if raw_st and raw_st.isdigit() else 0
+            raw_b = m.group("bytes")
+            byt = int(raw_b) if raw_b and raw_b.isdigit() else 0
+            total_bytes += byt
+            if byt:
+                ip_bytes[ip] += byt
+
+            ua = m.group("ua") or ""
+            if (ua and BOT_UA_RE.search(ua)) or ip.startswith("66.249."):
+                bot_reqs += 1
+
+            st_key = str(status)
+            if st_key in statuses:
+                statuses[st_key] += 1
+            if 400 <= status < 500:
+                e4xx += 1
+                err4_ips[ip] += 1
+            elif status >= 500:
+                e5xx += 1
+                err5_ips[ip] += 1
+except OSError:
+    sys.exit(0)
+
+error_rate = round(((e4xx + e5xx) / total) * 100.0, 2) if total > 0 else 0.0
+error_5xx_rate = round((e5xx / total) * 100.0, 2) if total > 0 else 0.0
+bandwidth_kb = round(total_bytes / 1024.0, 1) if total_bytes > 0 else 0.0
+top_ip_reqs = ip_reqs.most_common(1)[0][1] if ip_reqs else 0
+top3_ip_reqs = sum(c for _, c in ip_reqs.most_common(3))
+top_ip_bw_kb = round(ip_bytes.most_common(1)[0][1] / 1024.0, 1) if ip_bytes else 0.0
+err4_top3 = sum(c for _, c in err4_ips.most_common(3))
+
+new_entry = {
+    "timestamp": hour_key,
+    "epoch": now_epoch,
+    "requests": total,
+    "error_4xx": e4xx,
+    "error_4xx_non403": max(0, e4xx - statuses["403"]),
+    "error_5xx": e5xx,
+    "error_rate": error_rate,
+    "error_5xx_rate": error_5xx_rate,
+    "bandwidth_kb": bandwidth_kb,
+    "unique_ips": len(ip_reqs),
+    "bot_requests": bot_reqs,
+    "top_ip_requests": top_ip_reqs,
+    "top3_ip_requests": top3_ip_reqs,
+    "top_ip_bandwidth_kb": top_ip_bw_kb,
+    "err4_unique_ips": len(err4_ips),
+    "err4_top3_requests": err4_top3,
+    "err5_unique_ips": len(err5_ips),
+    "status": statuses,
+}
+
+data = []
+if os.path.exists(metrics_file):
+    try:
+        with open(metrics_file, "r", encoding="utf-8") as fh:
+            loaded = json.load(fh)
+            if isinstance(loaded, list):
+                data = loaded
+    except Exception:
+        data = []
+
+# Replace same-hour entry so manual scans don't duplicate cron data
+data = [d for d in data if d.get("timestamp") != hour_key]
+data.append(new_entry)
+data.sort(key=lambda d: d.get("epoch", 0))
+data = [d for d in data if d.get("epoch", 0) > cutoff]
+
+parent = os.path.dirname(metrics_file) or "."
+fd, tmp_name = tempfile.mkstemp(prefix=".metrics.", dir=parent)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+    os.chmod(tmp_name, 0o640)
+    os.replace(tmp_name, metrics_file)
+except Exception:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+PYEOF
 }
 
 #----------------------------------------------------------#

@@ -39,7 +39,10 @@ RT_RE = re.compile(r'(?:^|\s)rt=([0-9.]+)')
 BOT_UA_RE = re.compile(
     r'(bot|crawl|spider|slurp|bingpreview|ahrefs|semrush|mj12|dotbot|bytespider|'
     r'gptbot|claudebot|anthropic|ccbot|yandex|baidu|petalbot|facebookexternalhit|'
-    r'python-requests|curl/|wget/|go-http-client|scrapy|nikto|sqlmap|masscan|nmap)',
+    r'python-requests|curl/|wget/|go-http-client|scrapy|nikto|sqlmap|masscan|nmap|'
+    r'l9scan|dataprovider|scanner|internetmeasurement|censys|shodan|zgrab|nuclei|'
+    r'httpx|wpscan|acunetix|nessus|qualys|adsbot|googleother|meta-externalagent|'
+    r'oai-searchbot|amazonbot|applebot|barkrowler|blexbot|sogou|duckduck)',
     re.IGNORECASE,
 )
 

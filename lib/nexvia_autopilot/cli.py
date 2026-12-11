@@ -109,8 +109,9 @@ def run_cycle(cycle: str = "normal", dry_run: bool = False) -> Dict[str, Any]:
         # Deep cycle (hourly / daily): Anomaly collect (completed prev hour) + detect, SSL/CVE checks
         if cycle == "deep":
             if get_module_mode("anomalies", pol) != "off":
+                anom_thresh = str(pol.get("safety", {}).get("anomaly_mad_threshold", 3.5))
                 ran.append(_run_sub_engine("v-collect-domain-metrics", ["all", "prev"], timeout=120, dry_run=dry_run))
-                ran.append(_run_sub_engine("v-detect-domain-anomalies", ["all"], timeout=120, dry_run=dry_run))
+                ran.append(_run_sub_engine("v-detect-domain-anomalies", ["all", anom_thresh], timeout=120, dry_run=dry_run))
             if get_module_mode("maintenance", pol) != "off":
                 ran.append(_run_sub_engine("v-check-sys-certs", ["json"], timeout=60, dry_run=dry_run))
                 ran.append(_run_sub_engine("v-check-sys-cves", ["json"], timeout=90, dry_run=dry_run))

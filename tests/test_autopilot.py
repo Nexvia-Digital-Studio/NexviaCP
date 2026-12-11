@@ -439,6 +439,159 @@ class TestAutopilotCore(unittest.TestCase):
         for a in alerts_5xx:
             self.assertLessEqual(a["z_score"], 99.9)
 
+        # 4) Concentrated 1-IP 4xx scanner alongside 25 normal users must NOT alert
+        alerts_conc = run_detector({
+            "timestamp": datetime.fromtimestamp(now).strftime("%Y-%m-%dT%H:00:00"),
+            "epoch": now,
+            "requests": 659,
+            "error_4xx": 569,
+            "error_4xx_non403": 341,
+            "error_5xx": 0,
+            "error_rate": 86.34,
+            "bandwidth_kb": 2270.4,
+            "unique_ips": 25,
+            "bot_requests": 0,
+            "top_ip_requests": 570,
+            "top3_ip_requests": 606,
+            "top_ip_bandwidth_kb": 800.0,
+            "err4_unique_ips": 2,
+            "err4_top3_requests": 569,
+            "status": {"200": 76, "301": 14, "302": 0, "403": 228, "404": 341, "500": 0, "502": 0, "503": 0},
+        })
+        self.assertEqual(alerts_conc, [])
+
+        # 5) Bot crawler / single-actor 50MB bandwidth + 1322 requests (0x 5xx) must NOT alert
+        alerts_bot = run_detector({
+            "timestamp": datetime.fromtimestamp(now).strftime("%Y-%m-%dT%H:00:00"),
+            "epoch": now,
+            "requests": 1322,
+            "error_4xx": 39,
+            "error_4xx_non403": 38,
+            "error_5xx": 0,
+            "error_rate": 2.95,
+            "bandwidth_kb": 51551.7,
+            "unique_ips": 31,
+            "bot_requests": 1153,
+            "top_ip_requests": 231,
+            "top3_ip_requests": 648,
+            "top_ip_bandwidth_kb": 10050.0,
+            "err4_unique_ips": 3,
+            "err4_top3_requests": 39,
+            "status": {"200": 1188, "301": 82, "302": 0, "403": 1, "404": 38, "500": 0, "502": 0, "503": 0},
+        })
+        self.assertEqual(alerts_bot, [])
+
+        # 6) Internal admin opening quiet app (212 healthy 200 OK requests) must NOT alert
+        alerts_admin = run_detector({
+            "timestamp": datetime.fromtimestamp(now).strftime("%Y-%m-%dT%H:00:00"),
+            "epoch": now,
+            "requests": 212,
+            "error_4xx": 2,
+            "error_5xx": 0,
+            "error_rate": 0.94,
+            "bandwidth_kb": 1500.0,
+            "unique_ips": 6,
+            "top_ip_requests": 120,
+            "top3_ip_requests": 207,
+        })
+        self.assertEqual(alerts_admin, [])
+
+    def test_anomaly_detector_anti_flapping_and_correlator_auto_resolve(self) -> None:
+        fake_hestia = Path(self._tmp.name) / "hestia_flap"
+        dom_dir = fake_hestia / "data" / "anomalies" / "app.test"
+        dom_dir.mkdir(parents=True, exist_ok=True)
+        now = int(time.time())
+        base_rows = [
+            {
+                "timestamp": datetime.fromtimestamp(now - (i + 1) * 3600).strftime("%Y-%m-%dT%H:00:00"),
+                "epoch": now - (i + 1) * 3600,
+                "requests": 80,
+                "error_4xx": 0,
+                "error_5xx": 0,
+                "error_rate": 0.0,
+                "bandwidth_kb": 500.0,
+                "unique_ips": 20,
+            }
+            for i in range(30)
+        ]
+        env = dict(os.environ)
+        env["HESTIA"] = str(fake_hestia)
+        env["NEXVIA_AUTOPILOT_DIR"] = str(self.state_dir)
+
+        def run_raw(rows: list[dict]) -> tuple[str, list[dict]]:
+            (dom_dir / "metrics.json").write_text(json.dumps(rows), encoding="utf-8")
+            proc = subprocess.run(
+                ["bash", str(REPO_ROOT / "bin" / "v-detect-domain-anomalies"), "app.test"],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            alerts_p = dom_dir / "alerts.json"
+            return proc.stdout.strip(), json.loads(alerts_p.read_text(encoding="utf-8")) if alerts_p.exists() else []
+
+        # Outage 1 -> fires critical alert and prints ANOMALY notification
+        out1, alerts1 = run_raw(base_rows + [{
+            "timestamp": datetime.fromtimestamp(now).strftime("%Y-%m-%dT%H:00:00"),
+            "epoch": now,
+            "requests": 100,
+            "error_4xx": 0,
+            "error_5xx": 40,
+            "error_rate": 40.0,
+            "bandwidth_kb": 400.0,
+            "unique_ips": 25,
+        }])
+        self.assertIn("ANOMALY|", out1)
+        self.assertTrue(any(a["metric"] == "error_5xx" and a["severity"] == "critical" for a in alerts1))
+
+        # Correlator opens an active incident while alert is active
+        old_hestia = os.environ.get("HESTIA")
+        os.environ["HESTIA"] = str(fake_hestia)
+        try:
+            correlate_and_react(nginx_log_dir=Path(self._tmp.name) / "empty_logs", dry_run=False)
+            from nexvia_autopilot.store import list_incidents
+            active_inc = [i for i in list_incidents(active_only=True) if i["correlation_key"] == "anomaly_domain:app.test:error_5xx"]
+            self.assertEqual(len(active_inc), 1)
+
+            # Quiet hour -> resolves alert, and correlator auto-resolves the incident!
+            out2, alerts2 = run_raw(base_rows + [{
+                "timestamp": datetime.fromtimestamp(now).strftime("%Y-%m-%dT%H:00:00"),
+                "epoch": now,
+                "requests": 80,
+                "error_4xx": 0,
+                "error_5xx": 0,
+                "error_rate": 0.0,
+                "bandwidth_kb": 500.0,
+                "unique_ips": 20,
+            }])
+            self.assertEqual(out2, "")
+            self.assertTrue(all(a["resolved"] for a in alerts2))
+
+            correlate_and_react(nginx_log_dir=Path(self._tmp.name) / "empty_logs", dry_run=False)
+            active_inc_after = [i for i in list_incidents(active_only=True) if i["correlation_key"] == "anomaly_domain:app.test:error_5xx"]
+            self.assertEqual(active_inc_after, [])
+        finally:
+            if old_hestia is None:
+                os.environ.pop("HESTIA", None)
+            else:
+                os.environ["HESTIA"] = old_hestia
+
+        # Flapping: another 5xx spike right after resolving MUST record alert but suppress repeat email
+        out3, alerts3 = run_raw(base_rows + [{
+            "timestamp": datetime.fromtimestamp(now).strftime("%Y-%m-%dT%H:00:00"),
+            "epoch": now,
+            "requests": 100,
+            "error_4xx": 0,
+            "error_5xx": 40,
+            "error_rate": 40.0,
+            "bandwidth_kb": 400.0,
+            "unique_ips": 25,
+        }])
+        self.assertEqual(out3, "")
+        self.assertTrue(any(a["metric"] == "error_5xx" and a["notified"] is False for a in alerts3))
+
 
 if __name__ == "__main__":
     unittest.main()

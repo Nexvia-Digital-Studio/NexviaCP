@@ -1,0 +1,30 @@
+Subject: ${rfc2047:E-posta Teslim Edilemedi / Mail Delivery Failed}
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+****
+Merhaba,
+
+Gönderdiğiniz e-posta aşağıdaki alıcı adresine teslim edilemedi.
+Bu bildirim kendi e-posta hesabınızda bir arıza veya güvenlik sorunu olduğu
+anlamına gelmez; genellikle alıcı adresin hatalı ya da aktif olmamasından
+veya karşı tarafın mail sunucusunun mesajı kabul etmemesinden kaynaklanır.
+
+Konu: ${if def:h_subject:{${rfc2047d:$h_subject:}}{(Konu yok)}}
+
+Teslim edilemeyen alıcı ve karşı sunucu yanıtı:
+****
+Teslimat sırasında dönen ek bilgi:
+****
+Lütfen alıcı e-posta adresini kontrol edip gerekirse karşı tarafla farklı bir
+kanaldan iletişime geçiniz.
+
+---
+Hello, your message could not be delivered to the address(es) listed above
+because the remote mail server rejected or could not verify the recipient.
+Your own email account is working normally.
+
+Orijinal mesajın başlık özeti:
+****
+Orijinal mesajın yalnızca başlık özeti eklenmiştir.
+****
+****
