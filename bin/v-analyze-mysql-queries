@@ -203,6 +203,12 @@ def normalize_sql(query_str):
 
 # Schema & EXPLAIN verification helpers (prevents fake/duplicate/wrong-table index advice)
 _schema_cache = {}
+_table_db_cache = {}
+_UNINDEXABLE_TYPES = {
+    "text", "tinytext", "mediumtext", "longtext",
+    "blob", "tinyblob", "mediumblob", "longblob",
+    "json", "geometry", "point", "linestring", "polygon",
+}
 
 def _mysql_query_lines(sql, db=None):
     cmd = ["mysql", "-N", "-B"]
@@ -217,19 +223,59 @@ def _mysql_query_lines(sql, db=None):
         pass
     return []
 
+def _resolve_db_by_table(table_name, db_map):
+    if not table_name or table_name == "unknown_table" or not re.match(r"^[a-zA-Z0-9_]+$", table_name):
+        return None
+    if table_name in _table_db_cache:
+        return _table_db_cache[table_name]
+    rows = _mysql_query_lines(
+        f"SELECT TABLE_SCHEMA FROM information_schema.TABLES "
+        f"WHERE TABLE_NAME='{table_name}' "
+        f"AND TABLE_SCHEMA NOT IN ('information_schema','performance_schema','mysql','sys');"
+    )
+    resolved = None
+    if len(rows) == 1:
+        resolved = rows[0].strip()
+    elif len(rows) > 1:
+        for r in rows:
+            cand = r.strip()
+            if cand in db_map:
+                resolved = cand
+                break
+        if not resolved:
+            resolved = rows[0].strip()
+    _table_db_cache[table_name] = resolved
+    return resolved
+
 def _get_table_schema(db_name, table_name):
     key = (db_name, table_name)
     if key in _schema_cache:
         return _schema_cache[key]
-    info = {"columns": set(), "indexed_prefixes": set(), "pk_cols": set(), "verified": False}
+    info = {
+        "columns": set(),
+        "col_types": {},
+        "unindexable_cols": set(),
+        "indexed_prefixes": set(),
+        "pk_cols": set(),
+        "verified": False,
+    }
     if not db_name or not table_name or not re.match(r"^[a-zA-Z0-9_]+$", db_name) or not re.match(r"^[a-zA-Z0-9_]+$", table_name):
         _schema_cache[key] = info
         return info
     cols = _mysql_query_lines(
-        f"SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='{db_name}' AND TABLE_NAME='{table_name}';"
+        f"SELECT COLUMN_NAME, LOWER(DATA_TYPE) FROM information_schema.COLUMNS "
+        f"WHERE TABLE_SCHEMA='{db_name}' AND TABLE_NAME='{table_name}';"
     )
     if cols:
-        info["columns"] = set(cols)
+        for ln in cols:
+            parts = ln.split("\t")
+            cname = parts[0].strip()
+            dtype = parts[1].strip().lower() if len(parts) > 1 else ""
+            if cname:
+                info["columns"].add(cname)
+                info["col_types"][cname] = dtype
+                if dtype in _UNINDEXABLE_TYPES:
+                    info["unindexable_cols"].add(cname)
         info["verified"] = True
         stats = _mysql_query_lines(
             f"SELECT INDEX_NAME, SEQ_IN_INDEX, COLUMN_NAME FROM information_schema.STATISTICS "
@@ -269,31 +315,31 @@ def _run_explain_select(db_name, sample_sql):
         return None
 
 # Smart EXPLAIN-Backed Index Recommendation Engine
-def analyze_query_for_indexes(sample_sql, avg_rows_examined, avg_rows_sent, avg_time, db_name):
-    clean_sql = re.sub(r'\s+', ' ', sample_sql.strip())
+def _extract_table_from_sql(sample_sql):
+    clean_sql = re.sub(r'/\*![0-9]*[^*]*\*/', ' ', sample_sql)
+    clean_sql = re.sub(r'\s+', ' ', clean_sql.strip()).rstrip(';').strip()
+    m_sel = re.search(r'\bSELECT\b(.*?)\bFROM\b\s+(?:[`]?\w+[`]?\.)?([`\w]+)(.*)', clean_sql, re.IGNORECASE)
+    if m_sel:
+        return m_sel.group(2).replace('`', ''), "SELECT", m_sel.group(1), m_sel.group(3), clean_sql
+    m_upd = re.search(r'\bUPDATE\b\s+(?:[`]?\w+[`]?\.)?([`\w]+)\s+\bSET\b(.*)', clean_sql, re.IGNORECASE)
+    if m_upd:
+        return m_upd.group(1).replace('`', ''), "UPDATE", "", m_upd.group(2), clean_sql
+    m_del = re.search(r'\bDELETE\b\s+\bFROM\b\s+(?:[`]?\w+[`]?\.)?([`\w]+)(.*)', clean_sql, re.IGNORECASE)
+    if m_del:
+        return m_del.group(1).replace('`', ''), "DELETE", "", m_del.group(2), clean_sql
+    return "unknown_table", "SELECT", "", "", clean_sql
 
-    match_select = re.search(r'\bSELECT\b(.*?)\bFROM\b\s+([`\w]+)(.*)', clean_sql, re.IGNORECASE)
-    match_update = re.search(r'\bUPDATE\b\s+([`\w]+)\s+\bSET\b(.*)', clean_sql, re.IGNORECASE)
-    match_delete = re.search(r'\bDELETE\b\s+\bFROM\b\s+([`\w]+)(.*)', clean_sql, re.IGNORECASE)
-
-    table_name = "unknown_table"
-    clause_str = ""
-    stmt_type = "SELECT"
-
-    if match_select:
-        table_name = match_select.group(2).replace('`', '')
-        clause_str = match_select.group(3)
-        stmt_type = "SELECT"
-    elif match_update:
-        table_name = match_update.group(1).replace('`', '')
-        clause_str = match_update.group(2)
-        stmt_type = "UPDATE"
-    elif match_delete:
-        table_name = match_delete.group(1).replace('`', '')
-        clause_str = match_delete.group(2)
-        stmt_type = "DELETE"
+def analyze_query_for_indexes(sample_sql, avg_rows_examined, avg_rows_sent, avg_time, avg_lock, db_name):
+    table_name, stmt_type, select_proj, clause_str, clean_sql = _extract_table_from_sql(sample_sql)
 
     scan_ratio = avg_rows_examined / max(avg_rows_sent, 1.0)
+    if avg_time >= 1.0 or avg_lock >= 0.1 or (scan_ratio >= 100 and avg_rows_examined >= 5000):
+        severity = "critical"
+    elif avg_time >= 0.05 or scan_ratio >= 10 or avg_rows_examined >= 2000:
+        severity = "warning"
+    else:
+        severity = "info"
+
     is_sys_db = (db_name.lower() in ("information_schema", "performance_schema", "mysql", "sys")
                  or "information_schema" in table_name.lower()
                  or "performance_schema" in table_name.lower())
@@ -307,22 +353,54 @@ def analyze_query_for_indexes(sample_sql, avg_rows_examined, avg_rows_sent, avg_
             "suggested_sql": "",
             "ai_explanation": "MySQL/MariaDB sistem kataloğu veya çözümlenemeyen sorgu — manuel indeks önerilmez.",
             "scan_ratio": round(scan_ratio, 2),
+            "severity": severity,
             "is_system_db": True,
             "schema_verified": False,
         }
 
     schema = _get_table_schema(db_name, table_name)
     explain = _run_explain_select(db_name, clean_sql)
+    if explain:
+        if explain.get("full_scan") and avg_rows_examined >= 1000 and severity == "info":
+            severity = "warning"
+        if explain.get("filesort") and explain.get("temp_table") and avg_time >= 0.2:
+            severity = "critical"
 
-    where_cols = []
+    # Extract SELECT aliases so computed columns (e.g. COUNT(*) AS c) are never treated as table columns
+    select_aliases = set()
+    if select_proj:
+        for am in re.finditer(r'\bAS\s+[`]?([a-zA-Z_]\w*)[`]?', select_proj, re.IGNORECASE):
+            select_aliases.add(am.group(1).lower())
+
+    eq_cols = []
+    range_cols = []
+    null_cols = []
+    has_leading_wildcard = False
     where_match = re.search(r'\bWHERE\b(.*?)(?:\bGROUP\b|\bORDER\b|\bLIMIT\b|\bHAVING\b|$)', clause_str, re.IGNORECASE)
     if where_match:
         where_body = where_match.group(1)
-        predicates = re.findall(r'([`\w\.]+)\s*(?:=|!=|<>|>=|<=|>|<|\bIN\b|\bLIKE\b|\bBETWEEN\b|\bIS\b)', where_body, re.IGNORECASE)
-        for pred in predicates:
+        if re.search(r"\bLIKE\s+['\"]%", where_body, re.IGNORECASE):
+            has_leading_wildcard = True
+        predicates = re.findall(
+            r'([`\w\.]+)\s*(=|!=|<>|>=|<=|>|<|\bIN\b|\bLIKE\b|\bBETWEEN\b|\bIS\s+NOT\b|\bIS\b)',
+            where_body,
+            re.IGNORECASE,
+        )
+        skip_words = {'and', 'or', 'not', 'null', 'true', 'false', 'select'}
+        for pred, op in predicates:
             col = pred.split('.')[-1].replace('`', '').strip()
-            if col and col.lower() not in ('and', 'or', 'not', 'null', 'true', 'false', 'select') and col not in where_cols:
-                where_cols.append(col)
+            if not col or col.lower() in skip_words or col.isdigit() or col.lower() in select_aliases:
+                continue
+            op_u = re.sub(r'\s+', ' ', op.strip().upper())
+            if op_u in ('=', 'IN'):
+                if col not in eq_cols:
+                    eq_cols.append(col)
+            elif op_u in ('>=', '<=', '>', '<', 'BETWEEN', 'LIKE'):
+                if col not in range_cols:
+                    range_cols.append(col)
+            else:
+                if col not in null_cols:
+                    null_cols.append(col)
 
     join_cols = []
     joins = re.findall(r'\b(?:INNER|LEFT|RIGHT|CROSS)?\s*JOIN\s+[`\w]+\s+ON\s+([^()]+?)(?:\bWHERE\b|\bJOIN\b|\bGROUP\b|\bORDER\b|\bLIMIT\b|$)', clause_str, re.IGNORECASE)
@@ -331,44 +409,88 @@ def analyze_query_for_indexes(sample_sql, avg_rows_examined, avg_rows_sent, avg_
         for p1, p2 in j_preds:
             for p_item in (p1, p2):
                 c = p_item.split('.')[-1].replace('`', '').strip()
-                if c and c not in join_cols:
+                if c and not c.isdigit() and c.lower() not in select_aliases and c not in join_cols:
                     join_cols.append(c)
+
+    group_cols = []
+    group_match = re.search(r'\bGROUP\s+BY\b(.*?)(?:\bHAVING\b|\bORDER\b|\bLIMIT\b|$)', clause_str, re.IGNORECASE)
+    if group_match:
+        group_body = group_match.group(1)
+        for g_item in group_body.split(','):
+            g_clean = re.sub(r'\b(?:ASC|DESC)\b', '', g_item, flags=re.IGNORECASE).strip()
+            if not g_clean or '(' in g_clean or g_clean.isdigit():
+                continue
+            col = g_clean.split('.')[-1].replace('`', '').strip()
+            if col and col.lower() not in select_aliases and col not in group_cols:
+                group_cols.append(col)
 
     order_cols = []
     order_match = re.search(r'\bORDER\s+BY\b(.*?)(?:\bLIMIT\b|$)', clause_str, re.IGNORECASE)
     if order_match:
         order_body = order_match.group(1)
-        order_items = re.findall(r'([`\w\.]+)(?:\s+(?:ASC|DESC))?', order_body, re.IGNORECASE)
-        for o in order_items:
-            col = o.split('.')[-1].replace('`', '').strip()
-            if col and col.lower() not in ('asc', 'desc', 'rand') and col not in order_cols:
+        for o_item in order_body.split(','):
+            o_clean = re.sub(r'\b(?:ASC|DESC)\b', '', o_item, flags=re.IGNORECASE).strip()
+            if not o_clean or '(' in o_clean or o_clean.isdigit():
+                continue
+            col = o_clean.split('.')[-1].replace('`', '').strip()
+            if col and col.lower() not in ('asc', 'desc', 'rand') and col.lower() not in select_aliases and col not in order_cols:
                 order_cols.append(col)
 
-    # Filter candidate columns against real table schema (eliminates JOIN wrong-table bugs)
-    indexed_columns = []
-    for c in (join_cols + where_cols + order_cols):
+    has_offset = bool(re.search(r'\bLIMIT\s+\d+\s*,\s*\d+|\bOFFSET\s+\d+', clause_str, re.IGNORECASE))
+
+    # Build optimal B-Tree column list: equality/JOIN -> GROUP BY -> range -> ORDER BY (when compatible)
+    def _is_usable_col(c):
+        if c in schema["unindexable_cols"]:
+            return False
         if schema["verified"] and c not in schema["columns"]:
+            return False
+        return True
+
+    indexed_columns = []
+    candidate_sequence = join_cols + eq_cols + group_cols + range_cols
+    if not range_cols or not group_cols:
+        candidate_sequence += order_cols
+    if not any(_is_usable_col(c) for c in candidate_sequence):
+        candidate_sequence += null_cols
+
+    for c in candidate_sequence:
+        if not _is_usable_col(c):
             continue
         if c not in indexed_columns and len(indexed_columns) < 3:
             indexed_columns.append(c)
 
-    # Never blindly fabricate an index on `id` if no real filter/join/order columns exist
+    # Never blindly fabricate an index if no real filter/join/group/order columns exist
     if not indexed_columns:
+        extra = []
+        if has_leading_wildcard:
+            extra.append("Başında '%' bulunan LIKE araması B-Tree indeks kullanamaz (FULLTEXT veya ters/arama sütunu önerilir).")
+        if has_offset:
+            extra.append("Yüksek OFFSET değeri satır atlama maliyetini artırır (keyset/cursor pagination önerilir).")
+        if not extra:
+            extra.append(f"Sorguda `{table_name}` tablosu için güvenli bir WHERE/JOIN/GROUP/ORDER sütunu bulunamadı (tam tablo taraması — sorguya seçici filtre veya LIMIT eklenmesi önerilir).")
         return {
             "table": table_name,
             "statement_type": stmt_type,
             "index_name": "",
             "index_columns": [],
             "suggested_sql": "",
-            "ai_explanation": f"Sorguda `{table_name}` tablosu için güvenli bir WHERE/JOIN/ORDER sütunu bulunamadı (ör. tam tablo taraması veya LIMIT/OFFSET sorgusu — sorgu yeniden yazımı önerilir).",
+            "ai_explanation": " ".join(extra),
             "scan_ratio": round(scan_ratio, 2),
+            "severity": severity,
             "is_system_db": False,
             "schema_verified": schema["verified"],
             "explain": explain,
         }
 
-    # Check if an existing index (or PRIMARY KEY) already covers this column prefix
-    if schema["verified"] and tuple(indexed_columns) in schema["indexed_prefixes"]:
+    # Check if an existing index (or PRIMARY KEY, including InnoDB implicit trailing PK) already covers this prefix
+    already_covered = False
+    if schema["verified"]:
+        if tuple(indexed_columns) in schema["indexed_prefixes"]:
+            already_covered = True
+        elif len(indexed_columns) == 2 and indexed_columns[1] in schema["pk_cols"] and (indexed_columns[0],) in schema["indexed_prefixes"]:
+            already_covered = True
+
+    if already_covered:
         return {
             "table": table_name,
             "statement_type": stmt_type,
@@ -376,8 +498,9 @@ def analyze_query_for_indexes(sample_sql, avg_rows_examined, avg_rows_sent, avg_
             "index_columns": indexed_columns,
             "suggested_sql": "",
             "already_indexed": True,
-            "ai_explanation": f"`{table_name}` ({', '.join(indexed_columns)}) sütunları zaten mevcut bir indeks/PRIMARY KEY tarafından kapsanıyor. Gecikme nedeni büyük sonuç kümesi, kilit beklemesi veya sorgu yapısı olabilir.",
+            "ai_explanation": f"`{table_name}` ({', '.join(indexed_columns)}) sütunları mevcut bir indeks/PRIMARY KEY tarafından zaten kapsanıyor. Gecikme nedeni geniş sonuç kümesi, kilitleme veya sorgu yapısı olabilir.",
             "scan_ratio": round(scan_ratio, 2),
+            "severity": severity,
             "is_system_db": False,
             "schema_verified": True,
             "explain": explain,
@@ -390,21 +513,29 @@ def analyze_query_for_indexes(sample_sql, avg_rows_examined, avg_rows_sent, avg_
 
     reasons = []
     if explain and explain.get("full_scan"):
-        reasons.append("EXPLAIN confirmed full table scan (access_type=ALL).")
+        reasons.append("EXPLAIN tam tablo taraması (ALL) tespit etti.")
     if explain and explain.get("filesort"):
-        reasons.append("EXPLAIN confirmed filesort.")
+        reasons.append("EXPLAIN disk/bellek sıralaması (filesort) tespit etti.")
+    if explain and explain.get("temp_table"):
+        reasons.append("EXPLAIN geçici tablo (temporary table) kullanımı tespit etti.")
     if scan_ratio > 20:
-        reasons.append(f"High scan ratio ({scan_ratio:.1f}x: {avg_rows_examined:,.0f} examined vs {avg_rows_sent:,.0f} returned).")
-    if order_cols:
-        reasons.append(f"ORDER BY sorting on ({', '.join(order_cols[:2])}).")
+        reasons.append(f"Yüksek tarama oranı ({scan_ratio:.1f}x: {avg_rows_examined:,.0f} satır taranıp {avg_rows_sent:,.0f} satır döndü).")
+    if avg_lock >= 0.05:
+        reasons.append(f"Yüksek kilit bekleme süresi (ort. {avg_lock:.3f}s).")
+    if group_cols:
+        reasons.append(f"GROUP BY ({', '.join(c for c in group_cols[:2] if _is_usable_col(c)) or group_cols[:2]}) gruplaması için kapsayıcı B-Tree indeks önerildi.")
+    if order_cols and any(c in target_index_cols for c in order_cols):
+        reasons.append(f"ORDER BY ({', '.join(c for c in order_cols[:2] if c in target_index_cols)}) sıralamasını indeks üzerinden hızlandırır.")
     if join_cols:
-        reasons.append(f"JOIN lookup on ({', '.join(join_cols[:2])}).")
+        reasons.append(f"JOIN eşleşmesi ({', '.join(join_cols[:2])}) hızlandırılır.")
     if stmt_type in ("UPDATE", "DELETE"):
-        reasons.append(f"Unindexed {stmt_type} risks wide row/table locks.")
+        reasons.append(f"İndekssiz {stmt_type} sorgusu geniş satır/tablo kilitlerine yol açabilir.")
+    if has_leading_wildcard:
+        reasons.append("Başında '%' olan LIKE koşulu indeks verimini düşürebilir.")
     if not reasons:
-        reasons.append(f"Composite B-Tree index on ({cols_joined}) avoids sequential scan (avg {avg_time:.3f}s).")
+        reasons.append(f"({cols_joined}) üzerinde kompozit B-Tree indeksi sıralı taramayı azaltır (ort. {avg_time:.3f}s).")
     if schema["verified"]:
-        reasons.append("Columns & non-existence verified against information_schema.")
+        reasons.append("Sütun tipleri ve indeks durumu information_schema ile doğrulandı.")
 
     return {
         "table": table_name,
@@ -414,6 +545,7 @@ def analyze_query_for_indexes(sample_sql, avg_rows_examined, avg_rows_sent, avg_
         "suggested_sql": suggested_sql,
         "ai_explanation": " ".join(reasons),
         "scan_ratio": round(scan_ratio, 2),
+        "severity": severity,
         "is_system_db": False,
         "schema_verified": schema["verified"],
         "already_indexed": False,
@@ -515,9 +647,14 @@ if log_exists and log_size > 0:
     except Exception:
         pass
 
-# Rank aggregated queries by total execution time, filtering out system schemas and trivial queries
+# Rank aggregated queries by total execution time, filtering out system schemas, dumps, and trivial queries
 valid_queries = []
 for q in parsed_queries.values():
+    sample_upper = q["sample_query"].strip().upper()
+    # Skip mysqldump / backup scans and internal maintenance statements
+    if "SQL_NO_CACHE" in sample_upper or re.match(r"^(?:LOCK\s+TABLES|UNLOCK\s+TABLES|FLUSH\b|SHOW\b|SET\b|EXPLAIN\b|BEGIN\b|COMMIT\b|ROLLBACK\b)", sample_upper):
+        continue
+
     db_name = q["db"]
     # Check if DB name is embedded in SQL e.g. FROM `dbname`.`tablename`
     db_sql_m = re.search(r'\bFROM\s+[`]?([a-zA-Z0-9_]+)[`]?\.[`]?([a-zA-Z0-9_]+)[`]?', q["sample_query"], re.IGNORECASE)
@@ -529,6 +666,13 @@ for q in parsed_queries.values():
     # Exclude internal MySQL system schemas
     if db_name.lower() in ("information_schema", "performance_schema", "mysql", "sys") or "information_schema" in q["sample_query"].lower():
         continue
+
+    # Resolve missing/default schema name from information_schema.TABLES by table name
+    if db_name in ("default", "", "mysql"):
+        tname, _, _, _, _ = _extract_table_from_sql(q["sample_query"])
+        resolved = _resolve_db_by_table(tname, db_domain_map)
+        if resolved:
+            db_name = resolved
     
     count = max(q["count"], 1)
     avg_time = q["total_time"] / count
@@ -552,7 +696,7 @@ for q in ranked_queries:
     avg_examined = q["total_rows_examined"] / count
     db_name = q.get("resolved_db", q["db"])
 
-    recommendation = analyze_query_for_indexes(q["sample_query"], avg_examined, avg_sent, avg_time, db_name)
+    recommendation = analyze_query_for_indexes(q["sample_query"], avg_examined, avg_sent, avg_time, avg_lock, db_name)
     
     db_info = db_domain_map.get(db_name, {})
     domain_name = db_info.get("domain", "")

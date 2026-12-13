@@ -28,10 +28,6 @@ try {
 			</div>
 
 			<div class="nx-auth-hero">
-				<span class="nx-auth-pill">
-					<span class="nx-auth-pill-dot"></span>
-					<?= tohtml($nx_auth_tr("Modern Server & Cloud Operations", "Modern Sunucu & Bulut Yönetimi")) ?>
-				</span>
 				<h2 class="nx-auth-headline">
 					<?= tohtml($nx_auth_tr(
 						"Your infrastructure, unified, fast, and effortlessly controlled.",

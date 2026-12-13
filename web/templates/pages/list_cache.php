@@ -412,6 +412,11 @@
 					$rec = $q["recommendation"] ?? [];
 					$suggested_sql = $rec["suggested_sql"] ?? "";
 					$ai_reason = $rec["ai_explanation"] ?? "";
+					$severity = $rec["severity"] ?? "info";
+					$explain = is_array($rec["explain"] ?? null) ? $rec["explain"] : [];
+					$sev_bg = $severity === "critical" ? "rgba(239, 68, 68, 0.16)" : ($severity === "warning" ? "rgba(249, 115, 22, 0.16)" : "rgba(56, 189, 248, 0.14)");
+					$sev_fg = $severity === "critical" ? "var(--color-danger, #ef4444)" : ($severity === "warning" ? "var(--icon-color-orange, #f97316)" : "var(--icon-color-blue, #38bdf8)");
+					$sev_label = $severity === "critical" ? __tr("Critical", "Kritik") : ($severity === "warning" ? __tr("Medium", "Orta") : __tr("Low", "Düşük"));
 				?>
 					<div style="border: 1px solid var(--border-color, #334155); border-radius: 8px; padding: 15px; background: var(--color-background-accent, rgba(0,0,0,0.02));">
 						<div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px;">
@@ -420,6 +425,28 @@
 									<span style="font-weight:bold; font-size:14px; color:var(--icon-color-blue, #38bdf8);">
 										#<?= ($idx + 1) ?> 🗄️ <?= tohtml($q["database"] ?? "mysql") ?> <span style="color:var(--color-text-muted);">.</span> <?= tohtml($q["table"] ?? "") ?>
 									</span>
+									<span class="badge" style="background:<?= $sev_bg ?>; color:<?= $sev_fg ?>; font-size:10.5px; padding:2px 7px; border-radius:4px; font-weight:700;">
+										<?= tohtml($sev_label) ?>
+									</span>
+									<?php if (!empty($rec["schema_verified"])): ?>
+										<span class="badge" style="background:rgba(34, 197, 94, 0.12); color:var(--icon-color-green, #22c55e); font-size:10.5px; padding:2px 7px; border-radius:4px;">
+											<i class="fas fa-check-double u-mr5"></i><?= tohtml(__tr("Schema Verified", "Şema Doğrulandı")) ?>
+										</span>
+									<?php endif; ?>
+									<?php if (!empty($explain["full_scan"])): ?>
+										<span class="badge" style="background:rgba(239, 68, 68, 0.12); color:#ef4444; font-size:10.5px; padding:2px 7px; border-radius:4px;">Full Scan</span>
+									<?php endif; ?>
+									<?php if (!empty($explain["filesort"])): ?>
+										<span class="badge" style="background:rgba(249, 115, 22, 0.12); color:#f97316; font-size:10.5px; padding:2px 7px; border-radius:4px;">Filesort</span>
+									<?php endif; ?>
+									<?php if (!empty($explain["temp_table"])): ?>
+										<span class="badge" style="background:rgba(168, 85, 247, 0.14); color:#a855f7; font-size:10.5px; padding:2px 7px; border-radius:4px;">Temp Table</span>
+									<?php endif; ?>
+									<?php if (!empty($rec["already_indexed"])): ?>
+										<span class="badge" style="background:rgba(56, 189, 248, 0.14); color:#38bdf8; font-size:10.5px; padding:2px 7px; border-radius:4px;">
+											<?= tohtml(__tr("Already Indexed", "Zaten İndeksli")) ?>
+										</span>
+									<?php endif; ?>
 									<?php if (!empty($q["domain"]) && $q["domain"] !== "MySQL Dahili Sistem"): ?>
 										<a href="http://<?= tohtml($q["domain"]) ?>" target="_blank" rel="noopener" class="badge badge-purple" style="font-size:11px; padding:2px 8px; text-decoration:none;">
 											<i class="fas fa-globe u-mr5"></i> <?= tohtml($q["domain"]) ?>
@@ -439,10 +466,15 @@
 									<?= (int)$q["count"] ?>x <?= tohtml(__tr("executions", "çalıştırıldı")) ?>
 								</span>
 							</div>
-							<div style="display:flex; gap:8px; font-size:12px;">
+							<div style="display:flex; gap:8px; font-size:12px; flex-wrap:wrap;">
 								<span class="badge" style="background:rgba(239, 68, 68, 0.15); color:var(--color-danger, #ef4444); padding:3px 8px; border-radius:4px; font-weight:bold;">
 									<?= tohtml(__tr("Avg:", "Ort:")) ?> <?= number_format((float)($q["avg_time_sec"] ?? 0), 3) ?>s
 								</span>
+								<?php if ((float)($q["avg_lock_time_sec"] ?? 0) > 0.001): ?>
+									<span class="badge" style="background:rgba(168, 85, 247, 0.15); color:#a855f7; padding:3px 8px; border-radius:4px;">
+										<?= tohtml(__tr("Lock:", "Kilit:")) ?> <?= number_format((float)$q["avg_lock_time_sec"], 3) ?>s
+									</span>
+								<?php endif; ?>
 								<span class="badge" style="background:rgba(249, 115, 22, 0.15); color:var(--icon-color-orange, #f97316); padding:3px 8px; border-radius:4px;">
 									<?= tohtml(__tr("Examined:", "Taranan:")) ?> <?= number_format((float)($q["avg_rows_examined"] ?? 0)) ?> <?= tohtml(__tr("rows", "satır")) ?>
 								</span>

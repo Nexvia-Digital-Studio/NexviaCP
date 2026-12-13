@@ -60,7 +60,10 @@ if (isset($_SESSION["user"])) {
 				if (!empty($_GET["edit_link"])) {
 					$edit_link = urldecode($_GET["edit_link"]);
 					// Prevent open redirect: only allow relative internal panel paths
-					if (preg_match('#^/[a-zA-Z0-9/_?=&.%-]+$#', $edit_link) && strpos($edit_link, "//") !== 0) {
+					if (
+						preg_match('#^/[a-zA-Z0-9/_?=&.%-]+$#', $edit_link) &&
+						strpos($edit_link, "//") !== 0
+					) {
 						$sep = strpos($edit_link, "?") !== false ? "&" : "?";
 						$url = $edit_link . $sep . "token=" . $_SESSION["token"];
 						header("Location: " . $url);
@@ -392,13 +395,33 @@ function authenticate_user($user, $password, $twofa = "") {
 				$notify_enabled = $_SESSION["SYS_NOTIFY_ENABLED"] ?? "yes";
 				if ($notify_on_login !== "no" && $notify_enabled !== "no") {
 					$notif_subject = quoteshellarg("[Güvenlik] Panel Girişi: " . $v_user);
-					$notif_msg = quoteshellarg("NexviaCP kontrol paneline başarılı bir oturum açma işlemi gerçekleştirildi.\n\nKullanıcı: " . $v_user . "\nIP Adresi: " . $ip . "\nTarayıcı / Ajan: " . $user_agent . "\nZaman: " . date("Y-m-d H:i:s"));
-					$notif_extra = quoteshellarg(json_encode([
-						"service" => "Panel Authentication",
-						"status" => "LOGIN_SUCCESS",
-						"root_cause" => "User " . $v_user . " signed in from IP " . $ip
-					]));
-					exec(HESTIA_CMD . "v-send-sys-notification " . $notif_subject . " " . $notif_msg . " INFO '' 'login' " . $notif_extra . " >/dev/null 2>&1 &");
+					$notif_msg = quoteshellarg(
+						"NexviaCP kontrol paneline başarılı bir oturum açma işlemi gerçekleştirildi.\n\nKullanıcı: " .
+							$v_user .
+							"\nIP Adresi: " .
+							$ip .
+							"\nTarayıcı / Ajan: " .
+							$user_agent .
+							"\nZaman: " .
+							date("Y-m-d H:i:s"),
+					);
+					$notif_extra = quoteshellarg(
+						json_encode([
+							"service" => "Panel Authentication",
+							"status" => "LOGIN_SUCCESS",
+							"root_cause" => "User " . $v_user . " signed in from IP " . $ip,
+						]),
+					);
+					exec(
+						HESTIA_CMD .
+							"v-send-sys-notification " .
+							$notif_subject .
+							" " .
+							$notif_msg .
+							" INFO '' 'login' " .
+							$notif_extra .
+							" >/dev/null 2>&1 &",
+					);
 				}
 
 				$_SESSION["LAST_ACTIVITY"] = time();
@@ -486,6 +509,9 @@ if (empty($_POST["user"])) {
 		$_SESSION["login"]["username"] = $_POST["user"];
 	} else {
 		$user = "";
+		if (!empty($_POST["password"])) {
+			$error = _("Invalid username or password");
+		}
 	}
 }
 if (
@@ -526,12 +552,6 @@ $_SESSION["token"] = $token;
 require_once "../templates/header.php";
 if (!empty($_SESSION["login"]["password"])) {
 	require_once "../templates/pages/login/login_2.php";
-} elseif (empty($_SESSION["login"]["username"])) {
-	require_once "../templates/pages/login/login" .
-		($_SESSION["LOGIN_STYLE"] != "old" ? "" : "_a") .
-		".php";
-} elseif (empty($_POST["password"])) {
-	require_once "../templates/pages/login/login_1.php";
 } else {
 	require_once "../templates/pages/login/login" .
 		($_SESSION["LOGIN_STYLE"] != "old" ? "" : "_a") .
