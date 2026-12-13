@@ -607,13 +607,13 @@ if log_exists and log_size > 0:
                         current_entry["rows_sent"] = int(qt_match.group(3))
                         current_entry["rows_examined"] = int(qt_match.group(4))
                 elif line.startswith("# Schema:"):
-                    schema_match = re.search(r'Schema:\s*([`\w]+)', line)
+                    schema_match = re.search(r'Schema:\s*([`\w-]+)', line)
                     if schema_match:
-                        current_entry["db"] = schema_match.group(1)
+                        current_entry["db"] = schema_match.group(1).replace('`', '').strip()
                 elif line.startswith("use ") or line.startswith("USE "):
-                    use_match = re.search(r'use\s+([`\w]+);?', line, re.IGNORECASE)
+                    use_match = re.search(r'use\s+([`\w-]+);?', line, re.IGNORECASE)
                     if use_match:
-                        current_entry["db"] = use_match.group(1)
+                        current_entry["db"] = use_match.group(1).replace('`', '').strip()
                 elif not line.startswith("#") and not line.startswith("SET timestamp"):
                     sql_buffer.append(line_str)
                     
@@ -655,7 +655,7 @@ for q in parsed_queries.values():
     if "SQL_NO_CACHE" in sample_upper or re.match(r"^(?:LOCK\s+TABLES|UNLOCK\s+TABLES|FLUSH\b|SHOW\b|SET\b|EXPLAIN\b|BEGIN\b|COMMIT\b|ROLLBACK\b)", sample_upper):
         continue
 
-    db_name = q["db"]
+    db_name = q["db"].replace('`', '').strip()
     # Check if DB name is embedded in SQL e.g. FROM `dbname`.`tablename`
     db_sql_m = re.search(r'\bFROM\s+[`]?([a-zA-Z0-9_]+)[`]?\.[`]?([a-zA-Z0-9_]+)[`]?', q["sample_query"], re.IGNORECASE)
     if db_sql_m:
