@@ -81,6 +81,10 @@ v-list-sys-aide [FORMAT]      # status of the last check
 
 `v-add-sys-aide` builds the initial database (takes several minutes) and installs `/etc/cron.d/nexvia-aide` for a daily 03:40 integrity check. `--remove` deletes the cron job and managed config (AIDE stays installed).
 
+The distro config watches the whole filesystem (`/ 0 Full`), so the managed rules exclude runtime state and build trees that change every day: PHP and panel sessions, mail queues, package lists, ClamAV signatures, snap revisions, root caches, demo-site clones and npm caches, and `node_modules` / git objects under `/var/www`. Binaries, `/etc`, cron, panel code and panel user/firewall/key data stay watched. After changing the rules, run `v-add-sys-aide --apply-rules`, review the last report, then rebuild the baseline (`v-add-sys-aide reinit`), because the daily check never updates the baseline by itself and drift accumulates until it is rebuilt.
+
+Each report counts entries on security-critical paths (system binaries and libraries, `/etc`, panel code, crontabs, `/root/.ssh`) separately and lists the five busiest folders. The alert mail is `CRITICAL` only when a critical path changed; otherwise it is sent as `WARNING`.
+
 ## Metrics
 
 ```bash

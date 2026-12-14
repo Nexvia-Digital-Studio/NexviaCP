@@ -113,8 +113,13 @@ mkdir -p "$DATA_DIR"
 AIDE_RULES='
 # BEGIN NexviaCP AIDE (managed block, do not edit)
 # NexviaCP file-integrity watch rules (managed by v-add-sys-aide)
+# rules-version: 2
 NexviaContent = p+i+n+u+g+sha256
 
+# The distro config ends with "/ 0 Full", so everything not excluded here
+# is hashed. Only runtime state, caches, queues and build trees are
+# excluded below; binaries, /etc, cron, panel code and user/firewall/key
+# data stay watched.
 !/var/lib/docker
 !/var/lib/containerd
 !/var/lib/mysql
@@ -127,6 +132,53 @@ NexviaContent = p+i+n+u+g+sha256
 !/var/backups
 !/home
 !/tmp
+
+# Runtime state: contents only, the directories themselves stay watched.
+!/run/.
+!/var/tmp/.
+!/var/mail/.
+!/var/spool/mail/.
+!/var/spool/exim4/(input|msglog|db)
+!/var/spool/postfix/(active|bounce|corrupt|defer|deferred|flush|hold|incoming|maildrop|private|public|saved|trace)
+
+# Package indexes, signature databases and service state that change daily.
+!/var/lib/aide
+!/var/lib/apt/lists
+!/var/lib/clamav
+!/var/lib/fail2ban
+!/var/lib/logrotate
+!/var/lib/systemd/(timers|timesync|coredump|rfkill|backlight|random-seed)
+!/var/lib/php/sessions
+!/var/lib/nginx
+!/var/lib/dovecot
+!/var/lib/redis
+!/var/lib/roundcube/(temp|logs)
+!/var/lib/phpmyadmin/tmp
+
+# Snap revisions are signed read-only images; a refresh swaps thousands of
+# files. The .snap files in /var/lib/snapd/snaps stay watched.
+!/snap
+!/var/lib/snapd/cache
+
+# Root and build caches.
+!/root/\.cache
+!/root/\.npm
+!/root/\.composer/cache
+
+# NexviaCP runtime state (sessions, queues, rate limits, health, reports).
+# users, firewall, keys, access-keys, api, packages, templates, ips and
+# extensions stay watched.
+!/usr/local/hestia/data/(sessions|queue|api-rate-limit|login-throttle|health|anomalies|cves|aide|maintenance)
+!/usr/local/hestia/node_modules
+!/var/lib/hestia/(healing|governance)
+# Demo builds: git clones, node_modules and npm caches are rebuilt on every
+# update. The published demo trees stay watched.
+!/var/lib/hestia/demos/\.(npm|cache|config)
+!/var/lib/hestia/demos/[^/]+/\.src
+
+# Site build trees and git object stores under /var/www.
+!/var/www/.*/node_modules
+!/var/www/.*/\.git/(objects|logs|refs|index|FETCH_HEAD|ORIG_HEAD)
 
 /usr/local/hestia/bin  NexviaContent
 /usr/local/hestia/func NexviaContent
@@ -164,7 +216,7 @@ else
 fi
 
 if [ "$arg1" = "--apply-rules" ]; then
-	if [ "$deployed" = "block:$AIDE_MAIN_CONF" ] && ! grep -Fq 'api_paket_cache_(neo|uydu)' "$AIDE_MAIN_CONF"; then
+	if [ "$deployed" = "block:$AIDE_MAIN_CONF" ] && ! grep -Fq '# rules-version: 2' "$AIDE_MAIN_CONF"; then
 		echo "Existing AIDE managed block requires a configuration update."
 		exit 1
 	fi

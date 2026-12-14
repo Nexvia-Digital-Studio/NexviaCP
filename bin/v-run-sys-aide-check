@@ -105,23 +105,78 @@ fi
 
 check_date="$(date '+%F %T')"
 
-# Store machine-readable report (details trimmed to the output tail)
-python3 - "$REPORT_JSON" "$out_tmp" "$check_date" "$ok" "$status" "$added" "$removed" "$changed" << 'PYEOF'
-import json, sys
+# Store machine-readable report (details trimmed to the output tail) and
+# summarise where the findings are: entries on security-critical paths
+# (binaries, /etc, panel code, crontabs, root SSH keys) are counted apart
+# from everything else, and the busiest folders are listed so routine
+# churn is easy to tell from real changes.
+breakdown=$(python3 - "$REPORT_JSON" "$out_tmp" "$check_date" "$ok" "$status" "$added" "$removed" "$changed" << 'PYEOF'
+import json, re, sys
+from collections import Counter
 
 report_file, out_file, date, ok, status, added, removed, changed = (
     sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5],
     int(sys.argv[6]), int(sys.argv[7]), int(sys.argv[8]),
 )
 
-# Trimmed details: last 4096 bytes / 100 lines (summary + recent findings)
+CRITICAL_PREFIXES = (
+    "/bin/", "/sbin/", "/lib/", "/lib64/", "/usr/bin/", "/usr/sbin/",
+    "/usr/lib/", "/usr/lib64/", "/usr/libexec/", "/usr/local/bin/",
+    "/usr/local/sbin/", "/usr/local/hestia/bin/", "/usr/local/hestia/func/",
+    "/usr/local/hestia/lib/", "/usr/local/hestia/web/", "/etc/", "/boot/",
+    "/root/.ssh/", "/var/spool/cron/",
+)
+# Folders whose next level is the useful grouping (a site, a demo, a data set).
+DEEP_PARENTS = ("/usr/local/", "/var/lib/", "/var/www/", "/var/spool/", "/var/lib/hestia/")
+
+def is_critical(path):
+    return any(path.startswith(p) or path + "/" == p for p in CRITICAL_PREFIXES)
+
+def group_of(path):
+    parts = path.strip("/").split("/")
+    depth = 2
+    for parent in DEEP_PARENTS:
+        if path.startswith(parent):
+            depth = parent.strip("/").count("/") + 2
+    # Never name a single file as its own group: use its folder instead.
+    depth = max(1, min(depth, len(parts) - 1))
+    return "/" + "/".join(parts[:depth])
+
+entry_re = re.compile(r"^[a-z!?]\S*\s.*?: (/.*)$|^[a-z!?][+-]+: (/.*)$")
+sections = {"added": "added entries:", "removed": "removed entries:", "changed": "changed entries:"}
+section = None
+critical = {"added": 0, "removed": 0, "changed": 0}
+critical_paths = []
+groups = Counter()
 details = ""
 try:
-    with open(out_file, 'r', errors='replace') as f:
-        details = ''.join(f.readlines()[-100:])[-4096:]
+    with open(out_file, "r", errors="replace") as f:
+        lines = f.readlines()
+    details = "".join(lines[-100:])[-4096:]
+    for raw in lines:
+        line = raw.rstrip("\n")
+        low = line.strip().lower()
+        if low in sections.values():
+            section = next(k for k, v in sections.items() if v == low)
+            continue
+        if low.startswith("detailed information about changes") or low.startswith("the attributes of the"):
+            section = None
+            continue
+        if section is None:
+            continue
+        m = entry_re.match(line)
+        if not m:
+            continue
+        path = m.group(1) or m.group(2)
+        groups[group_of(path)] += 1
+        if is_critical(path):
+            critical[section] += 1
+            if len(critical_paths) < 20:
+                critical_paths.append(path)
 except Exception:
-    details = ""
+    pass
 
+top_dirs = [{"path": p, "count": c} for p, c in groups.most_common(5)]
 report = {
     "date": date,
     "ok": ok == "true",
@@ -129,14 +184,32 @@ report = {
     "added": added,
     "removed": removed,
     "changed": changed,
+    "critical": critical,
+    "critical_total": sum(critical.values()),
+    "critical_paths": critical_paths,
+    "top_dirs": top_dirs,
     "details_trimmed": details,
 }
 with open(report_file, "w") as f:
     json.dump(report, f, indent=2)
+
+crit_total = sum(critical.values())
+if crit_total:
+    head = "Kritik yollarda %d değişiklik var (ilk örnek: %s)." % (crit_total, critical_paths[0])
+else:
+    head = "Kritik yollarda (sistem programları, /etc, panel kodu, cron, root SSH anahtarları) değişiklik yok."
+busiest = ", ".join("%s (%d)" % (d["path"], d["count"]) for d in top_dirs)
+tail = (" En çok değişen klasörler: %s." % busiest) if busiest else ""
+print("%d\t%s%s" % (crit_total, head, tail))
 PYEOF
+)
+critical_total=${breakdown%%$'\t'*}
+[[ "$critical_total" =~ ^[0-9]+$ ]] || critical_total=""
+breakdown_text=${breakdown#*$'\t'}
+[ -z "$critical_total" ] && breakdown_text=""
 
 # Log summary line
-echo "$check_date status=$status ok=$ok added=$added removed=$removed changed=$changed rc=$check_rc" >> "$LOG_FILE"
+echo "$check_date status=$status ok=$ok added=$added removed=$removed changed=$changed critical=${critical_total:-?} rc=$check_rc" >> "$LOG_FILE"
 
 # Keep the full evidence restricted to administrators.
 mv -f -- "$out_tmp" "$REPORT_TEXT" || exit 1
@@ -151,9 +224,16 @@ elif [ "$status" = "changes" ] && [ -x "$BIN/v-send-sys-notification" ]; then
 	if [ -n "$fingerprint" ] && [ "$fingerprint" = "$(cat "$MAIL_FINGERPRINT" 2> /dev/null)" ]; then
 		echo "AIDE email skipped: findings already sent." >> "$LOG_FILE"
 	else
+		# Critical only when security-relevant paths changed (or the
+		# breakdown could not be computed); routine churn is a warning.
+		mail_level="CRITICAL"
+		[ "$critical_total" = "0" ] && mail_level="WARNING"
+		mail_text="Dosya bütünlüğü kontrolü değişiklik buldu: $added eklenen, $removed silinen, $changed değişen."
+		[ -n "$breakdown_text" ] && mail_text="$mail_text $breakdown_text"
+		mail_text="$mail_text Ayrıntılar Otopilot güvenlik ekranında."
 		if mail_result=$("$BIN/v-send-sys-notification" "[NexviaCP] AIDE dosya bütünlüğü uyarısı" \
-			"Dosya bütünlüğü kontrolü değişiklik buldu: $added eklenen, $removed silinen, $changed değişen. Ayrıntılar Otopilot güvenlik ekranında." \
-			"CRITICAL" "" "aide" 2>&1); then
+			"$mail_text" \
+			"$mail_level" "" "aide" 2>&1); then
 			if [ -n "$fingerprint" ] && [[ "$mail_result" == *"[+] SUCCESS:"* ]]; then
 				(
 					umask 077
