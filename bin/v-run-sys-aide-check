@@ -6,9 +6,12 @@
 #
 # Runs "aide.wrapper --check" (Debian, from aide-common) or falls back to
 # "aide --check" with a 3600s timeout, parses the added/removed/changed
-# summary, writes $HESTIA/data/aide/last-check.json, sends an alert via
-# v-notify-sys-channel (if present) when changes are detected and logs to
-# $HESTIA/log/aide.log. Designed to run from /etc/cron.d/nexvia-aide.
+# summary, sorts every finding into critical / suspicious / site / other,
+# writes $HESTIA/data/aide/last-check.json and mails an alert only for
+# findings that were not in the last delivered alert (CRITICAL when a
+# critical path or a script in an upload/cache folder is among them,
+# WARNING otherwise). Logs to $HESTIA/log/aide.log. Designed to run from
+# /etc/cron.d/nexvia-aide.
 
 #----------------------------------------------------------#
 #                Variables & Functions                     #
@@ -28,7 +31,8 @@ fi
 DATA_DIR="$HESTIA/data/aide"
 REPORT_JSON="$DATA_DIR/last-check.json"
 REPORT_TEXT="$DATA_DIR/last-check.txt"
-MAIL_FINGERPRINT="$DATA_DIR/last-notified-drift.sha256"
+ENTRIES_CURRENT="$DATA_DIR/last-check-entries.txt"
+ENTRIES_NOTIFIED="$DATA_DIR/last-notified-entries.txt"
 LOG_FILE="$HESTIA/log/aide.log"
 
 #----------------------------------------------------------#
@@ -105,19 +109,23 @@ fi
 
 check_date="$(date '+%F %T')"
 
-# Store machine-readable report (details trimmed to the output tail) and
-# summarise where the findings are: entries on security-critical paths
-# (binaries, /etc, panel code, crontabs, root SSH keys) are counted apart
-# from everything else, and the busiest folders are listed so routine
-# churn is easy to tell from real changes.
-breakdown=$(python3 - "$REPORT_JSON" "$out_tmp" "$check_date" "$ok" "$status" "$added" "$removed" "$changed" << 'PYEOF'
-import json, re, sys
+# Store the machine-readable report and work out which findings are new.
+# The baseline is only rebuilt on request, so the totals are the drift
+# since the last rebuild; what matters each morning is what appeared
+# since the last alert that was delivered. Every finding is sorted into:
+#   critical   - system binaries/libraries, /etc, panel code, crontabs,
+#                SSH authorized_keys, git config/hooks in web roots
+#   suspicious - a script (PHP, CGI, shell...) in an uploads, cache or
+#                temp folder of a web root, where code should never be
+#   site       - other server-side code in web roots (deploys land here)
+#   other      - everything else
+analysis=$(python3 - "$REPORT_JSON" "$out_tmp" "$check_date" "$ok" "$status" "$added" "$removed" "$changed" "$ENTRIES_CURRENT" "$ENTRIES_NOTIFIED" << 'PYEOF'
+import hashlib, json, os, re, sys
 from collections import Counter
 
-report_file, out_file, date, ok, status, added, removed, changed = (
-    sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5],
-    int(sys.argv[6]), int(sys.argv[7]), int(sys.argv[8]),
-)
+(report_file, out_file, date, ok, status, added, removed, changed,
+ entries_current, entries_notified) = sys.argv[1:11]
+added, removed, changed = int(added), int(removed), int(changed)
 
 CRITICAL_PREFIXES = (
     "/bin/", "/sbin/", "/lib/", "/lib64/", "/usr/bin/", "/usr/sbin/",
@@ -126,11 +134,23 @@ CRITICAL_PREFIXES = (
     "/usr/local/hestia/lib/", "/usr/local/hestia/web/", "/etc/", "/boot/",
     "/root/.ssh/", "/var/spool/cron/",
 )
+CRITICAL_RE = re.compile(
+    r"^/home/[^/]+/\.ssh/authorized_keys2?$"
+    r"|/\.git/(config|hooks/[^/]+)$"
+)
+WEBROOT_RE = re.compile(r"^(/var/www/|/home/[^/]+/web/[^/]+/|/var/lib/hestia/demos/)")
+SCRIPT_RE = re.compile(r"\.(php[0-9]?|pht|phtml|phar|inc|cgi|pl|py|sh)$|/\.(htaccess|user\.ini)$", re.I)
+DROPZONE_RE = re.compile(r"/(uploads?|cache|caches|tmp|temp|files|images?|img|media|wp-content/upgrade)/", re.I)
 # Folders whose next level is the useful grouping (a site, a demo, a data set).
 DEEP_PARENTS = ("/usr/local/", "/var/lib/", "/var/www/", "/var/spool/", "/var/lib/hestia/")
+CATEGORIES = ("critical", "suspicious", "site", "other")
 
-def is_critical(path):
-    return any(path.startswith(p) or path + "/" == p for p in CRITICAL_PREFIXES)
+def category(path):
+    if any(path.startswith(p) or path + "/" == p for p in CRITICAL_PREFIXES) or CRITICAL_RE.search(path):
+        return "critical"
+    if WEBROOT_RE.match(path) and SCRIPT_RE.search(path):
+        return "suspicious" if DROPZONE_RE.search(path) else "site"
+    return "other"
 
 def group_of(path):
     parts = path.strip("/").split("/")
@@ -138,45 +158,88 @@ def group_of(path):
     for parent in DEEP_PARENTS:
         if path.startswith(parent):
             depth = parent.strip("/").count("/") + 2
+    if path.startswith("/home/"):
+        depth = 4
     # Never name a single file as its own group: use its folder instead.
     depth = max(1, min(depth, len(parts) - 1))
     return "/" + "/".join(parts[:depth])
 
+SECTIONS = {"added entries:": "A", "removed entries:": "R", "changed entries:": "C"}
 entry_re = re.compile(r"^[a-z!?]\S*\s.*?: (/.*)$|^[a-z!?][+-]+: (/.*)$")
-sections = {"added": "added entries:", "removed": "removed entries:", "changed": "changed entries:"}
-section = None
-critical = {"added": 0, "removed": 0, "changed": 0}
-critical_paths = []
-groups = Counter()
-details = ""
+detail_re = re.compile(r"^(File|Directory|Link|Character device|Block device|FIFO|Socket|Door|Unknown type)\s*: (/.*)$")
+
+entries = []          # (kind, path)
+details = {}          # path -> text of its "Detailed information" block
+tail = ""
 try:
     with open(out_file, "r", errors="replace") as f:
-        lines = f.readlines()
-    details = "".join(lines[-100:])[-4096:]
-    for raw in lines:
-        line = raw.rstrip("\n")
+        lines = f.read().splitlines()
+    tail = "\n".join(lines[-100:])[-4096:]
+    section, current = None, None
+    for line in lines:
         low = line.strip().lower()
-        if low in sections.values():
-            section = next(k for k, v in sections.items() if v == low)
+        if low in SECTIONS:
+            section, current = SECTIONS[low], None
             continue
-        if low.startswith("detailed information about changes") or low.startswith("the attributes of the"):
-            section = None
+        if low.startswith("detailed information about changes"):
+            section, current = "D", None
             continue
-        if section is None:
+        if low.startswith("the attributes of the") or low.startswith("end timestamp"):
+            section, current = None, None
             continue
-        m = entry_re.match(line)
-        if not m:
-            continue
-        path = m.group(1) or m.group(2)
-        groups[group_of(path)] += 1
-        if is_critical(path):
-            critical[section] += 1
-            if len(critical_paths) < 20:
-                critical_paths.append(path)
+        if section in ("A", "R", "C"):
+            m = entry_re.match(line)
+            if m:
+                entries.append((section, m.group(1) or m.group(2)))
+        elif section == "D":
+            m = detail_re.match(line)
+            if m:
+                current = m.group(2)
+                details[current] = []
+            elif current is not None and line.strip():
+                details[current].append(line.strip())
 except Exception:
     pass
 
-top_dirs = [{"path": p, "count": c} for p, c in groups.most_common(5)]
+def key(kind, path):
+    if kind == "C":
+        digest = hashlib.sha256("\n".join(details.get(path, [])).encode()).hexdigest()[:16]
+        return "C %s %s" % (digest, path)
+    return "%s %s" % (kind, path)
+
+current_keys = {key(k, p): (k, p) for k, p in entries}
+previous = set()
+try:
+    with open(entries_notified, "r", errors="replace") as f:
+        previous = {l.rstrip("\n") for l in f if l.strip()}
+except Exception:
+    previous = set()
+new_keys = [k for k in current_keys if k not in previous]
+
+old_umask = os.umask(0o077)
+try:
+    with open(entries_current, "w") as f:
+        f.write("".join(k + "\n" for k in sorted(current_keys)))
+finally:
+    os.umask(old_umask)
+
+def summarise(keys):
+    counts = Counter()
+    samples = {c: [] for c in CATEGORIES}
+    groups = Counter()
+    for k in keys:
+        kind, path = current_keys[k]
+        c = category(path)
+        counts[c] += 1
+        if len(samples[c]) < 10:
+            samples[c].append({"kind": {"A": "added", "R": "removed", "C": "changed"}[kind], "path": path})
+        groups[group_of(path)] += 1
+    return ({c: counts[c] for c in CATEGORIES}, samples,
+            [{"path": p, "count": n} for p, n in groups.most_common(5)])
+
+all_counts, _, top_dirs = summarise(current_keys)
+new_counts, new_samples, new_top_dirs = summarise(new_keys)
+
 report = {
     "date": date,
     "ok": ok == "true",
@@ -184,73 +247,84 @@ report = {
     "added": added,
     "removed": removed,
     "changed": changed,
-    "critical": critical,
-    "critical_total": sum(critical.values()),
-    "critical_paths": critical_paths,
+    "by_category": all_counts,
     "top_dirs": top_dirs,
-    "details_trimmed": details,
+    "new_total": len(new_keys),
+    "new_by_category": new_counts,
+    "new_samples": new_samples,
+    "new_top_dirs": new_top_dirs,
+    "details_trimmed": tail,
 }
 with open(report_file, "w") as f:
-    json.dump(report, f, indent=2)
+    json.dump(report, f, indent=2, ensure_ascii=False)
 
-crit_total = sum(critical.values())
-if crit_total:
-    head = "Kritik yollarda %d değişiklik var (ilk örnek: %s)." % (crit_total, critical_paths[0])
-else:
-    head = "Kritik yollarda (sistem programları, /etc, panel kodu, cron, root SSH anahtarları) değişiklik yok."
-busiest = ", ".join("%s (%d)" % (d["path"], d["count"]) for d in top_dirs)
-tail = (" En çok değişen klasörler: %s." % busiest) if busiest else ""
-print("%d\t%s%s" % (crit_total, head, tail))
+if not entries and (added or removed or changed):
+    # Could not read the entry list: fall back to a plain critical alert.
+    print("-1\tCRITICAL\t")
+    sys.exit(0)
+
+level = "CRITICAL" if new_counts["critical"] or new_counts["suspicious"] else "WARNING"
+parts = []
+labels = (("critical", "kritik sistem yolunda"), ("suspicious", "yükleme/önbellek klasöründe betik"),
+          ("site", "site kodunda"), ("other", "diğer dosyada"))
+for c, label in labels:
+    if new_counts[c]:
+        parts.append("%d %s" % (new_counts[c], label))
+text = ""
+if new_keys:
+    text = "Son bildirimden bu yana %d yeni bulgu: %s." % (len(new_keys), ", ".join(parts))
+    examples = [s["path"] for s in new_samples["critical"][:2] + new_samples["suspicious"][:2]]
+    if not examples:
+        examples = [s["path"] for s in new_samples["site"][:3]]
+    if examples:
+        text += " Örnekler: " + ", ".join(examples) + "."
+    if new_top_dirs:
+        text += " Yeni bulguların en çok olduğu klasörler: " + ", ".join(
+            "%s (%d)" % (d["path"], d["count"]) for d in new_top_dirs[:3]) + "."
+print("%d\t%s\t%s" % (len(new_keys), level, text))
 PYEOF
 )
-critical_total=${breakdown%%$'\t'*}
-[[ "$critical_total" =~ ^[0-9]+$ ]] || critical_total=""
-breakdown_text=${breakdown#*$'\t'}
-[ -z "$critical_total" ] && breakdown_text=""
+new_total=$(printf '%s' "$analysis" | cut -f1)
+mail_level=$(printf '%s' "$analysis" | cut -f2)
+new_text=$(printf '%s' "$analysis" | cut -f3-)
+[[ "$new_total" =~ ^-?[0-9]+$ ]] || new_total="-1"
+[[ "$mail_level" =~ ^(CRITICAL|WARNING)$ ]] || mail_level="CRITICAL"
 
 # Log summary line
-echo "$check_date status=$status ok=$ok added=$added removed=$removed changed=$changed critical=${critical_total:-?} rc=$check_rc" >> "$LOG_FILE"
+echo "$check_date status=$status ok=$ok added=$added removed=$removed changed=$changed new=$new_total level=$mail_level rc=$check_rc" >> "$LOG_FILE"
 
 # Keep the full evidence restricted to administrators.
 mv -f -- "$out_tmp" "$REPORT_TEXT" || exit 1
 
-# Suppress repeat email only after the same findings were accepted for delivery.
-# Exclude run timestamps, but keep file paths, attributes, and old/new hashes.
+# Alert only on findings that were not in the last delivered alert. The
+# list is updated only once the mail was accepted, so a failed send is
+# retried on the next run. new_total -1 means the report could not be
+# split into entries: then always alert.
 if [ "$status" = "clean" ]; then
-	rm -f -- "$MAIL_FINGERPRINT"
+	rm -f -- "$ENTRIES_NOTIFIED" "$DATA_DIR/last-notified-drift.sha256"
+elif [ "$status" = "changes" ] && [ "$new_total" = "0" ]; then
+	echo "AIDE email skipped: no findings since the last alert." >> "$LOG_FILE"
 elif [ "$status" = "changes" ] && [ -x "$BIN/v-send-sys-notification" ]; then
-	fingerprint=$(sed -E '/^(Start|End) timestamp:/d' "$REPORT_TEXT" | sha256sum)
-	fingerprint=${fingerprint%% *}
-	if [ -n "$fingerprint" ] && [ "$fingerprint" = "$(cat "$MAIL_FINGERPRINT" 2> /dev/null)" ]; then
-		echo "AIDE email skipped: findings already sent." >> "$LOG_FILE"
-	else
-		# Critical only when security-relevant paths changed (or the
-		# breakdown could not be computed); routine churn is a warning.
-		mail_level="CRITICAL"
-		[ "$critical_total" = "0" ] && mail_level="WARNING"
-		mail_text="Dosya bütünlüğü kontrolü değişiklik buldu: $added eklenen, $removed silinen, $changed değişen."
-		[ -n "$breakdown_text" ] && mail_text="$mail_text $breakdown_text"
-		mail_text="$mail_text Ayrıntılar Otopilot güvenlik ekranında."
-		if mail_result=$("$BIN/v-send-sys-notification" "[NexviaCP] AIDE dosya bütünlüğü uyarısı" \
-			"$mail_text" \
-			"$mail_level" "" "aide" 2>&1); then
-			if [ -n "$fingerprint" ] && [[ "$mail_result" == *"[+] SUCCESS:"* ]]; then
-				(
-					umask 077
-					printf '%s\n' "$fingerprint" > "$MAIL_FINGERPRINT"
-				)
-			fi
+	mail_text="Dosya bütünlüğü kontrolü değişiklik buldu."
+	[ -n "$new_text" ] && mail_text="$mail_text $new_text"
+	mail_text="$mail_text Referanstan bu yana toplam: $added eklenen, $removed silinen, $changed değişen. Ayrıntılar Otopilot güvenlik ekranında."
+	if mail_result=$("$BIN/v-send-sys-notification" "[NexviaCP] AIDE dosya bütünlüğü uyarısı" \
+		"$mail_text" \
+		"$mail_level" "" "aide" 2>&1); then
+		if [[ "$mail_result" == *"[+] SUCCESS:"* ]] && [ -s "$ENTRIES_CURRENT" ]; then
+			cp -f -- "$ENTRIES_CURRENT" "$ENTRIES_NOTIFIED"
+			chmod 600 "$ENTRIES_NOTIFIED" 2> /dev/null
 		fi
-		printf '%s\n' "$mail_result" >> "$LOG_FILE"
 	fi
+	printf '%s\n' "$mail_result" >> "$LOG_FILE"
 fi
 
-# Guarded alert when changes were detected
+# Guarded alert when new findings were detected
 # (v-notify-sys-channel 'MESSAGE' [CHANNEL|all] [TITLE] — exits 0 if no
 # channels are configured, so failures stay silent by design)
-if [ "$status" = "changes" ] && [ -x "$HESTIA/bin/v-notify-sys-channel" ]; then
+if [ "$status" = "changes" ] && [ "$new_total" != "0" ] && [ -x "$HESTIA/bin/v-notify-sys-channel" ]; then
 	"$HESTIA/bin/v-notify-sys-channel" \
-		"AIDE integrity check detected changes: added=$added removed=$removed changed=$changed (host: $(hostname))." \
+		"AIDE integrity check: $new_total new finding(s), level $mail_level; totals added=$added removed=$removed changed=$changed (host: $(hostname))." \
 		"all" "AIDE Integrity Alert" \
 		>> "$LOG_FILE" 2>&1
 fi

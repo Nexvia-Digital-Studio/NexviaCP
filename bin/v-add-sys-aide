@@ -108,13 +108,23 @@ fi
 # Prepare report dir
 mkdir -p "$DATA_DIR"
 
-# Watch rules for NexviaCP critical paths (content hashes, not perms-only)
-# Exclude massive dynamic data/container directories so aideinit finishes quickly (~20-60s)
+# Watch rules for NexviaCP critical paths (content hashes, not perms-only).
+# Exclude runtime data, caches and build trees; in web roots only
+# server-side code is hashed, so aideinit stays quick.
 AIDE_RULES='
 # BEGIN NexviaCP AIDE (managed block, do not edit)
 # NexviaCP file-integrity watch rules (managed by v-add-sys-aide)
-# rules-version: 2
+# rules-version: 3
 NexviaContent = p+i+n+u+g+sha256
+# Site code: content, owner, mode, size and inode; not timestamps.
+NexviaScript = p+u+g+s+n+i+sha256
+# Folders under web roots: only owner, mode and type, so a new cache file
+# does not also report its parent folder as changed.
+NexviaDir = p+u+g+ftype
+
+# A touch that leaves content, owner and mode as they were is not news:
+# content changes still show through the checksums.
+report_ignore_changed_attrs = c+m
 
 # The distro config ends with "/ 0 Full", so everything not excluded here
 # is hashed. Only runtime state, caches, queues and build trees are
@@ -125,12 +135,8 @@ NexviaContent = p+i+n+u+g+sha256
 !/var/lib/mysql
 !/var/lib/postgresql
 !/var/cache
-# Digituk generates these files from its catalog refresh jobs.
-!/var/www/digituk\.com\.tr/httpdocs/api_paket_cache_(neo|uydu)\.json$
-!/var/www/digituk\.com\.tr/httpdocs/paket_katalog_denetimi_durum\.json$
 !/var/log
 !/var/backups
-!/home
 !/tmp
 
 # Runtime state: contents only, the directories themselves stay watched.
@@ -172,13 +178,33 @@ NexviaContent = p+i+n+u+g+sha256
 !/usr/local/hestia/node_modules
 !/var/lib/hestia/(healing|governance)
 # Demo builds: git clones, node_modules and npm caches are rebuilt on every
-# update. The published demo trees stay watched.
+# update. In the published demo trees only server-side code is watched.
 !/var/lib/hestia/demos/\.(npm|cache|config)
 !/var/lib/hestia/demos/[^/]+/\.src
 
-# Site build trees and git object stores under /var/www.
+# Web roots (/var/www, Hestia sites under /home/USER/web/DOMAIN, demos):
+# watch server-side code (PHP and other scripts, .htaccess, .user.ini)
+# wherever it is, uploads and cache folders included, so a web shell
+# dropped there is reported. Images, caches, uploads and build output are
+# not watched. node_modules and git object stores are skipped, but git
+# config and hooks (which can run code on a pull) stay watched.
 !/var/www/.*/node_modules
-!/var/www/.*/\.git/(objects|logs|refs|index|FETCH_HEAD|ORIG_HEAD)
+!/var/www/.*/\.git/(objects|logs|refs|index|FETCH_HEAD|ORIG_HEAD|packed-refs)
+!/var/www/(?!(.*/)?[^/]*\.(php[0-9]?|pht|phtml|phar|inc|cgi|pl|py|sh)$|(.*/)?\.(htaccess|user\.ini)$|(.*/)?\.git/(config|hooks/[^/]+)$).* f
+!/var/lib/hestia/demos/[^/]+/(?!(.*/)?[^/]*\.(php[0-9]?|pht|phtml|phar|inc|cgi|pl|py|sh)$|(.*/)?\.(htaccess|user\.ini)$|(.*/)?\.git/(config|hooks/[^/]+)$).* f
+/var/www/.*                 d NexviaDir
+/var/lib/hestia/demos/.*    d NexviaDir
+
+# /home: only web code and SSH authorized_keys; mail, backups, logs, tmp
+# and the rest of each home stay out.
+!/home/[^/]+/(?!web(/|$)|\.ssh(/|$))
+!/home/[^/]+/\.ssh/(?!authorized_keys2?$)
+!/home/[^/]+/web/[^/]+/(?!public_html(/|$)|public_shtml(/|$)|cgi-bin(/|$))
+!/home/[^/]+/web/[^/]+/(public_html|public_shtml)/(.*/)?node_modules(/|$)
+!/home/[^/]+/web/[^/]+/(public_html|public_shtml)/(.*/)?\.git/(objects|logs|refs|index|FETCH_HEAD|ORIG_HEAD|packed-refs)
+!/home/[^/]+/web/[^/]+/(public_html|public_shtml)/(?!(.*/)?[^/]*\.(php[0-9]?|pht|phtml|phar|inc|cgi|pl|py|sh)$|(.*/)?\.(htaccess|user\.ini)$|(.*/)?\.git/(config|hooks/[^/]+)$).* f
+/home(/.*)?$                d NexviaDir
+/home                       NexviaScript
 
 /usr/local/hestia/bin  NexviaContent
 /usr/local/hestia/func NexviaContent
@@ -216,7 +242,7 @@ else
 fi
 
 if [ "$arg1" = "--apply-rules" ]; then
-	if [ "$deployed" = "block:$AIDE_MAIN_CONF" ] && ! grep -Fq '# rules-version: 2' "$AIDE_MAIN_CONF"; then
+	if [ "$deployed" = "block:$AIDE_MAIN_CONF" ] && ! grep -Fq '# rules-version: 3' "$AIDE_MAIN_CONF"; then
 		echo "Existing AIDE managed block requires a configuration update."
 		exit 1
 	fi

@@ -867,6 +867,8 @@ $sev_tone = static function (string $s): string {
 				<div class="nx-ap-meta-row">
 					<span>AIDE: <strong><?= htmlspecialchars($aide_label) ?></strong></span>
 					<span><?= __tr("Drift:", "Sapma:") ?> <strong>+<?= (int) ($aide["added"] ?? 0) ?> / ~<?= (int) ($aide["changed"] ?? 0) ?> / -<?= (int) ($aide["removed"] ?? 0) ?></strong></span>
+					<?php $aide_cat = is_array($aide["by_category"] ?? null) ? $aide["by_category"] : []; ?>
+					<?php if (!empty($aide_cat)): ?><span><?= __tr("Critical / scripts in uploads / site code:", "Kritik / yüklemede betik / site kodu:") ?> <strong><?= (int) ($aide_cat["critical"] ?? 0) ?> / <?= (int) ($aide_cat["suspicious"] ?? 0) ?> / <?= (int) ($aide_cat["site"] ?? 0) ?></strong></span><?php endif; ?>
 					<?php if (!empty($aide["checked_at"])): ?><span><?= __tr("Last AIDE check:", "Son AIDE kontrolü:") ?> <strong><?= htmlspecialchars($aide["checked_at"]) ?></strong></span><?php endif; ?>
 					<span><?= __tr("OS Security Updates:", "OS Güvenlik Yaması:") ?> <strong><?= empty($cves["checked_at"]) ? "–" : (int) ($cves["security_updates_count"] ?? 0) ?></strong></span>
 					<span><?= __tr("Vulnerable PHP:", "Açıklı PHP:") ?> <strong><?= empty($cves["php_audit_known"]) ? "–" : (int) ($cves["php_vulnerable_count"] ?? 0) ?></strong></span>
