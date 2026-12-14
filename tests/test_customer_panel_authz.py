@@ -287,7 +287,7 @@ ADMIN_ONLY_PAGES = [
     "/list/api/", "/list/resources/", "/list/ai-healing/", "/list/anomalies/",
     "/list/health/", "/list/notify/", "/list/domain-expiry/", "/list/cves/",
     "/list/maintenance/", "/list/mail_queue/", "/list/api-audit/", "/list/servers/",
-    "/list/templates/", "/list/cloud-backup/", "/edit/server/github/", "/edit/template/",
+    "/list/templates/", "/edit/server/github/", "/edit/template/",
     "/add/docker/", "/list/server/", "/list/rrd/", "/list/package/", "/add/user/",
     "/list/firewall/", "/list/ip/", "/list/updates/",
 ]
@@ -372,6 +372,19 @@ def run_php_tests():
               "edit web: foreign domain redirects to /list/web/", f"status={status} loc={loc}")
         check(not [n for n in after if n not in ("v-list-sys-config", "v-list-user")],
               "edit web: nothing runs after the ownership check fails", f"after={after}")
+
+        # --- cloud backup is per-user: customer only ever reaches own scope -
+        # (since v2.2.0 /list/cloud-backup/ is open to customers by design,
+        # but every root call must target the customer's own isolated config)
+        p.reset_log()
+        status, loc, body = p.request("GET", "/list/cloud-backup/")
+        cb_calls = p.called("v-backup-cloud-sync")
+        check(status == 200, "cloud backup: customer can open own cloud backup page",
+              f"status={status} loc={loc}")
+        check(bool(cb_calls) and all(len(c) > 1 and c[1] == "musteri" for c in cb_calls),
+              "cloud backup: every root call is scoped to the customer", f"calls={cb_calls}")
+        check(not [c for c in cb_calls if len(c) > 1 and c[1] in ("admin", "all")],
+              "cloud backup: customer never reaches global (admin) config", f"calls={cb_calls}")
 
         # --- menus/buttons match backend rules ----------------------------
         status, _, body = p.request("GET", "/list/web/")

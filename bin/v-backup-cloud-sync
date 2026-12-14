@@ -41,6 +41,11 @@ if [ "$user" != "all" ] && [ "$user" != "admin" ]; then
 	if [[ "$user" =~ ^[a-zA-Z0-9_.-]{1,32}$ ]] && [ -d "$HESTIA/data/users/$user" ]; then
 		USER_SCOPE="user"
 		CLOUD_CONF="$HESTIA/data/users/$user/cloud-backup.conf"
+	else
+		# Fail closed: an unknown user must never fall back to the global
+		# (admin) credentials.
+		echo "Error: invalid user '$user'"
+		exit 3
 	fi
 fi
 BACKUP_DIR="${BACKUP:-/backup}"

@@ -105,7 +105,8 @@ elif [ -n "$user" ]; then
 		repair_domain "$user" "$d"
 	done
 else
-	for u in $(ls "$HESTIA/data/users" 2>/dev/null); do
+	for u in "$HESTIA"/data/users/*; do
+		u="${u##*/}"
 		[ ! -d "$HOMEDIR/$u/conf/mail" ] && continue
 		for d in $(ls -d "$HOMEDIR/$u/conf/mail/"*/ 2>/dev/null | sed 's#/$##' | awk -F/ '{print $NF}'); do
 			repair_domain "$u" "$d"

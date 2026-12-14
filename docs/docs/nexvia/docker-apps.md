@@ -10,7 +10,7 @@ Every redeploy is **zero-downtime and resource-friendly by default** (blue-green
 
 ## How it works
 
-```
+```text
 GitHub repo (docker-compose.yml)
         │  v-add-docker-app / v-update-docker-app / webhook push
         ▼
