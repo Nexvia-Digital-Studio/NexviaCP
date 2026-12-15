@@ -148,6 +148,7 @@ GDRIVE_TEAM_DRIVE="${GDRIVE_TEAM_DRIVE:-}"
 ENCRYPTION_ENABLED="${ENCRYPTION_ENABLED:-yes}"
 ENCRYPTION_KEY="${ENCRYPTION_KEY:-}"
 RETENTION_COUNT="${RETENTION_COUNT:-14}"
+RETENTION_MODE="${RETENTION_MODE:-gfs}"
 AUTO_SYNC="${AUTO_SYNC:-daily}"
 STATUS="${STATUS:-unconfigured}"
 LAST_SYNC="${LAST_SYNC:-}"
@@ -793,8 +794,8 @@ PYEOF
 			post_json="$tmp_sync_dir/post.json"
 			if rclone --config "$rconf" lsjson -R --files-only "$rroot" --contimeout 20s --timeout 60s 2> /dev/null > "$post_json"; then
 				prune_list=$(
-					python3 - "$post_json" "$RETENTION_COUNT" "$USER_SCOPE" "$user" << 'PYEOF'
-import collections, json, os, sys
+					python3 - "$post_json" "$RETENTION_COUNT" "$USER_SCOPE" "$user" "$RETENTION_MODE" << 'PYEOF'
+import collections, datetime, json, os, re, sys
 try:
     items = json.load(open(sys.argv[1]))
 except Exception:
@@ -802,6 +803,50 @@ except Exception:
 keep = int(sys.argv[2])
 scope = sys.argv[3]
 scope_user = sys.argv[4]
+mode = sys.argv[5] if len(sys.argv) > 5 else "gfs"
+today = datetime.date.today()
+
+def backup_date(name, modtime):
+    m = re.search(r"\.(\d{4})-(\d{2})-(\d{2})_\d{2}-\d{2}-\d{2}\.", name)
+    try:
+        if m:
+            return datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        return datetime.date.fromisoformat((modtime or "")[:10])
+    except Exception:
+        return None
+
+def gfs_keep(rows):
+    """Dede-baba-evlat: 7 gunluk + 4 haftalik + 1 aylik. rows: (modtime, name, path), yeni -> eski."""
+    dated = []
+    for mt, name, path in rows:
+        d = backup_date(name, mt)
+        if d is None:
+            return {r[2] for r in rows}  # tarih okunamadi: hicbir seyi silme
+        dated.append((d, name, path))
+    # (tarih, ad) ile yeni -> eski
+    dated.sort(key=lambda r: (r[0], r[1]), reverse=True)
+    keep_paths = {dated[0][2]}  # en yeni her zaman kalir
+    seen_days = set()
+    weekly = {}
+    month_first = {}
+    for d, name, path in dated:
+        age = (today - d).days
+        if 0 <= age <= 6 and d not in seen_days:
+            seen_days.add(d)
+            keep_paths.add(path)
+        if 7 <= age <= 34:
+            slot = (age - 7) // 7  # 0..3 => 1..4 hafta once
+            weekly.setdefault(slot, path)  # liste yeni->eski: pencerenin en yenisi
+    for d, name, path in dated:
+        key = (d.year, d.month)
+        month_first[key] = (d, name, path)  # eski -> yeni gezilmedigi icin en eskiyi al
+    keep_paths.update(weekly.values())
+    cur = (today.year, today.month)
+    if cur in month_first:
+        # bu ayin ilk yedegi = tek aylik yedek
+        first = min((x for x in dated if (x[0].year, x[0].month) == cur), key=lambda r: (r[0], r[1]))
+        keep_paths.add(first[2])
+    return keep_paths
 by_owner = collections.defaultdict(list)
 for it in items:
     path = it.get("Path") or ""
@@ -814,8 +859,14 @@ for it in items:
     by_owner[owner].append((it.get("ModTime") or "", name, path))
 for owner, rows in by_owner.items():
     rows.sort(key=lambda r: (r[0], r[1]), reverse=True)
-    for _, _, old_path in rows[keep:]:
-        print(old_path)
+    if mode == "gfs":
+        keepers = gfs_keep(rows)
+        for _, _, old_path in rows:
+            if old_path not in keepers:
+                print(old_path)
+    else:
+        for _, _, old_path in rows[keep:]:
+            print(old_path)
 PYEOF
 				)
 				if [ -n "$prune_list" ]; then
@@ -863,12 +914,16 @@ PYEOF
 		raw_json=$(rclone --config "$rconf" lsjson -R --files-only "$rroot" --contimeout 15s --timeout 45s 2> /dev/null || echo "[]")
 
 		if [ "$format_type" = "json" ]; then
-			python3 - "$USER_SCOPE" "$user" "$PROVIDER" "$HESTIA" << 'PYEOF' <<< "$raw_json"
+			raw_json_file=$(mktemp)
+			chmod 600 "$raw_json_file"
+			printf '%s' "$raw_json" > "$raw_json_file"
+			python3 - "$USER_SCOPE" "$user" "$PROVIDER" "$HESTIA" "$raw_json_file" << 'PYEOF'
 import json, os, re, sys
 
-scope, scope_user, provider, hestia_dir = sys.argv[1:5]
+scope, scope_user, provider, hestia_dir, raw_json_path = sys.argv[1:6]
 try:
-    items = json.load(sys.stdin)
+    with open(raw_json_path, "r", encoding="utf-8") as fh:
+        items = json.load(fh)
 except Exception:
     items = []
 if not isinstance(items, list):
@@ -918,6 +973,7 @@ for it in items:
 out.sort(key=lambda x: (x["ModTime"], x["Name"]), reverse=True)
 print(json.dumps(out))
 PYEOF
+			rm -f "$raw_json_file"
 		else
 			rclone --config "$rconf" ls "$rroot" 2> /dev/null || echo "No backups found."
 		fi
@@ -1092,6 +1148,9 @@ gdrive_token_json = s("GDRIVE_TOKEN_JSON")
 enc_enabled = "yes" if s("ENCRYPTION_ENABLED", "yes").lower() in ("yes", "1", "true", "on") else "no"
 enc_key = s("ENCRYPTION_KEY") or prev_enc
 retention = s("RETENTION_COUNT", "14")
+retention_mode = s("RETENTION_MODE", "gfs").lower()
+if retention_mode not in ("gfs", "count"):
+    retention_mode = "gfs"
 auto_sync = s("AUTO_SYNC", "daily").lower()
 
 # Extract Drive IDs if full Google Drive URLs were pasted
@@ -1231,6 +1290,7 @@ kv = {
     "ENCRYPTION_ENABLED": enc_enabled,
     "ENCRYPTION_KEY": enc_key,
     "RETENTION_COUNT": retention,
+    "RETENTION_MODE": retention_mode,
     "AUTO_SYNC": auto_sync,
     "STATUS": "configured",
     "LAST_SYNC": prev_last_sync,
