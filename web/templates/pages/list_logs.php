@@ -12,9 +12,11 @@
 			<a href="/list/log/" class="button button-secondary">
 				<i class="fas fa-clock-rotate-left icon-purple"></i><?= tohtml(__tr("User Audit Logs", "Kullanıcı İşlem Günlükleri")) ?>
 			</a>
-			<a href="/list/api/" class="button button-secondary">
-				<i class="fas fa-bolt icon-yellow"></i><?= tohtml(__tr("API Services", "API & Servisler")) ?>
-			</a>
+			<?php if (($_SESSION["userContext"] ?? "") === "admin") { ?>
+				<a href="/list/api/" class="button button-secondary">
+					<i class="fas fa-bolt icon-yellow"></i><?= tohtml(__tr("API Services", "API & Servisler")) ?>
+				</a>
+			<?php } ?>
 		</div>
 		<div class="toolbar-right">
 			<div class="toolbar-buttons">

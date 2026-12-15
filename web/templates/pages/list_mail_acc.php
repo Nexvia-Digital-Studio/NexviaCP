@@ -3,6 +3,7 @@ $v_webmail_alias = "webmail";
 if (!empty($_SESSION["WEBMAIL_ALIAS"])) {
 	$v_webmail_alias = $_SESSION["WEBMAIL_ALIAS"];
 }
+$nx_mail_user_q = (($_SESSION["userContext"] ?? "") === "admin" && !empty($_GET["user"])) ? ["user" => $_GET["user"]] : [];
 ?>
 <!-- Begin toolbar -->
 <div class="toolbar">
@@ -12,10 +13,10 @@ if (!empty($_SESSION["WEBMAIL_ALIAS"])) {
 				<i class="fas fa-arrow-left icon-blue"></i><?= tohtml( _("Back")) ?>
 			</a>
 			<?php if ($read_only !== "true") { ?>
-				<a href="/add/mail/?<?= tohtml(http_build_query(["domain" => $_GET["domain"]])) ?>" class="button button-secondary js-button-create">
+				<a href="/add/mail/?<?= tohtml(http_build_query(array_merge(["domain" => $_GET["domain"]], $nx_mail_user_q))) ?>" class="button button-secondary js-button-create">
 					<i class="fas fa-circle-plus icon-green"></i><?= tohtml( _("Add Mail Account")) ?>
 				</a>
-				<a href="/edit/mail/?<?= tohtml(http_build_query(["domain" => $_GET["domain"]])) ?>" class="button button-secondary js-button-create">
+				<a href="/edit/mail/?<?= tohtml(http_build_query(array_merge(["domain" => $_GET["domain"]], $nx_mail_user_q))) ?>" class="button button-secondary js-button-create">
 					<i class="fas fa-pencil icon-blue"></i><?= tohtml( _("Edit Mail Domain")) ?>
 				</a>
 			<?php } ?>
@@ -49,8 +50,10 @@ if (!empty($_SESSION["WEBMAIL_ALIAS"])) {
 						<input type="hidden" value="<?= tohtml($_GET["domain"]) ?>" name="domain">
 						<select class="form-select" name="action">
 							<option value=""><?= tohtml( _("Apply to selected")) ?></option>
-							<option value="suspend"><?= tohtml( _("Suspend")) ?></option>
-							<option value="unsuspend"><?= tohtml( _("Unsuspend")) ?></option>
+							<?php if ($_SESSION["userContext"] === "admin") { ?>
+								<option value="suspend"><?= tohtml( _("Suspend")) ?></option>
+								<option value="unsuspend"><?= tohtml( _("Unsuspend")) ?></option>
+							<?php } ?>
 							<option value="delete"><?= tohtml( _("Delete")) ?></option>
 						</select>
 						<button type="submit" class="toolbar-input-submit" title="<?= tohtml( _("Apply to selected")) ?>">
@@ -197,7 +200,7 @@ if (!empty($_SESSION["WEBMAIL_ALIAS"])) {
 					<?php if ($read_only === "true" || $data[$key]["SUSPENDED"] == "yes") { ?>
 						<?= tohtml($key . "@" . $_GET["domain"]) ?>
 					<?php } else { ?>
-						<a href="/edit/mail/?<?= tohtml(http_build_query(["domain" => $_GET['domain'], "account" => $key, "token" => $_SESSION['token']])) ?>" title="<?= tohtml( _("Edit Mail Account")) ?>: <?= tohtml($key) ?>@<?= tohtml($_GET['domain']) ?>">
+						<a href="/edit/mail/?<?= tohtml(http_build_query(array_merge(["domain" => $_GET['domain'], "account" => $key, "token" => $_SESSION['token']], $nx_mail_user_q))) ?>" title="<?= tohtml( _("Edit Mail Account")) ?>: <?= tohtml($key) ?>@<?= tohtml($_GET['domain']) ?>">
 							<?= tohtml($key . "@" . $_GET['domain']) ?>
 						</a>
 					<?php } ?>
@@ -253,7 +256,7 @@ if (!empty($_SESSION["WEBMAIL_ALIAS"])) {
 								<li class="units-table-row-action shortcut-enter" data-key-action="href">
 									<a
 										class="units-table-row-action-link"
-										href="/edit/mail/?<?= tohtml(http_build_query(["domain" => $_GET["domain"], "account" => $key, "token" => $_SESSION["token"]])) ?>"
+										href="/edit/mail/?<?= tohtml(http_build_query(array_merge(["domain" => $_GET["domain"], "account" => $key, "token" => $_SESSION["token"]], $nx_mail_user_q))) ?>"
 										title="<?= tohtml( _("Edit Mail Account")) ?>"
 									>
 										<i class="fas fa-pencil icon-orange"></i>
@@ -261,22 +264,24 @@ if (!empty($_SESSION["WEBMAIL_ALIAS"])) {
 									</a>
 								</li>
 							<?php } ?>
-							<li class="units-table-row-action shortcut-s" data-key-action="js">
-								<a
-									class="units-table-row-action-link data-controls js-confirm-action"
-									href="/<?= tohtml($spnd_action) ?>/mail/?<?= tohtml(http_build_query(["domain" => $_GET["domain"], "account" => $key, "token" => $_SESSION["token"]])) ?>"
-									title="<?= tohtml($spnd_action_title) ?>"
-									data-confirm-title="<?= tohtml($spnd_action_title) ?>"
-									data-confirm-message="<?= tohtml(sprintf($spnd_confirmation, $key)) ?>"
-								>
-									<i class="fas <?= tohtml($spnd_icon) ?> <?= tohtml($spnd_icon_class) ?>"></i>
-									<span class="u-hide-desktop"><?= tohtml($spnd_action_title) ?></span>
-								</a>
-							</li>
+							<?php if (($_SESSION["userContext"] ?? "") === "admin") { ?>
+								<li class="units-table-row-action shortcut-s" data-key-action="js">
+									<a
+										class="units-table-row-action-link data-controls js-confirm-action"
+										href="/<?= tohtml($spnd_action) ?>/mail/?<?= tohtml(http_build_query(array_merge(["domain" => $_GET["domain"], "account" => $key, "token" => $_SESSION["token"]], $nx_mail_user_q))) ?>"
+										title="<?= tohtml($spnd_action_title) ?>"
+										data-confirm-title="<?= tohtml($spnd_action_title) ?>"
+										data-confirm-message="<?= tohtml(sprintf($spnd_confirmation, $key)) ?>"
+									>
+										<i class="fas <?= tohtml($spnd_icon) ?> <?= tohtml($spnd_icon_class) ?>"></i>
+										<span class="u-hide-desktop"><?= tohtml($spnd_action_title) ?></span>
+									</a>
+								</li>
+							<?php } ?>
 							<li class="units-table-row-action shortcut-delete" data-key-action="js">
 								<a
 									class="units-table-row-action-link data-controls js-confirm-action"
-									href="/delete/mail/?<?= tohtml(http_build_query(["domain" => $_GET["domain"], "account" => $key, "token" => $_SESSION["token"]])) ?>"
+									href="/delete/mail/?<?= tohtml(http_build_query(array_merge(["domain" => $_GET["domain"], "account" => $key, "token" => $_SESSION["token"]], $nx_mail_user_q))) ?>"
 									title="<?= tohtml( _("Delete")) ?>"
 									data-confirm-title="<?= tohtml( _("Delete")) ?>"
 									data-confirm-message="<?= tohtml(sprintf(_("Are you sure you want to delete %s?"), $key)) ?>"

@@ -218,9 +218,16 @@ function is_admin_overview() {
  */
 function list_records_for_all_users($script, $prefix_keys = false) {
 	$merged = [];
-	exec(HESTIA_CMD . "v-list-users json", $u_out, $u_rc);
-	$users = json_decode(implode("", $u_out), true) ?: [];
-	unset($u_out);
+	if (isset($GLOBALS["_nx_all_users"]) && is_array($GLOBALS["_nx_all_users"])) {
+		$users = $GLOBALS["_nx_all_users"];
+	} else {
+		exec(HESTIA_CMD . "v-list-users json", $u_out, $u_rc);
+		$users = json_decode(implode("", $u_out), true) ?: [];
+		unset($u_out);
+		if ($u_rc === 0) {
+			$GLOBALS["_nx_all_users"] = $users;
+		}
+	}
 	$count_key_map = [
 		"v-list-web-domains" => "U_WEB_DOMAINS",
 		"v-list-dns-domains" => "U_DNS_DOMAINS",
@@ -314,13 +321,26 @@ function nexvia_enforce_read_only() {
 		$blocked = true;
 	} elseif (
 		preg_match(
-			"#^/(add|bulk|copy|delete|move|suspend|unsuspend|update|restart|schedule|generate)/#",
+			"#^/(add|bulk|copy|delete|move|suspend|unsuspend|update|restart|schedule|generate|start|stop)/#",
 			$script,
 		)
 	) {
 		$blocked = true;
 	} else {
-		foreach (["git_pull", "delete_env", "restart", "delete", "toggle"] as $action_param) {
+		foreach (
+			[
+				"git_pull",
+				"git_update",
+				"delete_env",
+				"restart",
+				"delete",
+				"toggle",
+				"restore_file",
+				"sync_now",
+				"test_connection",
+			]
+			as $action_param
+		) {
 			if (!empty($_GET[$action_param])) {
 				$blocked = true;
 				break;

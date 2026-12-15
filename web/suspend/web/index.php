@@ -7,6 +7,15 @@ include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 // Check token
 verify_csrf($_GET);
 
+if (($_SESSION["userContext"] ?? "") !== "admin") {
+	header("Location: /list/web/");
+	exit();
+}
+
+if (!empty($_GET["user"])) {
+	$user = quoteshellarg($_GET["user"]);
+}
+
 if (!empty($_GET["domain"])) {
 	$v_username = quoteshellarg($user);
 	$v_domain = quoteshellarg($_GET["domain"]);

@@ -1,3 +1,4 @@
+<?php $admin_overview = is_admin_overview(); ?>
 <!-- Begin toolbar -->
 <div class="toolbar">
 	<div class="toolbar-inner">
@@ -41,9 +42,9 @@
 							<option value=""><?= tohtml( _("Apply to selected")) ?></option>
 							<?php if ($_SESSION["userContext"] === "admin") { ?>
 								<option value="rebuild"><?= tohtml( _("Rebuild")) ?></option>
+								<option value="suspend"><?= tohtml( _("Suspend")) ?></option>
+								<option value="unsuspend"><?= tohtml( _("Unsuspend")) ?></option>
 							<?php } ?>
-							<option value="suspend"><?= tohtml( _("Suspend")) ?></option>
-							<option value="unsuspend"><?= tohtml( _("Unsuspend")) ?></option>
 							<option value="delete"><?= tohtml( _("Delete")) ?></option>
 						</select>
 						<button type="submit" class="toolbar-input-submit" title="<?= tohtml( _("Apply to selected")) ?>">
@@ -75,6 +76,7 @@
 			<div class="units-table-cell">
 				<input type="checkbox" class="js-toggle-all-checkbox" title="<?= tohtml( _("Select all")) ?>" <?= tohtml($display_mode) ?>>
 			</div>
+			<?php if (!empty($admin_overview)) { ?><div class="units-table-cell"><?= tohtml(__tr("User", "Kullanıcı")) ?></div><?php } ?>
 			<div class="units-table-cell"><?= tohtml( _("Name")) ?></div>
 			<div class="units-table-cell"></div>
 			<div class="units-table-cell u-text-center"><?= tohtml( _("Records")) ?></div>
@@ -131,9 +133,10 @@
 						<label for="check<?= tohtml($i) ?>" class="u-hide-desktop"><?= tohtml( _("Select")) ?></label>
 					</div>
 				</div>
+				<?= !empty($admin_overview) ? '<div class="units-table-cell u-text-bold">' . tohtml($value["_owner"] ?? "") . '</div>' : "" ?>
 					<div class="units-table-cell units-table-heading-cell u-text-bold">
 						<span class="u-hide-desktop"><?= tohtml( _("Name")) ?>:</span>
-						<a href="/list/dns/?<?= tohtml(http_build_query(array("domain" => $key, "token" => $_SESSION["token"]))) ?>" title="<?= tohtml( _("DNS Records")) ?>: <?= tohtml($key) ?>">
+						<a href="/list/dns/?<?= tohtml(http_build_query(array("domain" => $key, "user" => ($value["_owner"] ?? ""), "token" => $_SESSION["token"]))) ?>" title="<?= tohtml( _("DNS Records")) ?>: <?= tohtml($key) ?>">
 							<?= tohtml($key) ?>
 						</a>
 						<?= empty($data[$key]["SRC"]) ? "" : '<br>⇢ <span class="u-text-small">' . tohtml($data[$key]["SRC"]) . "</span>" ?>
@@ -145,7 +148,7 @@
 								<li class="units-table-row-action shortcut-n" data-key-action="href">
 									<a
 										class="units-table-row-action-link"
-											href="/add/dns/?<?= tohtml(http_build_query(array("domain" => $key, "token" => $_SESSION["token"]))) ?>"
+											href="/add/dns/?<?= tohtml(http_build_query(array("domain" => $key, "user" => ($value["_owner"] ?? ""), "token" => $_SESSION["token"]))) ?>"
 										title="<?= tohtml( _("Add DNS Record")) ?>"
 									>
 										<i class="fas fa-circle-plus icon-green"></i>
@@ -155,7 +158,7 @@
 								<li class="units-table-row-action shortcut-enter" data-key-action="href">
 									<a
 										class="units-table-row-action-link"
-											href="/edit/dns/?<?= tohtml(http_build_query(array("domain" => $key, "token" => $_SESSION["token"]))) ?>"
+											href="/edit/dns/?<?= tohtml(http_build_query(array("domain" => $key, "user" => ($value["_owner"] ?? ""), "token" => $_SESSION["token"]))) ?>"
 										title="<?= tohtml( _("Edit DNS Domain")) ?>"
 									>
 										<i class="fas fa-pencil icon-orange"></i>
@@ -166,7 +169,7 @@
 									<li class="units-table-row-action shortcut-enter" data-key-action="href">
 										<a
 											class="units-table-row-action-link"
-												href="/list/dns/?<?= tohtml(http_build_query(array("domain" => $key, "action" => "dnssec", "token" => $_SESSION["token"]))) ?>"
+												href="/list/dns/?<?= tohtml(http_build_query(array("domain" => $key, "user" => ($value["_owner"] ?? ""), "action" => "dnssec", "token" => $_SESSION["token"]))) ?>"
 											title="<?= tohtml( _("View Public DNSSEC Key")) ?>"
 										>
 											<i class="fas fa-key icon-orange"></i>
@@ -178,29 +181,31 @@
 							<li class="units-table-row-action shortcut-l" data-key-action="href">
 								<a
 									class="units-table-row-action-link"
-									href="/list/dns/?<?= tohtml(http_build_query(array("domain" => $key, "token" => $_SESSION["token"]))) ?>"
+									href="/list/dns/?<?= tohtml(http_build_query(array("domain" => $key, "user" => ($value["_owner"] ?? ""), "token" => $_SESSION["token"]))) ?>"
 									title="<?= tohtml( _("DNS Records")) ?>"
 								>
 									<i class="fas fa-list icon-lightblue"></i>
 									<span class="u-hide-desktop"><?= tohtml( _("DNS Records")) ?></span>
 								</a>
 							</li>
-							<li class="units-table-row-action shortcut-s" data-key-action="js">
-								<a
-									class="units-table-row-action-link data-controls js-confirm-action"
-									href="/<?= tohtml($spnd_action) ?>/dns/?<?= tohtml(http_build_query(array("domain" => $key, "token" => $_SESSION["token"]))) ?>"
-									title="<?= tohtml($spnd_action_title) ?>"
-									data-confirm-title="<?= tohtml($spnd_action_title) ?>"
-									data-confirm-message="<?= tohtml(sprintf($spnd_confirmation, $key)) ?>"
-								>
-									<i class="fas <?= tohtml($spnd_icon) ?> <?= tohtml($spnd_icon_class) ?>"></i>
-									<span class="u-hide-desktop"><?= tohtml($spnd_action_title) ?></span>
-								</a>
-							</li>
+							<?php if (($_SESSION["userContext"] ?? "") === "admin") { ?>
+								<li class="units-table-row-action shortcut-s" data-key-action="js">
+									<a
+										class="units-table-row-action-link data-controls js-confirm-action"
+										href="/<?= tohtml($spnd_action) ?>/dns/?<?= tohtml(http_build_query(array("domain" => $key, "user" => ($value["_owner"] ?? ""), "token" => $_SESSION["token"]))) ?>"
+										title="<?= tohtml($spnd_action_title) ?>"
+										data-confirm-title="<?= tohtml($spnd_action_title) ?>"
+										data-confirm-message="<?= tohtml(sprintf($spnd_confirmation, $key)) ?>"
+									>
+										<i class="fas <?= tohtml($spnd_icon) ?> <?= tohtml($spnd_icon_class) ?>"></i>
+										<span class="u-hide-desktop"><?= tohtml($spnd_action_title) ?></span>
+									</a>
+								</li>
+							<?php } ?>
 							<li class="units-table-row-action shortcut-delete" data-key-action="js">
 								<a
 									class="units-table-row-action-link data-controls js-confirm-action"
-									href="/delete/dns/?<?= tohtml(http_build_query(array("domain" => $key, "token" => $_SESSION["token"]))) ?>"
+									href="/delete/dns/?<?= tohtml(http_build_query(array("domain" => $key, "user" => ($value["_owner"] ?? ""), "token" => $_SESSION["token"]))) ?>"
 									title="<?= tohtml( _("Delete")) ?>"
 									data-confirm-title="<?= tohtml( _("Delete")) ?>"
 									data-confirm-message="<?= tohtml(sprintf(_("Are you sure you want to delete domain %s?"), $key)) ?>"

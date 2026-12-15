@@ -5,14 +5,12 @@ include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 
 $TAB = "WEB";
 
-$v_domain = quoteshellarg($_GET["domain"]);
-$type = "access";
-if ($_GET["type"] == "access") {
-	$type = "access";
+if (($_SESSION["userContext"] ?? "") === "admin" && !empty($_GET["user"])) {
+	$user = quoteshellarg($_GET["user"]);
 }
-if ($_GET["type"] == "error") {
-	$type = "error";
-}
+
+$v_domain = quoteshellarg($_GET["domain"] ?? "");
+$type = ($_GET["type"] ?? "") === "error" ? "error" : "access";
 // Header
 include $_SERVER["DOCUMENT_ROOT"] . "/templates/pages/list_weblog.php";
 

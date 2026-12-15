@@ -7,7 +7,11 @@ include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 // Check token
 verify_csrf($_GET);
 
-$site = quoteshellarg($_GET["site"]);
+if (($_SESSION["userContext"] ?? "") === "admin" && !empty($_GET["user"])) {
+	$user = quoteshellarg($_GET["user"]);
+}
+
+$site = quoteshellarg($_GET["site"] ?? "");
 
 exec(HESTIA_CMD . "v-dump-site " . $user . " " . $site . " full", $output, $return_var);
 

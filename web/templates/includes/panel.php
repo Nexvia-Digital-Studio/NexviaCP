@@ -6,6 +6,11 @@ $nx_tr = static function (string $en, string $tr) use ($nx_is_tr): string {
 $nx_ver = defined("NEXVIA_VERSION") ? NEXVIA_VERSION : ($_SESSION["VERSION"] ?? "2.2.0");
 $nx_is_admin = (($_SESSION["userContext"] ?? "") === "admin");
 $nx_is_impersonating = isset($_SESSION["look"]) && $_SESSION["look"] !== "";
+$nx_admin_overview = $nx_is_admin && !$nx_is_impersonating;
+$nx_protected_admin_look =
+	$nx_is_admin &&
+	($_SESSION["look"] ?? "") === "admin" &&
+	($_SESSION["POLICY_SYSTEM_PROTECTED_ADMIN"] ?? "") === "yes";
 
 if ($nx_is_impersonating) {
 	$user_icon = "fa-binoculars";
@@ -15,18 +20,18 @@ if ($nx_is_impersonating) {
 	$user_icon = "fa-user";
 }
 
-/* NexviaCP: docker-app backed API services & databases
+/* NexviaCP: aggregated admin-overview metrics + docker-app backed API services & databases
    (sidebar counters; cached per-session + direct cache-file read so normal
    page navigation never blocks on sudo/bash/python/docker) */
 $nx_api_extra = 0;
 $nx_db_extra = 0;
-$nx_need_api_badge = $nx_is_admin && !isset($panel[$user]["U_API_SERVICES"]);
+$nx_need_api_badge = $nx_admin_overview && !isset($panel[$user]["U_API_SERVICES"]);
 $nx_need_db_badge =
 	isset($_SESSION["DB_SYSTEM"]) &&
 	!empty($_SESSION["DB_SYSTEM"]) &&
-	($panel[$user]["DATABASES"] ?? "0") != "0";
+	($nx_admin_overview || ($panel[$user]["DATABASES"] ?? "0") != "0");
 
-$nx_sc_key = $user . "|" . ($nx_is_admin ? "1" : "0");
+$nx_sc_key = $user . "|" . ($nx_admin_overview ? "1" : "0");
 $nx_sc_now = time();
 $nx_sc_cached = $_SESSION["_nx_sidebar_counts"][$nx_sc_key] ?? null;
 $nx_sc_force =
@@ -84,7 +89,7 @@ if ($nx_sc_fresh) {
 		if (is_array($nx_d)) {
 			foreach ($nx_d as $nx_one) {
 				$nx_owners = array_map("trim", explode(",", (string) ($nx_one["OWNER"] ?? "")));
-				if ($nx_is_admin || in_array($user, $nx_owners, true)) {
+				if ($nx_admin_overview || in_array($user, $nx_owners, true)) {
 					$nx_db_extra++;
 				}
 			}
@@ -97,16 +102,132 @@ if ($nx_sc_fresh) {
 	];
 }
 
-$nx_api_total = $panel[$user]["U_API_SERVICES"] ?? (count(glob("/etc/systemd/system/hestia-app-*.service") ?: []) + $nx_api_extra);
+// v-list-web-domain-apps already enumerates both standalone systemd units
+// (hestia-app-*) and docker-app domains; do not double-count via glob().
+$nx_api_total = isset($panel[$user]["U_API_SERVICES"])
+	? (int) $panel[$user]["U_API_SERVICES"]
+	: $nx_api_extra;
 
-$nx_disk_used = humanize_usage_size($panel[$user]["U_DISK"]) . " " . humanize_usage_measure($panel[$user]["U_DISK"]);
+// Workspace sidebar counts + footer usage:
+// - Admin overview (not impersonating): server-wide totals matching the aggregated list pages
+// - Customer login or admin impersonating a customer: strictly that account's own counts/quotas
+$nx_users_count = (int) ($panel[$user]["U_USERS"] ?? 0);
+$nx_users_suspended = (int) ($panel[$user]["SUSPENDED_USERS"] ?? 0);
+$nx_web_count = (int) ($panel[$user]["U_WEB_DOMAINS"] ?? 0);
+$nx_dns_count = (int) ($panel[$user]["U_DNS_DOMAINS"] ?? 0);
+$nx_mail_count = (int) ($panel[$user]["U_MAIL_DOMAINS"] ?? 0);
+$nx_mail_accounts_count = (int) ($panel[$user]["U_MAIL_ACCOUNTS"] ?? 0);
+$nx_db_base_count = (int) ($panel[$user]["U_DATABASES"] ?? 0);
+$nx_cron_count = (int) ($panel[$user]["U_CRON_JOBS"] ?? 0);
+$nx_backup_count = (int) ($panel[$user]["U_BACKUPS"] ?? 0);
+$nx_disk_raw = $panel[$user]["U_DISK"] ?? 0;
+$nx_bw_raw = $panel[$user]["U_BANDWIDTH"] ?? 0;
+
+if ($nx_admin_overview) {
+	$nx_ov_cached = $_SESSION["_nx_sidebar_overview"] ?? null;
+	$nx_ov_force =
+		($_SERVER["REQUEST_METHOD"] ?? "GET") !== "GET" ||
+		isset($GLOBALS["_nx_all_users"]) ||
+		in_array($TAB, ["USER", "WEB", "DNS", "MAIL", "DB", "CRON", "BACKUP", "STATS"], true);
+	$nx_ov_fresh =
+		!$nx_ov_force &&
+		is_array($nx_ov_cached) &&
+		($nx_sc_now - (int) ($nx_ov_cached["ts"] ?? 0)) < 30;
+
+	if ($nx_ov_fresh) {
+		$nx_ov = $nx_ov_cached;
+	} else {
+		$nx_all_users = null;
+		if (isset($GLOBALS["_nx_all_users"]) && is_array($GLOBALS["_nx_all_users"])) {
+			$nx_all_users = $GLOBALS["_nx_all_users"];
+		} else {
+			exec(HESTIA_CMD . "v-list-users json 2>/dev/null", $nx_u_out, $nx_u_rc);
+			if ($nx_u_rc === 0) {
+				$nx_u_dec = json_decode(implode("", $nx_u_out) ?: "[]", true);
+				if (is_array($nx_u_dec)) {
+					$nx_all_users = $nx_u_dec;
+					$GLOBALS["_nx_all_users"] = $nx_all_users;
+				}
+			}
+			unset($nx_u_out, $nx_u_rc);
+		}
+		$nx_ov = null;
+		if (is_array($nx_all_users) && count($nx_all_users) > 0) {
+			$hide_admin =
+				($_SESSION["user"] ?? "") !== ($_SESSION["ROOT_USER"] ?? "admin") &&
+				($_SESSION["POLICY_SYSTEM_HIDE_ADMIN"] ?? "") === "yes";
+			$nx_ov = [
+				"users" => 0,
+				"suspended_users" => 0,
+				"web" => 0,
+				"dns" => 0,
+				"mail" => 0,
+				"mail_accounts" => 0,
+				"db" => 0,
+				"cron" => 0,
+				"backups" => 0,
+				"disk" => 0.0,
+				"bw" => 0.0,
+				"ts" => $nx_sc_now,
+			];
+			foreach ($nx_all_users as $nx_uname => $nx_uinfo) {
+				if (!is_array($nx_uinfo)) {
+					continue;
+				}
+				if (!($hide_admin && $nx_uname === ($_SESSION["ROOT_USER"] ?? "admin"))) {
+					$nx_ov["users"]++;
+					if (($nx_uinfo["SUSPENDED"] ?? "no") === "yes") {
+						$nx_ov["suspended_users"]++;
+					}
+				}
+				$nx_ov["web"] += (int) ($nx_uinfo["U_WEB_DOMAINS"] ?? 0);
+				$nx_ov["dns"] += (int) ($nx_uinfo["U_DNS_DOMAINS"] ?? 0);
+				$nx_ov["mail"] += (int) ($nx_uinfo["U_MAIL_DOMAINS"] ?? 0);
+				$nx_ov["mail_accounts"] += (int) ($nx_uinfo["U_MAIL_ACCOUNTS"] ?? 0);
+				$nx_ov["db"] += (int) ($nx_uinfo["U_DATABASES"] ?? 0);
+				$nx_ov["cron"] += (int) ($nx_uinfo["U_CRON_JOBS"] ?? 0);
+				$nx_ov["backups"] += (int) ($nx_uinfo["U_BACKUPS"] ?? 0);
+				$nx_ov["disk"] += (float) ($nx_uinfo["U_DISK"] ?? 0);
+				$nx_ov["bw"] += (float) ($nx_uinfo["U_BANDWIDTH"] ?? 0);
+			}
+			$_SESSION["_nx_sidebar_overview"] = $nx_ov;
+		}
+	}
+
+	if (is_array($nx_ov)) {
+		$nx_users_count = (int) $nx_ov["users"];
+		$nx_users_suspended = (int) $nx_ov["suspended_users"];
+		$nx_web_count = (int) $nx_ov["web"];
+		$nx_dns_count = (int) $nx_ov["dns"];
+		$nx_mail_count = (int) $nx_ov["mail"];
+		$nx_mail_accounts_count = (int) $nx_ov["mail_accounts"];
+		$nx_db_base_count = (int) $nx_ov["db"];
+		$nx_cron_count = (int) $nx_ov["cron"];
+		$nx_backup_count = (int) $nx_ov["backups"];
+		$nx_disk_raw = $nx_ov["disk"];
+		$nx_bw_raw = $nx_ov["bw"];
+	} elseif (
+		($_SESSION["user"] ?? "") !== ($_SESSION["ROOT_USER"] ?? "admin") &&
+		($_SESSION["POLICY_SYSTEM_HIDE_ADMIN"] ?? "") === "yes"
+	) {
+		$nx_users_count = max(0, $nx_users_count - 1);
+	}
+}
+
+$nx_db_total = $nx_db_base_count + $nx_db_extra;
+
+$nx_disk_used = humanize_usage_size($nx_disk_raw) . " " . humanize_usage_measure($nx_disk_raw);
 $nx_disk_quota =
-	$panel[$user]["DISK_QUOTA"] == "unlimited" || $panel[$user]["DISK_QUOTA"] == "0"
+	$nx_admin_overview ||
+	($panel[$user]["DISK_QUOTA"] ?? "unlimited") == "unlimited" ||
+	($panel[$user]["DISK_QUOTA"] ?? "0") == "0"
 		? "∞"
 		: humanize_usage_size($panel[$user]["DISK_QUOTA"]) . " " . humanize_usage_measure($panel[$user]["DISK_QUOTA"]);
-$nx_bw_used = humanize_usage_size($panel[$user]["U_BANDWIDTH"]) . " " . humanize_usage_measure($panel[$user]["U_BANDWIDTH"]);
+$nx_bw_used = humanize_usage_size($nx_bw_raw) . " " . humanize_usage_measure($nx_bw_raw);
 $nx_bw_quota =
-	$panel[$user]["BANDWIDTH"] == "unlimited" || $panel[$user]["BANDWIDTH"] == "0"
+	$nx_admin_overview ||
+	($panel[$user]["BANDWIDTH"] ?? "unlimited") == "unlimited" ||
+	($panel[$user]["BANDWIDTH"] ?? "0") == "0"
 		? "∞"
 		: humanize_usage_size($panel[$user]["BANDWIDTH"]) . " " . humanize_usage_measure($panel[$user]["BANDWIDTH"]);
 
@@ -290,39 +411,34 @@ try {
 			<ul class="nx-nav-list main-menu-list">
 
 				<!-- 1. Users -->
-				<?php if ($_SESSION["userContext"] == "admin" && $_SESSION["look"] === "") { ?>
-					<?php if ($_SESSION["user"] !== "admin" && $_SESSION["POLICY_SYSTEM_HIDE_ADMIN"] === "yes") {
-						$user_count = $panel[$user]["U_USERS"] - 1;
-					} else {
-						$user_count = $panel[$user]["U_USERS"];
-					} ?>
+				<?php if ($nx_admin_overview) { ?>
 					<li class="nx-nav-item main-menu-item">
 						<a
-							class="nx-nav-link main-menu-item-link <?php if (in_array($TAB, ["USER", "LOG"])) { echo "active"; } ?>"
+							class="nx-nav-link main-menu-item-link <?php if ($TAB === "USER") { echo "active"; } ?>"
 							href="/list/user/"
-							title="<?= _("Users") ?>: <?= $user_count ?> · <?= _("Suspended") ?>: <?= $panel[$user]["SUSPENDED_USERS"] ?>"
-							<?= in_array($TAB, ["USER", "LOG"]) ? 'aria-current="page"' : "" ?>
+							title="<?= _("Users") ?>: <?= $nx_users_count ?> · <?= _("Suspended") ?>: <?= $nx_users_suspended ?>"
+							<?= $TAB === "USER" ? 'aria-current="page"' : "" ?>
 						>
 							<i class="fas fa-users nx-nav-icon"></i>
 							<span class="nx-nav-label main-menu-item-label"><?= _("Users") ?></span>
-							<span class="nx-nav-badge"><?= htmlspecialchars((string) $user_count) ?></span>
+							<span class="nx-nav-badge"><?= htmlspecialchars((string) $nx_users_count) ?></span>
 						</a>
 					</li>
 				<?php } ?>
 
 				<!-- 2. Web -->
 				<?php if (isset($_SESSION["WEB_SYSTEM"]) && !empty($_SESSION["WEB_SYSTEM"])) { ?>
-					<?php if ($panel[$user]["WEB_DOMAINS"] != "0") { ?>
+					<?php if ($nx_admin_overview || ($panel[$user]["WEB_DOMAINS"] ?? "0") != "0") { ?>
 						<li class="nx-nav-item main-menu-item">
 							<a
 								class="nx-nav-link main-menu-item-link <?php if ($TAB == "WEB") { echo "active"; } ?>"
 								href="/list/web/"
-								title="<?= _("Web Domains") ?>: <?= $panel[$user]["U_WEB_DOMAINS"] ?> / <?= $panel[$user]["WEB_DOMAINS"] == "unlimited" ? "∞" : $panel[$user]["WEB_DOMAINS"] ?>"
+								title="<?= _("Web Domains") ?>: <?= $nx_web_count ?><?= $nx_admin_overview ? "" : " / " . (($panel[$user]["WEB_DOMAINS"] ?? "") == "unlimited" ? "∞" : ($panel[$user]["WEB_DOMAINS"] ?? "0")) ?>"
 								<?= $TAB == "WEB" ? 'aria-current="page"' : "" ?>
 							>
 								<i class="fas fa-globe nx-nav-icon"></i>
 								<span class="nx-nav-label main-menu-item-label"><?= _("Web") ?></span>
-								<span class="nx-nav-badge"><?= $panel[$user]["U_WEB_DOMAINS"] ?></span>
+								<span class="nx-nav-badge"><?= htmlspecialchars((string) $nx_web_count) ?></span>
 							</a>
 						</li>
 					<?php } ?>
@@ -330,17 +446,17 @@ try {
 
 				<!-- 3. DNS -->
 				<?php if (isset($_SESSION["DNS_SYSTEM"]) && !empty($_SESSION["DNS_SYSTEM"]) && $_SESSION["DNS_SYSTEM"] !== "no") { ?>
-					<?php if ($panel[$user]["DNS_DOMAINS"] != "0") { ?>
+					<?php if ($nx_admin_overview || ($panel[$user]["DNS_DOMAINS"] ?? "0") != "0") { ?>
 						<li class="nx-nav-item main-menu-item">
 							<a
 								class="nx-nav-link main-menu-item-link <?php if ($TAB == "DNS") { echo "active"; } ?>"
 								href="/list/dns/"
-								title="<?= _("DNS") ?>: <?= $panel[$user]["U_DNS_DOMAINS"] ?> / <?= $panel[$user]["DNS_DOMAINS"] == "unlimited" ? "∞" : $panel[$user]["DNS_DOMAINS"] ?>"
+								title="<?= _("DNS") ?>: <?= $nx_dns_count ?><?= $nx_admin_overview ? "" : " / " . (($panel[$user]["DNS_DOMAINS"] ?? "") == "unlimited" ? "∞" : ($panel[$user]["DNS_DOMAINS"] ?? "0")) ?>"
 								<?= $TAB == "DNS" ? 'aria-current="page"' : "" ?>
 							>
 								<i class="fas fa-book-atlas nx-nav-icon"></i>
 								<span class="nx-nav-label main-menu-item-label"><?= _("DNS") ?></span>
-								<span class="nx-nav-badge"><?= $panel[$user]["U_DNS_DOMAINS"] ?></span>
+								<span class="nx-nav-badge"><?= htmlspecialchars((string) $nx_dns_count) ?></span>
 							</a>
 						</li>
 					<?php } ?>
@@ -348,17 +464,17 @@ try {
 
 				<!-- 4. Mail -->
 				<?php if (isset($_SESSION["MAIL_SYSTEM"]) && !empty($_SESSION["MAIL_SYSTEM"])) { ?>
-					<?php if ($panel[$user]["MAIL_DOMAINS"] != "0") { ?>
+					<?php if ($nx_admin_overview || ($panel[$user]["MAIL_DOMAINS"] ?? "0") != "0") { ?>
 						<li class="nx-nav-item main-menu-item">
 							<a
 								class="nx-nav-link main-menu-item-link <?php if ($TAB == "MAIL") { echo "active"; } ?>"
 								href="/list/mail/"
-								title="<?= _("Mail") ?>: <?= $panel[$user]["U_MAIL_DOMAINS"] ?> · <?= _("Accounts") ?>: <?= $panel[$user]["U_MAIL_ACCOUNTS"] ?>"
+								title="<?= _("Mail") ?>: <?= $nx_mail_count ?> · <?= _("Accounts") ?>: <?= $nx_mail_accounts_count ?>"
 								<?= $TAB == "MAIL" ? 'aria-current="page"' : "" ?>
 							>
 								<i class="fas fa-envelope nx-nav-icon"></i>
 								<span class="nx-nav-label main-menu-item-label"><?= _("Mail") ?></span>
-								<span class="nx-nav-badge"><?= $panel[$user]["U_MAIL_DOMAINS"] ?></span>
+								<span class="nx-nav-badge"><?= htmlspecialchars((string) $nx_mail_count) ?></span>
 							</a>
 						</li>
 					<?php } ?>
@@ -366,17 +482,17 @@ try {
 
 				<!-- 5. Databases -->
 				<?php if (isset($_SESSION["DB_SYSTEM"]) && !empty($_SESSION["DB_SYSTEM"])) { ?>
-					<?php if ($panel[$user]["DATABASES"] != "0") { ?>
+					<?php if ($nx_admin_overview || ($panel[$user]["DATABASES"] ?? "0") != "0") { ?>
 						<li class="nx-nav-item main-menu-item">
 							<a
 								class="nx-nav-link main-menu-item-link <?php if ($TAB == "DB") { echo "active"; } ?>"
 								href="/list/db/"
-								title="<?= _("Databases") ?>: <?= (int) $panel[$user]["U_DATABASES"] + $nx_db_extra ?>"
+								title="<?= _("Databases") ?>: <?= $nx_db_total ?>"
 								<?= $TAB == "DB" ? 'aria-current="page"' : "" ?>
 							>
 								<i class="fas fa-database nx-nav-icon"></i>
 								<span class="nx-nav-label main-menu-item-label"><?= _("Databases") ?></span>
-								<span class="nx-nav-badge"><?= (int) $panel[$user]["U_DATABASES"] + $nx_db_extra ?></span>
+								<span class="nx-nav-badge"><?= htmlspecialchars((string) $nx_db_total) ?></span>
 							</a>
 						</li>
 					<?php } ?>
@@ -384,17 +500,17 @@ try {
 
 				<!-- 6. Cron -->
 				<?php if (isset($_SESSION["CRON_SYSTEM"]) && !empty($_SESSION["CRON_SYSTEM"])) { ?>
-					<?php if ($panel[$user]["CRON_JOBS"] != "0") { ?>
+					<?php if ($nx_admin_overview || ($panel[$user]["CRON_JOBS"] ?? "0") != "0") { ?>
 						<li class="nx-nav-item main-menu-item">
 							<a
 								class="nx-nav-link main-menu-item-link <?php if ($TAB == "CRON") { echo "active"; } ?>"
 								href="/list/cron/"
-								title="<?= _("Cron Jobs") ?>: <?= $panel[$user]["U_CRON_JOBS"] ?>"
+								title="<?= _("Cron Jobs") ?>: <?= $nx_cron_count ?>"
 								<?= $TAB == "CRON" ? 'aria-current="page"' : "" ?>
 							>
 								<i class="fas fa-clock nx-nav-icon"></i>
 								<span class="nx-nav-label main-menu-item-label"><?= _("Cron") ?></span>
-								<span class="nx-nav-badge"><?= $panel[$user]["U_CRON_JOBS"] ?></span>
+								<span class="nx-nav-badge"><?= htmlspecialchars((string) $nx_cron_count) ?></span>
 							</a>
 						</li>
 					<?php } ?>
@@ -402,17 +518,17 @@ try {
 
 				<!-- 7. Backups -->
 				<?php if (isset($_SESSION["BACKUP_SYSTEM"]) && !empty($_SESSION["BACKUP_SYSTEM"])) { ?>
-					<?php if ($panel[$user]["BACKUPS"] != "0" || $panel[$user]["U_BACKUPS"] != "0" || $panel[$user]["BACKUPS_INCREMENTAL"] == "yes") { ?>
+					<?php if ($nx_admin_overview || ($panel[$user]["BACKUPS"] ?? "0") != "0" || ($panel[$user]["U_BACKUPS"] ?? "0") != "0" || ($panel[$user]["BACKUPS_INCREMENTAL"] ?? "no") == "yes") { ?>
 						<li class="nx-nav-item main-menu-item">
 							<a
 								class="nx-nav-link main-menu-item-link <?php if ($TAB == "BACKUP") { echo "active"; } ?>"
 								href="/list/backup/"
-								title="<?= _("Backups") ?>: <?= $panel[$user]["U_BACKUPS"] ?> / <?= $panel[$user]["BACKUPS"] == "unlimited" ? "∞" : $panel[$user]["BACKUPS"] ?>"
+								title="<?= _("Backups") ?>: <?= $nx_backup_count ?><?= $nx_admin_overview ? "" : " / " . (($panel[$user]["BACKUPS"] ?? "") == "unlimited" ? "∞" : ($panel[$user]["BACKUPS"] ?? "0")) ?>"
 								<?= $TAB == "BACKUP" ? 'aria-current="page"' : "" ?>
 							>
 								<i class="fas fa-box-archive nx-nav-icon"></i>
 								<span class="nx-nav-label main-menu-item-label"><?= _("Backups") ?></span>
-								<span class="nx-nav-badge"><?= $panel[$user]["U_BACKUPS"] ?><?= $panel[$user]["BACKUPS"] == "unlimited" ? "" : "/" . $panel[$user]["BACKUPS"] ?></span>
+								<span class="nx-nav-badge"><?= htmlspecialchars((string) $nx_backup_count) ?><?= $nx_admin_overview || ($panel[$user]["BACKUPS"] ?? "") == "unlimited" ? "" : "/" . htmlspecialchars((string) ($panel[$user]["BACKUPS"] ?? "0")) ?></span>
 							</a>
 						</li>
 					<?php } ?>
@@ -428,7 +544,7 @@ try {
 
 				<!-- File Manager -->
 				<?php if (isset($_SESSION["FILE_MANAGER"]) && !empty($_SESSION["FILE_MANAGER"]) && $_SESSION["FILE_MANAGER"] == "true") { ?>
-					<?php if (!($_SESSION["userContext"] === "admin" && $_SESSION["look"] === "admin" && $_SESSION["POLICY_SYSTEM_PROTECTED_ADMIN"] == "yes")) { ?>
+					<?php if (!$nx_protected_admin_look) { ?>
 						<li class="nx-nav-item">
 							<a class="nx-nav-link <?php if ($TAB == "FM") { echo "active"; } ?>" href="/fm/" title="<?= _("File manager") ?>" <?= $TAB == "FM" ? 'aria-current="page"' : "" ?>>
 								<i class="fas fa-folder-open nx-nav-icon"></i>
@@ -440,7 +556,7 @@ try {
 
 				<!-- Web Terminal -->
 				<?php if (isset($_SESSION["WEB_TERMINAL"]) && !empty($_SESSION["WEB_TERMINAL"]) && $_SESSION["WEB_TERMINAL"] == "true") { ?>
-					<?php if (!($_SESSION["userContext"] === "admin" && $_SESSION["look"] === "admin" && $_SESSION["POLICY_SYSTEM_PROTECTED_ADMIN"] == "yes") && ($_SESSION["login_shell"] ?? "") != "nologin") { ?>
+					<?php if (!$nx_protected_admin_look && ($_SESSION["login_shell"] ?? "") != "nologin" && empty($_SESSION["NEXVIA_READ_ONLY"])) { ?>
 						<li class="nx-nav-item">
 							<a class="nx-nav-link <?php if ($TAB == "TERMINAL") { echo "active"; } ?>" href="/list/terminal/" title="<?= _("Web terminal") ?>" <?= $TAB == "TERMINAL" ? 'aria-current="page"' : "" ?>>
 								<i class="fas fa-terminal nx-nav-icon"></i>
@@ -458,8 +574,8 @@ try {
 					</a>
 				</li>
 
-				<!-- Demo Sites (admin only) -->
-				<?php if ($nx_is_admin) { ?>
+				<!-- Demo Sites (admin overview only) -->
+				<?php if ($nx_admin_overview) { ?>
 					<li class="nx-nav-item">
 						<a class="nx-nav-link <?php if ($TAB == "DEMO") { echo "active"; } ?>" href="/list/demo/" title="<?= $nx_tr("Demo Sites", "Demo Siteler") ?>" <?= $TAB == "DEMO" ? 'aria-current="page"' : "" ?>>
 							<i class="fas fa-flask nx-nav-icon"></i>
@@ -476,26 +592,28 @@ try {
 					</a>
 				</li>
 
-				<?php if ($_SESSION["userContext"] === "admin" && ($_SESSION["look"] !== "" && $user == "admin")) { ?>
+				<?php if (!$nx_protected_admin_look) { ?>
 					<li class="nx-nav-item">
-						<a class="nx-nav-link <?php if ($TAB == "LOG") { echo "active"; } ?>" href="/list/log/" title="<?= _("Logs") ?>" <?= $TAB == "LOG" ? 'aria-current="page"' : "" ?>>
+						<a class="nx-nav-link <?php if ($TAB == "LOG" && strpos($nx_uri, "/list/logs") !== 0) { echo "active"; } ?>" href="/list/log/" title="<?= _("Logs") ?>" <?= ($TAB == "LOG" && strpos($nx_uri, "/list/logs") !== 0) ? 'aria-current="page"' : "" ?>>
 							<i class="fas fa-clock-rotate-left nx-nav-icon"></i>
 							<span class="nx-nav-label"><?= _("Logs") ?></span>
 						</a>
 					</li>
-					<li class="nx-nav-item">
-						<a class="nx-nav-link" href="/list/logs/" title="<?= $nx_tr("Live Stream Logs", "Canlı Günlük Akışı") ?>">
-							<i class="fas fa-wave-square nx-nav-icon"></i>
-							<span class="nx-nav-label"><?= $nx_tr("Live Logs", "Canlı Loglar") ?></span>
-						</a>
-					</li>
+					<?php if (isset($_SESSION["WEB_SYSTEM"]) && !empty($_SESSION["WEB_SYSTEM"]) && ($nx_admin_overview || ($panel[$user]["WEB_DOMAINS"] ?? "0") != "0")) { ?>
+						<li class="nx-nav-item">
+							<a class="nx-nav-link <?php if (strpos($nx_uri, "/list/logs") === 0) { echo "active"; } ?>" href="/list/logs/" title="<?= $nx_tr("Live Stream Logs", "Canlı Günlük Akışı") ?>" <?= strpos($nx_uri, "/list/logs") === 0 ? 'aria-current="page"' : "" ?>>
+								<i class="fas fa-wave-square nx-nav-icon"></i>
+								<span class="nx-nav-label"><?= $nx_tr("Live Logs", "Canlı Loglar") ?></span>
+							</a>
+						</li>
+					<?php } ?>
 				<?php } ?>
 
 			</ul>
 		</div>
 
-		<!-- Group 3: Infrastructure (Admin Only) -->
-		<?php if ($nx_is_admin) { ?>
+		<!-- Group 3: Infrastructure (Admin Overview Only) -->
+		<?php if ($nx_admin_overview) { ?>
 			<div class="nx-nav-group" data-group-label="<?= $nx_tr("Infrastructure", "Altyapı") ?>">
 				<div class="nx-nav-group-title"><?= $nx_tr("Infrastructure", "Altyapı") ?></div>
 				<ul class="nx-nav-list">
@@ -630,7 +748,7 @@ try {
 					<span class="nx-user-avatar"><?= tohtml($nx_user_initial) ?></span>
 					<span class="nx-user-meta">
 						<span class="nx-user-name"><?= htmlspecialchars((string) $user) ?></span>
-						<span class="nx-user-role"><?= $nx_is_impersonating ? $nx_tr("Viewing as", "Görüntülenen") : "Admin" ?></span>
+						<span class="nx-user-role"><?= $nx_is_impersonating ? $nx_tr("Viewing as", "Görüntülenen") : ($nx_is_admin ? "Admin" : $nx_tr("Read-only", "Salt okunur")) ?></span>
 					</span>
 				</div>
 			<?php } ?>

@@ -344,18 +344,20 @@ if ($first_pgsql_db && !empty($v_pga_sso_key) && !ipUsed()) {
 									<span class="u-hide-desktop"><?= tohtml( _("Download Database")) ?></span>
 								</a>
 							</li>
-							<li class="units-table-row-action shortcut-s" data-key-action="js">
-								<a
-									class="units-table-row-action-link data-controls js-confirm-action"
-									href="/<?= tohtml($spnd_action) ?>/db/?<?= tohtml(http_build_query(["database" => $key, "user" => ($value["_owner"] ?? ""), "token" => $_SESSION["token"]])) ?>"
-									title="<?= tohtml($spnd_action_title) ?>"
-									data-confirm-title="<?= tohtml($spnd_action_title) ?>"
-									data-confirm-message="<?= tohtml(sprintf($spnd_confirmation, $key)) ?>"
-								>
-									<i class="fas <?= tohtml($spnd_icon) ?> <?= tohtml($spnd_icon_class) ?>"></i>
-									<span class="u-hide-desktop"><?= tohtml($spnd_action_title) ?></span>
-								</a>
-							</li>
+							<?php if (($_SESSION["userContext"] ?? "") === "admin") { ?>
+								<li class="units-table-row-action shortcut-s" data-key-action="js">
+									<a
+										class="units-table-row-action-link data-controls js-confirm-action"
+										href="/<?= tohtml($spnd_action) ?>/db/?<?= tohtml(http_build_query(["database" => $key, "user" => ($value["_owner"] ?? ""), "token" => $_SESSION["token"]])) ?>"
+										title="<?= tohtml($spnd_action_title) ?>"
+										data-confirm-title="<?= tohtml($spnd_action_title) ?>"
+										data-confirm-message="<?= tohtml(sprintf($spnd_confirmation, $key)) ?>"
+									>
+										<i class="fas <?= tohtml($spnd_icon) ?> <?= tohtml($spnd_icon_class) ?>"></i>
+										<span class="u-hide-desktop"><?= tohtml($spnd_action_title) ?></span>
+									</a>
+								</li>
+							<?php } ?>
 							<li class="units-table-row-action shortcut-delete" data-key-action="js">
 								<a
 									class="units-table-row-action-link data-controls js-confirm-action"

@@ -42,8 +42,10 @@
 							<option value=""><?= tohtml( _("Apply to selected")) ?></option>
 							<?php if ($panel[$user_plain]['CRON_REPORTS'] == 'yes') echo '<option value="delete-cron-reports">' . _('Disable Notifications') . '</option>'; ?>
 							<?php if ($panel[$user_plain]['CRON_REPORTS'] == 'no') echo '<option value="add-cron-reports">' . _('Enable Notifications') . '</option>'; ?>
-							<option value="suspend"><?= tohtml( _("Suspend")) ?></option>
-							<option value="unsuspend"><?= tohtml( _("Unsuspend")) ?></option>
+							<?php if ($_SESSION["userContext"] === "admin") { ?>
+								<option value="suspend"><?= tohtml( _("Suspend")) ?></option>
+								<option value="unsuspend"><?= tohtml( _("Unsuspend")) ?></option>
+							<?php } ?>
 							<option value="delete"><?= tohtml( _("Delete")) ?></option>
 						</select>
 						<button type="submit" class="toolbar-input-submit" title="<?= tohtml( _("Apply to selected")) ?>">
@@ -140,18 +142,20 @@
 									</a>
 								</li>
 							<?php } ?>
-							<li class="units-table-row-action shortcut-s" data-key-action="js">
-								<a
-									class="units-table-row-action-link data-controls js-confirm-action"
-									href="/<?= tohtml($spnd_action) ?>/cron/?<?= tohtml(http_build_query(["job" => $data[$key]["JOB"], "user" => ($value["_owner"] ?? ""), "token" => $_SESSION["token"]])) ?>"
-									title="<?= tohtml($spnd_action_title) ?>"
-									data-confirm-title="<?= tohtml($spnd_action_title) ?>"
-									data-confirm-message="<?= tohtml(sprintf($spnd_confirmation, $key)) ?>"
-								>
-									<i class="fas <?= tohtml($spnd_icon) ?> <?= tohtml($spnd_icon_class) ?>"></i>
-									<span class="u-hide-desktop"><?= tohtml($spnd_action_title) ?></span>
-								</a>
-							</li>
+							<?php if (($_SESSION["userContext"] ?? "") === "admin") { ?>
+								<li class="units-table-row-action shortcut-s" data-key-action="js">
+									<a
+										class="units-table-row-action-link data-controls js-confirm-action"
+										href="/<?= tohtml($spnd_action) ?>/cron/?<?= tohtml(http_build_query(["job" => $data[$key]["JOB"], "user" => ($value["_owner"] ?? ""), "token" => $_SESSION["token"]])) ?>"
+										title="<?= tohtml($spnd_action_title) ?>"
+										data-confirm-title="<?= tohtml($spnd_action_title) ?>"
+										data-confirm-message="<?= tohtml(sprintf($spnd_confirmation, $key)) ?>"
+									>
+										<i class="fas <?= tohtml($spnd_icon) ?> <?= tohtml($spnd_icon_class) ?>"></i>
+										<span class="u-hide-desktop"><?= tohtml($spnd_action_title) ?></span>
+									</a>
+								</li>
+							<?php } ?>
 							<li class="units-table-row-action shortcut-delete" data-key-action="js">
 								<a
 									class="units-table-row-action-link data-controls js-confirm-action"

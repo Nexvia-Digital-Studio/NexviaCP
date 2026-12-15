@@ -115,17 +115,63 @@ $v_date = $data[$v_username]["DATE"];
 
 // Package limits and current usage (for the package limits card)
 $v_limits = [
-	["label" => _("Web Domains"), "used" => $data[$v_username]["U_WEB_DOMAINS"], "max" => $data[$v_username]["WEB_DOMAINS"]],
-	["label" => _("Web Aliases"), "used" => $data[$v_username]["U_WEB_ALIASES"], "max" => $data[$v_username]["WEB_ALIASES"]],
-	["label" => _("DNS Zones"), "used" => $data[$v_username]["U_DNS_DOMAINS"], "max" => $data[$v_username]["DNS_DOMAINS"]],
-	["label" => _("DNS Records"), "used" => $data[$v_username]["U_DNS_RECORDS"], "max" => $data[$v_username]["DNS_RECORDS"]],
-	["label" => _("Mail Domains"), "used" => $data[$v_username]["U_MAIL_DOMAINS"], "max" => $data[$v_username]["MAIL_DOMAINS"]],
-	["label" => _("Mail Accounts"), "used" => $data[$v_username]["U_MAIL_ACCOUNTS"], "max" => $data[$v_username]["MAIL_ACCOUNTS"]],
-	["label" => _("Databases"), "used" => $data[$v_username]["U_DATABASES"], "max" => $data[$v_username]["DATABASES"]],
-	["label" => _("Cron Jobs"), "used" => $data[$v_username]["U_CRON_JOBS"], "max" => $data[$v_username]["CRON_JOBS"]],
-	["label" => _("Backups"), "used" => $data[$v_username]["U_BACKUPS"], "max" => $data[$v_username]["BACKUPS"]],
-	["label" => _("Quota"), "used" => $data[$v_username]["U_DISK"], "max" => $data[$v_username]["DISK_QUOTA"], "unit" => "mb"],
-	["label" => _("Bandwidth"), "used" => $data[$v_username]["U_BANDWIDTH"], "max" => $data[$v_username]["BANDWIDTH"], "unit" => "mb"],
+	[
+		"label" => _("Web Domains"),
+		"used" => $data[$v_username]["U_WEB_DOMAINS"],
+		"max" => $data[$v_username]["WEB_DOMAINS"],
+	],
+	[
+		"label" => _("Web Aliases"),
+		"used" => $data[$v_username]["U_WEB_ALIASES"],
+		"max" => $data[$v_username]["WEB_ALIASES"],
+	],
+	[
+		"label" => _("DNS Zones"),
+		"used" => $data[$v_username]["U_DNS_DOMAINS"],
+		"max" => $data[$v_username]["DNS_DOMAINS"],
+	],
+	[
+		"label" => _("DNS Records"),
+		"used" => $data[$v_username]["U_DNS_RECORDS"],
+		"max" => $data[$v_username]["DNS_RECORDS"],
+	],
+	[
+		"label" => _("Mail Domains"),
+		"used" => $data[$v_username]["U_MAIL_DOMAINS"],
+		"max" => $data[$v_username]["MAIL_DOMAINS"],
+	],
+	[
+		"label" => _("Mail Accounts"),
+		"used" => $data[$v_username]["U_MAIL_ACCOUNTS"],
+		"max" => $data[$v_username]["MAIL_ACCOUNTS"],
+	],
+	[
+		"label" => _("Databases"),
+		"used" => $data[$v_username]["U_DATABASES"],
+		"max" => $data[$v_username]["DATABASES"],
+	],
+	[
+		"label" => _("Cron Jobs"),
+		"used" => $data[$v_username]["U_CRON_JOBS"],
+		"max" => $data[$v_username]["CRON_JOBS"],
+	],
+	[
+		"label" => _("Backups"),
+		"used" => $data[$v_username]["U_BACKUPS"],
+		"max" => $data[$v_username]["BACKUPS"],
+	],
+	[
+		"label" => _("Quota"),
+		"used" => $data[$v_username]["U_DISK"],
+		"max" => $data[$v_username]["DISK_QUOTA"],
+		"unit" => "mb",
+	],
+	[
+		"label" => _("Bandwidth"),
+		"used" => $data[$v_username]["U_BANDWIDTH"],
+		"max" => $data[$v_username]["BANDWIDTH"],
+		"unit" => "mb",
+	],
 ];
 foreach ($v_limits as $key => $limit) {
 	if (empty($limit["used"])) {
@@ -260,7 +306,7 @@ if (!empty($_POST["save"])) {
 	}
 
 	// Update Control Panel login disabled status (admin only)
-	if (empty($_SESSION["error_msg"])) {
+	if ($_SESSION["userContext"] === "admin" && empty($_SESSION["error_msg"])) {
 		if (empty($_POST["v_login_disabled"])) {
 			$_POST["v_login_disabled"] = "";
 		}

@@ -10,9 +10,19 @@ if (empty($_SESSION["DNS_SYSTEM"]) || $_SESSION["DNS_SYSTEM"] === "no") {
 	exit();
 }
 
+// Admin overview: target user comes from the link (?user=...) so an
+// administrator can open DNS records/DNSSEC of any account directly.
+if (($_SESSION["userContext"] ?? "") === "admin" && !empty($_GET["user"])) {
+	$user = quoteshellarg($_GET["user"]);
+}
+
 if (empty($_GET["domain"])) {
-	exec(HESTIA_CMD . "v-list-dns-domains " . $user . " 'json'", $output, $return_var);
-	$data = json_decode(implode("", $output), true);
+	if (is_admin_overview()) {
+		$data = list_records_for_all_users("v-list-dns-domains");
+	} else {
+		exec(HESTIA_CMD . "v-list-dns-domains " . $user . " 'json'", $output, $return_var);
+		$data = json_decode(implode("", $output), true) ?: [];
+	}
 	if ($_SESSION["userSortOrder"] == "name") {
 		ksort($data);
 	} else {
@@ -96,7 +106,7 @@ if (empty($_GET["domain"])) {
 		$output,
 		$return_var,
 	);
-	$data = json_decode(implode("", $output), true);
+	$data = json_decode(implode("", $output), true) ?: [];
 	if ($_SESSION["userSortOrder"] == "name") {
 		ksort($data);
 	} else {

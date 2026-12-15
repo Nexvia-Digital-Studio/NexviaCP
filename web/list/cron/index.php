@@ -9,7 +9,7 @@ if (is_admin_overview()) {
 	$data = list_records_for_all_users("v-list-cron-jobs", true);
 } else {
 	exec(HESTIA_CMD . "v-list-cron-jobs $user json", $output, $return_var);
-	$data = json_decode(implode("", $output), true);
+	$data = json_decode(implode("", $output), true) ?: [];
 }
 if ($_SESSION["userSortOrder"] == "name") {
 	ksort($data);

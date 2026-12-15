@@ -15,7 +15,7 @@ if (empty($_GET["domain"])) {
 }
 
 // Edit as someone else?
-if ($_SESSION["user"] == "admin" && !empty($_GET["user"])) {
+if (($_SESSION["userContext"] ?? "") === "admin" && !empty($_GET["user"])) {
 	$user = quoteshellarg($_GET["user"]);
 }
 

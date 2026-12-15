@@ -148,6 +148,10 @@ $dist_config["services"]["Filegator\Services\Storage\Filesystem"]["config"][
 		echo '<meta http-equiv="refresh" content="0; url=/">';
 		exit();
 	}
+	if (($_SESSION["FILE_MANAGER"] ?? "") !== "true") {
+		header("Location: /list/web/");
+		exit();
+	}
 	if (!empty($_SESSION["INACTIVE_SESSION_TIMEOUT"])) {
 		if ($_SESSION["INACTIVE_SESSION_TIMEOUT"] * 60 + $_SESSION["LAST_ACTIVITY"] < time()) {
 			$v_user = quoteshellarg($_SESSION["user"]);
@@ -182,6 +186,7 @@ $dist_config["services"]["Filegator\Services\Storage\Filesystem"]["config"][
 			$_SESSION["POLICY_SYSTEM_PROTECTED_ADMIN"] == "yes"
 		) {
 			header("Location: /");
+			exit();
 		}
 	}
 	# Create filemanager sftp key if missing and trash it after 30 min
@@ -209,7 +214,12 @@ $dist_config["services"]["Filegator\Services\Storage\Filesystem"]["config"][
 		}
 	}
 
-	if ($v_user === "admin" || (isset($_SESSION["userContext"]) && $_SESSION["userContext"] === "admin" && (empty($_SESSION["look"]) || $_SESSION["look"] === "admin"))) {
+	if (
+		$v_user === "admin" ||
+		(isset($_SESSION["userContext"]) &&
+			$_SESSION["userContext"] === "admin" &&
+			(empty($_SESSION["look"]) || $_SESSION["look"] === "admin"))
+	) {
 		$root = "/home/" . $v_user;
 	} else {
 		// All customer accounts (e.g. guvende) are jailed directly into /home/USER/web
@@ -232,10 +242,14 @@ $dist_config["services"]["Filegator\Services\Archiver\ArchiverInterface"] = [
 	"config" => [],
 ];
 
+$fm_permissions = !empty($_SESSION["NEXVIA_READ_ONLY"])
+	? ["read", "download"]
+	: ["read", "write", "upload", "download", "batchdownload", "zip", "chmod"];
+
 $dist_config["services"]["Filegator\Services\Auth\AuthInterface"] = [
 	"handler" => "\Filegator\Services\Auth\Adapters\HestiaAuth",
 	"config" => [
-		"permissions" => ["read", "write", "upload", "download", "batchdownload", "zip", "chmod"],
+		"permissions" => $fm_permissions,
 		"private_repos" => false,
 	],
 ];

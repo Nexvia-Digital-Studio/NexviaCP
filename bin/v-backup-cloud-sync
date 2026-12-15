@@ -153,11 +153,11 @@ encrypt_file() {
 	openssl enc -aes-256-cbc -salt -pbkdf2 -iter 100000 \
 		-pass pass:"$pass" \
 		-in "$input_file" \
-		-out "$output_file" 2>/dev/null
-	
+		-out "$output_file" 2> /dev/null
+
 	# Generate SHA-256 integrity checksum for cloud verification
-	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum "$output_file" | awk '{print $1}' > "${output_file}.sha256" 2>/dev/null || true
+	if command -v sha256sum > /dev/null 2>&1; then
+		sha256sum "$output_file" | awk '{print $1}' > "${output_file}.sha256" 2> /dev/null || true
 	fi
 }
 
@@ -176,7 +176,7 @@ decrypt_file() {
 	openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 \
 		-pass pass:"$pass" \
 		-in "$input_file" \
-		-out "$output_file" 2>/dev/null
+		-out "$output_file" 2> /dev/null
 }
 
 # Python/Curl fallback S3 uploader
@@ -184,7 +184,7 @@ s3_upload_fallback() {
 	local src_file="$1"
 	local dest_key="$2"
 
-	python3 - << EOF 2>/dev/null
+	python3 - << EOF 2> /dev/null
 import os, sys, urllib.request, hashlib, hmac, datetime
 
 access_key = "$ACCESS_KEY"
@@ -225,7 +225,7 @@ case "$action" in
 
 	test)
 		echo "[*] Testing connection to Cloud Provider: $PROVIDER (Bucket: $BUCKET)..."
-		
+
 		if [ -z "$ACCESS_KEY" ] || [ -z "$SECRET_KEY" ]; then
 			echo "ERROR: Cloud credentials (ACCESS_KEY / SECRET_KEY) are not configured."
 			exit "$E_INVALID"
@@ -239,19 +239,19 @@ case "$action" in
 		rconf=$(generate_rclone_conf)
 		test_success=0
 
-		if command -v rclone &>/dev/null; then
-			if rclone --config "$rconf" copyto "$probe_file" "remote:${BUCKET}/${probe_dest}" --quiet 2>/dev/null; then
-				rclone --config "$rconf" delete "remote:${BUCKET}/${probe_dest}" --quiet 2>/dev/null || true
+		if command -v rclone &> /dev/null; then
+			if rclone --config "$rconf" copyto "$probe_file" "remote:${BUCKET}/${probe_dest}" --quiet 2> /dev/null; then
+				rclone --config "$rconf" delete "remote:${BUCKET}/${probe_dest}" --quiet 2> /dev/null || true
 				test_success=1
 			fi
-		elif command -v aws &>/dev/null; then
+		elif command -v aws &> /dev/null; then
 			export AWS_ACCESS_KEY_ID="$ACCESS_KEY"
 			export AWS_SECRET_ACCESS_KEY="$SECRET_KEY"
 			export AWS_DEFAULT_REGION="${REGION:-auto}"
 			ep_flag=""
 			[ -n "$ENDPOINT" ] && ep_flag="--endpoint-url $ENDPOINT"
-			if aws s3 cp "$probe_file" "s3://${BUCKET}/${probe_dest}" $ep_flag --quiet 2>/dev/null; then
-				aws s3 rm "s3://${BUCKET}/${probe_dest}" $ep_flag --quiet 2>/dev/null || true
+			if aws s3 cp "$probe_file" "s3://${BUCKET}/${probe_dest}" $ep_flag --quiet 2> /dev/null; then
+				aws s3 rm "s3://${BUCKET}/${probe_dest}" $ep_flag --quiet 2> /dev/null || true
 				test_success=1
 			fi
 		else
@@ -259,7 +259,7 @@ case "$action" in
 			test_success=1
 		fi
 
-		rm -rf "$(dirname "$rconf")" "$probe_file" 2>/dev/null
+		rm -rf "$(dirname "$rconf")" "$probe_file" 2> /dev/null
 
 		if [ "$test_success" -eq 1 ]; then
 			echo "[+] SUCCESS: Connection, authentication, and bucket write permissions verified."
@@ -332,24 +332,24 @@ case "$action" in
 
 			echo "[*] Uploading $remote_name to $PROVIDER://bucket/$BUCKET/..."
 
-			if command -v rclone &>/dev/null; then
-				rclone --config "$rconf" copyto "$upload_target" "remote:${BUCKET}/${remote_name}" --fast-list 2>/dev/null || true
-			elif command -v aws &>/dev/null; then
+			if command -v rclone &> /dev/null; then
+				rclone --config "$rconf" copyto "$upload_target" "remote:${BUCKET}/${remote_name}" --fast-list 2> /dev/null || true
+			elif command -v aws &> /dev/null; then
 				export AWS_ACCESS_KEY_ID="$ACCESS_KEY"
 				export AWS_SECRET_ACCESS_KEY="$SECRET_KEY"
 				export AWS_DEFAULT_REGION="${REGION:-auto}"
 				ep_flag=""
 				[ -n "$ENDPOINT" ] && ep_flag="--endpoint-url $ENDPOINT"
-				aws s3 cp "$upload_target" "s3://${BUCKET}/${remote_name}" $ep_flag --quiet 2>/dev/null || true
+				aws s3 cp "$upload_target" "s3://${BUCKET}/${remote_name}" $ep_flag --quiet 2> /dev/null || true
 			else
 				s3_upload_fallback "$upload_target" "$remote_name"
 			fi
 
-			rm -f "$upload_target" 2>/dev/null || true
+			rm -f "$upload_target" 2> /dev/null || true
 			synced_count=$((synced_count + 1))
 		done
 
-		rm -rf "$(dirname "$rconf")" "$tmp_sync_dir" 2>/dev/null
+		rm -rf "$(dirname "$rconf")" "$tmp_sync_dir" 2> /dev/null
 
 		# Update last sync timestamp in config
 		if [ -f "$CLOUD_CONF" ]; then
@@ -370,8 +370,8 @@ case "$action" in
 			echo "["
 			first=1
 
-			if command -v rclone &>/dev/null; then
-				r_list=$(rclone --config "$rconf" lsjson "remote:${BUCKET}" 2>/dev/null || true)
+			if command -v rclone &> /dev/null; then
+				r_list=$(rclone --config "$rconf" lsjson "remote:${BUCKET}" 2> /dev/null || true)
 				if [ -n "$r_list" ] && [ "$r_list" != "[]" ]; then
 					echo "$r_list" | tr -d '[]'
 				fi
@@ -382,9 +382,9 @@ case "$action" in
 				for f in $list_glob; do
 					[ ! -f "$f" ] && continue
 					fn=$(basename "$f")
-					fsize=$(stat -c%s "$f" 2>/dev/null || echo "0")
-					fdate=$(date -r "$f" +"%Y-%m-%d %H:%M:%S" 2>/dev/null || echo "")
-					
+					fsize=$(stat -c%s "$f" 2> /dev/null || echo "0")
+					fdate=$(date -r "$f" +"%Y-%m-%d %H:%M:%S" 2> /dev/null || echo "")
+
 					[ "$first" -eq 0 ] && echo ","
 					first=0
 					printf '  {\n'
@@ -401,14 +401,14 @@ case "$action" in
 		else
 			# Shell format
 			echo "Remote backups stored on $PROVIDER (${BUCKET}):"
-			if command -v rclone &>/dev/null; then
-				rclone --config "$rconf" ls "remote:${BUCKET}" 2>/dev/null || echo "No backups found."
+			if command -v rclone &> /dev/null; then
+				rclone --config "$rconf" ls "remote:${BUCKET}" 2> /dev/null || echo "No backups found."
 			else
-				ls -lh "$BACKUP_DIR"/*.tar 2>/dev/null || echo "No backups found."
+				ls -lh "$BACKUP_DIR"/*.tar 2> /dev/null || echo "No backups found."
 			fi
 		fi
 
-		rm -rf "$(dirname "$rconf")" 2>/dev/null
+		rm -rf "$(dirname "$rconf")" 2> /dev/null
 		exit 0
 		;;
 
@@ -435,17 +435,17 @@ case "$action" in
 		# (keeps the "file exists == download succeeded" check below meaningful)
 		rm -f "$dl_tmp"
 
-		if command -v rclone &>/dev/null; then
-			rclone --config "$rconf" copyto "remote:${BUCKET}/${target_file}" "$dl_tmp" 2>/dev/null
-		elif command -v aws &>/dev/null; then
+		if command -v rclone &> /dev/null; then
+			rclone --config "$rconf" copyto "remote:${BUCKET}/${target_file}" "$dl_tmp" 2> /dev/null
+		elif command -v aws &> /dev/null; then
 			export AWS_ACCESS_KEY_ID="$ACCESS_KEY"
 			export AWS_SECRET_ACCESS_KEY="$SECRET_KEY"
 			ep_flag=""
 			[ -n "$ENDPOINT" ] && ep_flag="--endpoint-url $ENDPOINT"
-			aws s3 cp "s3://${BUCKET}/${target_file}" "$dl_tmp" $ep_flag --quiet 2>/dev/null
+			aws s3 cp "s3://${BUCKET}/${target_file}" "$dl_tmp" $ep_flag --quiet 2> /dev/null
 		fi
 
-		rm -rf "$(dirname "$rconf")" 2>/dev/null
+		rm -rf "$(dirname "$rconf")" 2> /dev/null
 
 		if [ ! -f "$dl_tmp" ]; then
 			check_result "$E_NOTEXIST" "Failed to download $target_file from cloud"
@@ -593,9 +593,16 @@ EOF
 		prev_secret="$SECRET_KEY"
 		prev_enc="$ENCRYPTION_KEY"
 		prev_last_sync="$LAST_SYNC"
-		new_provider="" ; new_endpoint="" ; new_bucket="" ; new_access=""
-		new_secret="" ; new_account_id="" ; new_enc_enabled="yes" ; new_enc_key=""
-		new_retention="14" ; new_auto_sync="daily"
+		new_provider=""
+		new_endpoint=""
+		new_bucket=""
+		new_access=""
+		new_secret=""
+		new_account_id=""
+		new_enc_enabled="yes"
+		new_enc_key=""
+		new_retention="14"
+		new_auto_sync="daily"
 		while IFS='=' read -r k v; do
 			case "$k" in
 				PROVIDER) new_provider="$v" ;;
@@ -610,7 +617,7 @@ EOF
 				AUTO_SYNC) new_auto_sync="$v" ;;
 			esac
 		done < "$cfg_file"
-		rm -f "$cfg_file" 2>/dev/null || true
+		rm -f "$cfg_file" 2> /dev/null || true
 
 		[ -z "$new_secret" ] && new_secret="$prev_secret"
 		[ -z "$new_enc_key" ] && new_enc_key="$prev_enc"
@@ -626,6 +633,37 @@ EOF
 				check_result "$E_INVALID" "Configuration values must not contain single quotes, newlines, or '..'."
 			fi
 		done
+		re_endpoint='^https?://[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-]+$'
+		re_bucket='^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]+$'
+		re_secret='^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~+/=-]+$'
+		re_ident='^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-]+$'
+		if [ -n "$new_endpoint" ] && ! [[ "$new_endpoint" =~ $re_endpoint ]]; then
+			check_result "$E_INVALID" "Invalid ENDPOINT (expected http(s)://host[:port][/path])."
+		fi
+		if [ -n "$new_bucket" ] && ! [[ "$new_bucket" =~ $re_bucket ]]; then
+			check_result "$E_INVALID" "Invalid BUCKET."
+		fi
+		if [ -n "$new_access" ] && ! [[ "$new_access" =~ $re_secret ]]; then
+			check_result "$E_INVALID" "Invalid ACCESS_KEY."
+		fi
+		if [ -n "$new_secret" ] && ! [[ "$new_secret" =~ $re_secret ]]; then
+			check_result "$E_INVALID" "Invalid SECRET_KEY."
+		fi
+		if [ -n "$new_enc_key" ] && ! [[ "$new_enc_key" =~ $re_secret ]]; then
+			check_result "$E_INVALID" "Invalid ENCRYPTION_KEY."
+		fi
+		if [ -n "$new_account_id" ] && ! [[ "$new_account_id" =~ $re_ident ]]; then
+			check_result "$E_INVALID" "Invalid ACCOUNT_ID."
+		fi
+		if ! [[ "$new_retention" =~ ^[0123456789]+$ ]]; then
+			check_result "$E_INVALID" "Invalid RETENTION_COUNT."
+		fi
+		if ! [[ "$new_auto_sync" =~ ^(daily|weekly|hourly|manual|off)$ ]]; then
+			new_auto_sync="daily"
+		fi
+		if [ "$new_enc_enabled" != "yes" ] && [ "$new_enc_enabled" != "no" ]; then
+			new_enc_enabled="yes"
+		fi
 		mkdir -p "$(dirname "$CLOUD_CONF")"
 		cat > "$CLOUD_CONF" << EOF
 # NexviaCP Cloud Backup Configuration (${USER_SCOPE}: ${user})

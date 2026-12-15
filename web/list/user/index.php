@@ -18,7 +18,7 @@ if (!empty($_SESSION["look"])) {
 	exit();
 }
 
-$is_tr = (($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr");
+$is_tr = ($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr";
 
 // Helper: Validate username format strictly
 function nx_is_valid_username(string $u): bool {
@@ -103,7 +103,12 @@ if (($_GET["ajax"] ?? "") === "user_overview" && ($_SESSION["userContext"] ?? ""
 				"suspended" => ($mval["SUSPENDED"] ?? "no") === "yes",
 			];
 			exec(
-				HESTIA_CMD . "v-list-mail-accounts " . $q_target . " " . quoteshellarg($mdom) . " json 2>/dev/null",
+				HESTIA_CMD .
+					"v-list-mail-accounts " .
+					$q_target .
+					" " .
+					quoteshellarg($mdom) .
+					" json 2>/dev/null",
 				$ma_out,
 				$ma_rc,
 			);
@@ -212,7 +217,10 @@ if (
 	header("Content-Type: application/json; charset=utf-8");
 	if (!verify_csrf($_POST)) {
 		http_response_code(403);
-		echo json_encode(["ok" => false, "error" => "CSRF doğrulaması başarısız."], JSON_UNESCAPED_UNICODE);
+		echo json_encode(
+			["ok" => false, "error" => "CSRF doğrulaması başarısız."],
+			JSON_UNESCAPED_UNICODE,
+		);
 		exit();
 	}
 	$target = trim((string) ($_POST["user"] ?? ""));
@@ -221,7 +229,15 @@ if (
 
 	if (!nx_is_valid_username($target) || !nx_can_manage_target_user($target)) {
 		http_response_code(403);
-		echo json_encode(["ok" => false, "error" => $is_tr ? "Bu kullanıcı üzerinde işlem yetkiniz yok." : "Permission denied."], JSON_UNESCAPED_UNICODE);
+		echo json_encode(
+			[
+				"ok" => false,
+				"error" => $is_tr
+					? "Bu kullanıcı üzerinde işlem yetkiniz yok."
+					: "Permission denied.",
+			],
+			JSON_UNESCAPED_UNICODE,
+		);
 		exit();
 	}
 	if (!validate_password($new_pass)) {
@@ -241,14 +257,21 @@ if (
 	$tmp_pass = tempnam("/tmp", "vst");
 	if ($tmp_pass === false) {
 		http_response_code(500);
-		echo json_encode(["ok" => false, "error" => "Geçici dosya oluşturulamadı."], JSON_UNESCAPED_UNICODE);
+		echo json_encode(
+			["ok" => false, "error" => "Geçici dosya oluşturulamadı."],
+			JSON_UNESCAPED_UNICODE,
+		);
 		exit();
 	}
 	try {
 		@chmod($tmp_pass, 0600);
 		file_put_contents($tmp_pass, $new_pass . "\n");
 		exec(
-			HESTIA_CMD . "v-change-user-password " . quoteshellarg($target) . " " . quoteshellarg($tmp_pass),
+			HESTIA_CMD .
+				"v-change-user-password " .
+				quoteshellarg($target) .
+				" " .
+				quoteshellarg($tmp_pass),
 			$p_out,
 			$p_rc,
 		);
@@ -281,7 +304,9 @@ if (
 				: (!empty($_SESSION["FROM_EMAIL"])
 					? $_SESSION["FROM_EMAIL"]
 					: "noreply@" . get_hostname());
-			$from_name = !empty($_SESSION["FROM_NAME"]) ? $_SESSION["FROM_NAME"] : $_SESSION["APP_NAME"];
+			$from_name = !empty($_SESSION["FROM_NAME"])
+				? $_SESSION["FROM_NAME"]
+				: $_SESSION["APP_NAME"];
 			$subject = $is_tr
 				? $_SESSION["APP_NAME"] . " — Panel Giriş Bilgileriniz Güncellendi"
 				: $_SESSION["APP_NAME"] . " — Your Panel Password Has Been Updated";
@@ -309,7 +334,10 @@ if (
 	header("Content-Type: application/json; charset=utf-8");
 	if (!verify_csrf($_POST)) {
 		http_response_code(403);
-		echo json_encode(["ok" => false, "error" => "CSRF doğrulaması başarısız."], JSON_UNESCAPED_UNICODE);
+		echo json_encode(
+			["ok" => false, "error" => "CSRF doğrulaması başarısız."],
+			JSON_UNESCAPED_UNICODE,
+		);
 		exit();
 	}
 	$target = trim((string) ($_POST["user"] ?? ""));
@@ -343,7 +371,10 @@ if (
 	$tmp_pass = tempnam("/tmp", "vst");
 	if ($tmp_pass === false) {
 		http_response_code(500);
-		echo json_encode(["ok" => false, "error" => "Geçici dosya oluşturulamadı."], JSON_UNESCAPED_UNICODE);
+		echo json_encode(
+			["ok" => false, "error" => "Geçici dosya oluşturulamadı."],
+			JSON_UNESCAPED_UNICODE,
+		);
 		exit();
 	}
 	try {
@@ -388,7 +419,10 @@ if ($_SESSION["userContext"] === "admin") {
 } else {
 	exec(HESTIA_CMD . "v-list-user " . $user . " json", $output, $return_var);
 }
-$data = json_decode(implode("", $output), true);
+$data = json_decode(implode("", $output), true) ?: [];
+if ($_SESSION["userContext"] === "admin" && $return_var === 0) {
+	$GLOBALS["_nx_all_users"] = $data;
+}
 if ($_SESSION["userSortOrder"] == "name") {
 	ksort($data);
 } else {
