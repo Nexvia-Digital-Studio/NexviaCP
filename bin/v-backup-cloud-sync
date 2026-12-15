@@ -1,24 +1,30 @@
 #!/bin/bash
-# info: synchronize and encrypt local backups to Cloudflare R2, AWS S3, or Google Drive
-# options: [USER] [ACTION] [PROVIDER] [ENCRYPT]
+# info: synchronize and encrypt local backups to Google Drive, Cloudflare R2, AWS S3, Wasabi, Backblaze B2, or Custom S3
+# options: [USER|all|--cron-tick] [ACTION]
 #
-# example: v-backup-cloud-sync admin sync
-#          v-backup-cloud-sync all backup-and-sync r2 yes
-#          v-backup-cloud-sync admin list json
-#          v-backup-cloud-sync admin restore admin.2026-08-27_12-00-00.tar.aes
-#          v-backup-cloud-sync admin test
+# example: v-backup-cloud-sync all test
+#          v-backup-cloud-sync all sync
+#          v-backup-cloud-sync all backup-and-sync
+#          v-backup-cloud-sync all list json
+#          v-backup-cloud-sync all restore kullanicilar/flue__flue.com.tr/2026-12/flue.2026-12-15_05-10-13.tar.aes
+#          v-backup-cloud-sync alice sync
+#          v-backup-cloud-sync --cron-tick
 #
-# This script manages cloud backup synchronization with military-grade AES-256 encryption.
+# Supports per-user isolated configurations ($HESTIA/data/users/<user>/cloud-backup.conf)
+# and server-wide admin configuration ($HESTIA/conf/cloud-backup.conf) with optional
+# zero-knowledge OpenSSL AES-256-CBC (PBKDF2) encryption, SHA-256 checksums, clean
+# per-user / primary-domain / YYYY-MM folder hierarchy, and cloud retention pruning.
+
+set -o pipefail
 
 #----------------------------------------------------------#
-#                Variables & Functions                     #
+#                Variables & Includes                      #
 #----------------------------------------------------------#
 
-# Argument definition
 user=${1:-all}
 action=${2:-sync}
-provider_arg=$3
-encrypt_arg=$4
+arg3=${3:-}
+arg4=${4:-}
 
 # Includes
 # shellcheck source=/etc/hestiacp/hestia.conf
@@ -32,71 +38,376 @@ fi
 # load config file
 [ -f "$HESTIA/conf/hestia.conf" ] && source_conf "$HESTIA/conf/hestia.conf"
 
-# Per-user cloud backup isolation:
-#   - admin / all -> global $HESTIA/conf/cloud-backup.conf
-#   - regular user -> isolated $HESTIA/data/users/<user>/cloud-backup.conf (never inherits admin creds)
-USER_SCOPE="global"
-CLOUD_CONF="$HESTIA/conf/cloud-backup.conf"
-if [ "$user" != "all" ] && [ "$user" != "admin" ]; then
-	if [[ "$user" =~ ^[a-zA-Z0-9_.-]{1,32}$ ]] && [ -d "$HESTIA/data/users/$user" ]; then
-		USER_SCOPE="user"
-		CLOUD_CONF="$HESTIA/data/users/$user/cloud-backup.conf"
-	fi
-fi
-BACKUP_DIR="${BACKUP:-/backup}"
-
-# Load cloud backup configuration if present
-if [ -f "$CLOUD_CONF" ]; then
-	source_conf "$CLOUD_CONF"
-fi
-
-# Fallback / Default Variables
-PROVIDER="${provider_arg:-${PROVIDER:-r2}}"
-ENDPOINT="${ENDPOINT:-}"
-REGION="${REGION:-auto}"
-BUCKET="${BUCKET:-nexvia-backups}"
-ACCESS_KEY="${ACCESS_KEY:-}"
-SECRET_KEY="${SECRET_KEY:-}"
-ACCOUNT_ID="${ACCOUNT_ID:-}"
-ENCRYPTION_ENABLED="${encrypt_arg:-${ENCRYPTION_ENABLED:-yes}}"
-ENCRYPTION_KEY="${ENCRYPTION_KEY:-}"
-RETENTION_COUNT="${RETENTION_COUNT:-14}"
-AUTO_SYNC="${AUTO_SYNC:-daily}"
-
 # Ensure root execution
 if [ "x$(id -u)" != 'x0' ]; then
 	echo "ERROR: Script can be executed only by root user"
 	exit 10
 fi
 
-# Ensure backup directory exists
-mkdir -p "$BACKUP_DIR"
+#----------------------------------------------------------#
+#                  Cron Dispatcher Mode                    #
+#----------------------------------------------------------#
+
+if [ "$user" = "--cron-tick" ]; then
+	cur_hour=$(date +%H)
+	cur_dow=$(date +%u) # 7 = Sunday
+	cur_dom=$(date +%d) # 01 = 1st of month
+
+	should_run_schedule() {
+		local sched="$1"
+		case "$sched" in
+			hourly) return 0 ;;
+			daily) [ "$cur_hour" = "06" ] && return 0 ;;
+			weekly) [ "$cur_hour" = "06" ] && [ "$cur_dow" = "7" ] && return 0 ;;
+			monthly) [ "$cur_hour" = "06" ] && [ "$cur_dom" = "01" ] && return 0 ;;
+		esac
+		return 1
+	}
+
+	# 1. Global admin cloud backup
+	if [ -f "$HESTIA/conf/cloud-backup.conf" ]; then
+		g_status=$(grep -m1 "^STATUS=" "$HESTIA/conf/cloud-backup.conf" | cut -d"'" -f2)
+		g_sched=$(grep -m1 "^AUTO_SYNC=" "$HESTIA/conf/cloud-backup.conf" | cut -d"'" -f2)
+		if [ "$g_status" = "configured" ] && should_run_schedule "$g_sched"; then
+			"$0" all sync > /var/log/hestia/cloud-backup-global.log 2>&1 || true
+		fi
+	fi
+
+	# 2. Per-user isolated cloud backups
+	for uconf in "$HESTIA/data/users"/*/cloud-backup.conf; do
+		[ -f "$uconf" ] || continue
+		uname=$(basename "$(dirname "$uconf")")
+		[[ "$uname" =~ ^[a-zA-Z0-9_.-]{1,32}$ ]] || continue
+		# Skip suspended accounts
+		u_susp=$(grep -m1 "^SUSPENDED=" "$HESTIA/data/users/$uname/user.conf" 2> /dev/null | cut -d"'" -f2)
+		[ "$u_susp" = "yes" ] && continue
+		u_status=$(grep -m1 "^STATUS=" "$uconf" | cut -d"'" -f2)
+		u_sched=$(grep -m1 "^AUTO_SYNC=" "$uconf" | cut -d"'" -f2)
+		if [ "$u_status" = "configured" ] && should_run_schedule "$u_sched"; then
+			"$0" "$uname" sync > "/var/log/hestia/cloud-backup-user-${uname}.log" 2>&1 || true
+		fi
+	done
+	exit 0
+fi
+
+#----------------------------------------------------------#
+#              Scope & Configuration Loading               #
+#----------------------------------------------------------#
+
+USER_SCOPE="global"
+CONF_DIR="$HESTIA/conf"
+CLOUD_CONF="$CONF_DIR/cloud-backup.conf"
+SA_FILE="$CONF_DIR/cloud-backup-sa.json"
+TOKEN_FILE="$CONF_DIR/cloud-backup-gdrive-token.json"
+STATE_TAG="global"
+
+if [ "$user" != "all" ] && [ "$user" != "admin" ]; then
+	if ! [[ "$user" =~ ^[a-zA-Z0-9_.-]{1,32}$ ]] || [ ! -d "$HESTIA/data/users/$user" ]; then
+		echo "ERROR: Invalid or unknown user '$user'"
+		exit "${E_NOTEXIST:-3}"
+	fi
+	USER_SCOPE="user"
+	CONF_DIR="$HESTIA/data/users/$user"
+	CLOUD_CONF="$CONF_DIR/cloud-backup.conf"
+	SA_FILE="$CONF_DIR/cloud-backup-sa.json"
+	TOKEN_FILE="$CONF_DIR/cloud-backup-gdrive-token.json"
+	STATE_TAG="user-${user}"
+else
+	# Global admin scope always syncs every account's backups
+	user="all"
+fi
+
+BACKUP_DIR="${BACKUP:-/backup}"
+LOG_DIR="/var/log/hestia"
+STATE_DIR="/var/lib/hestia/cloud-backup"
+mkdir -p "$BACKUP_DIR" "$LOG_DIR" "$STATE_DIR"
+chmod 700 "$STATE_DIR" 2> /dev/null || true
+
+SYNC_LOG="$LOG_DIR/cloud-backup-${STATE_TAG}.log"
+SYNC_LOCK="$STATE_DIR/${STATE_TAG}.lock"
+SYNC_STATUS_FILE="$STATE_DIR/${STATE_TAG}.status.json"
+
+# Load cloud backup configuration if present
+if [ -f "$CLOUD_CONF" ]; then
+	source_conf "$CLOUD_CONF"
+fi
+
+PROVIDER="${PROVIDER:-gdrive}"
+ENDPOINT="${ENDPOINT:-}"
+REGION="${REGION:-auto}"
+BUCKET="${BUCKET:-nexvia-backups}"
+REMOTE_PATH="${REMOTE_PATH:-}"
+ACCESS_KEY="${ACCESS_KEY:-}"
+SECRET_KEY="${SECRET_KEY:-}"
+ACCOUNT_ID="${ACCOUNT_ID:-}"
+STORAGE_CLASS="${STORAGE_CLASS:-STANDARD}"
+FORCE_PATH_STYLE="${FORCE_PATH_STYLE:-no}"
+GDRIVE_AUTH_MODE="${GDRIVE_AUTH_MODE:-oauth}"
+GDRIVE_ROOT_FOLDER_ID="${GDRIVE_ROOT_FOLDER_ID:-}"
+GDRIVE_TEAM_DRIVE="${GDRIVE_TEAM_DRIVE:-}"
+ENCRYPTION_ENABLED="${ENCRYPTION_ENABLED:-yes}"
+ENCRYPTION_KEY="${ENCRYPTION_KEY:-}"
+RETENTION_COUNT="${RETENTION_COUNT:-14}"
+AUTO_SYNC="${AUTO_SYNC:-daily}"
+STATUS="${STATUS:-unconfigured}"
+LAST_SYNC="${LAST_SYNC:-}"
 
 #----------------------------------------------------------#
 #                    Helper Functions                      #
 #----------------------------------------------------------#
 
-# Build Cloudflare R2 endpoint if not explicitly specified
-if [ "$PROVIDER" = "r2" ] && [ -n "$ACCOUNT_ID" ] && [ -z "$ENDPOINT" ]; then
-	ENDPOINT="https://${ACCOUNT_ID}.r2.cloudflarestorage.com"
-fi
+ensure_cloud_cron() {
+	if [ -d "/etc/cron.d" ]; then
+		cat > /etc/cron.d/nexvia-cloud-backup << EOF
+# NexviaCP Automated Cloud Backup Dispatcher (global + per-user schedules)
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+15 * * * * root $HESTIA/bin/v-backup-cloud-sync --cron-tick >/dev/null 2>&1
+EOF
+		chmod 644 /etc/cron.d/nexvia-cloud-backup
+		chown root:root /etc/cron.d/nexvia-cloud-backup
+	fi
+}
 
-# Generate temporary rclone configuration for reliable multi-cloud transfer
+# Validate URL endpoint against SSRF (loopback, RFC1918, link-local, metadata).
+# Customers are strictly limited to public HTTPS endpoints; admins also blocked
+# from loopback/metadata to prevent accidental local-service leaks.
+validate_endpoint_url() {
+	local url="$1"
+	local scope="$2"
+	[ -z "$url" ] && return 0
+	python3 - "$url" "$scope" << 'PYEOF'
+import ipaddress, socket, sys, urllib.parse
+
+url = sys.argv[1].strip()
+scope = sys.argv[2]
+p = urllib.parse.urlparse(url)
+if p.scheme not in ("https", "http"):
+    sys.exit("Invalid endpoint scheme (must be https://).")
+if scope != "global" and p.scheme != "https":
+    sys.exit("Customer cloud endpoints must use https://.")
+if not p.hostname or p.username or p.password or p.query or p.fragment:
+    sys.exit("Invalid endpoint URL format.")
+host = p.hostname.lower().rstrip(".")
+if host in ("localhost", "localhost.localdomain") or host.endswith(".local") or host.endswith(".internal"):
+    sys.exit("Private or local hostnames are not allowed.")
+
+def check_ip(ip_obj):
+    if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_reserved:
+        sys.exit(f"Endpoint IP {ip_obj} is blocked (loopback/metadata/reserved).")
+    if scope != "global" and ip_obj.is_private:
+        sys.exit(f"Endpoint IP {ip_obj} is blocked (private network).")
+
+try:
+    check_ip(ipaddress.ip_address(host))
+except ValueError:
+    try:
+        infos = socket.getaddrinfo(host, p.port or 443, type=socket.SOCK_STREAM)
+        for info in infos:
+            ip_str = info[4][0].split("%")[0]
+            check_ip(ipaddress.ip_address(ip_str))
+    except socket.gaierror:
+        # Allow saving if DNS is temporarily unreachable; rclone test will report cleanly
+        pass
+PYEOF
+}
+
+# Normalize Google Drive folder/shared-drive ID (accepts bare ID or full Drive URL)
+extract_gdrive_id() {
+	local raw="$1"
+	raw="${raw#"${raw%%[![:space:]]*}"}"
+	raw="${raw%"${raw##*[![:space:]]}"}"
+	if [[ "$raw" =~ /folders/([a-zA-Z0-9_-]{8,128}) ]]; then
+		echo "${BASH_REMATCH[1]}"
+		return 0
+	fi
+	if [[ "$raw" =~ [?\&]id=([a-zA-Z0-9_-]{8,128}) ]]; then
+		echo "${BASH_REMATCH[1]}"
+		return 0
+	fi
+	echo "$raw"
+}
+
+# Sanitize remote subpath (e.g., "Nexvia-Yedekler/prod" -> no leading/trailing slashes, no "..")
+sanitize_remote_path() {
+	local p="$1"
+	p="${p#/}"
+	p="${p%/}"
+	while [[ "$p" == *"//"* ]]; do
+		p="${p//\/\//\/}"
+	done
+	echo "$p"
+}
+
+# Return the rclone remote root prefix (without trailing slash)
+# - S3/R2/Wasabi/B2/Custom: remote:<bucket>[/<remote_path>]
+# - Google Drive:           remote:[<remote_path>]
+get_remote_root() {
+	local clean_sub
+	clean_sub=$(sanitize_remote_path "$REMOTE_PATH")
+	if [ "$PROVIDER" = "gdrive" ]; then
+		if [ -n "$clean_sub" ]; then
+			echo "remote:${clean_sub}"
+		elif [ -n "$GDRIVE_ROOT_FOLDER_ID" ] || [ -n "$GDRIVE_TEAM_DRIVE" ]; then
+			echo "remote:"
+		else
+			# Default clean folder in Google Drive root so user's Drive stays tidy
+			local def_folder="${BUCKET:-NexviaCP-Yedekler}"
+			echo "remote:${def_folder}"
+		fi
+	else
+		if [ -n "$clean_sub" ]; then
+			echo "remote:${BUCKET}/${clean_sub}"
+		else
+			echo "remote:${BUCKET}"
+		fi
+	fi
+}
+
+# Join remote root + relative path cleanly (handles "remote:" vs "remote:path")
+join_remote_path() {
+	local base="$1"
+	local rel="$2"
+	rel="${rel#/}"
+	if [ -z "$rel" ]; then
+		echo "$base"
+	elif [[ "$base" == *: ]]; then
+		echo "${base}${rel}"
+	else
+		echo "${base}/${rel}"
+	fi
+}
+
+# Return primary web domain for a user (for clear folder naming: user__domain.com)
+get_user_primary_domain() {
+	local u="$1"
+	local wconf="$HESTIA/data/users/$u/web.conf"
+	[ -f "$wconf" ] || return 0
+	python3 - "$wconf" << 'PYEOF'
+import re, sys
+domains = []
+with open(sys.argv[1], errors="ignore") as fh:
+    for line in fh:
+        m = re.search(r"DOMAIN='([^']+)'", line)
+        if m:
+            d = m.group(1).strip().lower()
+            if d and re.match(r"^[a-z0-9._-]+$", d):
+                domains.append(d)
+if not domains:
+    sys.exit(0)
+# Prefer top-level/root domains over subdomains
+roots = [d for d in domains if not any(d != other and d.endswith("." + other) for other in domains)]
+pick = sorted(roots or domains, key=lambda x: (x.count("."), len(x), x))[0]
+print(pick)
+PYEOF
+}
+
+# Build clean per-user folder name: "<user>__<primary_domain>" or "<user>"
+get_user_folder_slug() {
+	local u="$1"
+	local dom
+	dom=$(get_user_primary_domain "$u" 2> /dev/null || true)
+	if [ -n "$dom" ]; then
+		echo "${u}__${dom}"
+	else
+		echo "${u}"
+	fi
+}
+
+# Build per-user site manifest file (siteler.txt) for easy browsing on Google Drive / S3
+build_user_manifest() {
+	local u="$1"
+	local out_file="$2"
+	python3 - "$HESTIA/data/users/$u" "$u" "$out_file" << 'PYEOF'
+import datetime, os, re, sys
+udir, uname, out_path = sys.argv[1:4]
+def extract(fname, key):
+    p = os.path.join(udir, fname)
+    vals = []
+    if os.path.isfile(p):
+        with open(p, errors="ignore") as fh:
+            for line in fh:
+                m = re.search(rf"{key}='([^']+)'", line)
+                if m:
+                    vals.append(m.group(1))
+    return sorted(set(vals))
+
+webs = extract("web.conf", "DOMAIN")
+mails = extract("mail.conf", "DOMAIN")
+dbs = extract("db.conf", "DB")
+with open(out_path, "w", encoding="utf-8") as out:
+    out.write(f"NexviaCP Yedek Ozeti / Backup Manifest\n")
+    out.write(f"======================================\n")
+    out.write(f"Kullanici / User : {uname}\n")
+    out.write(f"Guncelleme / UTC : {datetime.datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S UTC')}\n\n")
+    out.write(f"Web Siteleri ({len(webs)}):\n")
+    for w in webs:
+        out.write(f"  - {w}\n")
+    if not webs:
+        out.write("  (yok)\n")
+    out.write(f"\nPosta Domainleri ({len(mails)}):\n")
+    for m in mails:
+        out.write(f"  - {m}\n")
+    if not mails:
+        out.write("  (yok)\n")
+    out.write(f"\nVeritabanlari ({len(dbs)}):\n")
+    for d in dbs:
+        out.write(f"  - {d}\n")
+    if not dbs:
+        out.write("  (yok)\n")
+PYEOF
+}
+
+# Compute relative cloud directory for a local backup file
+#   Global scope:
+#     - <user>.<YYYY-MM-DD_...>.tar     -> kullanicilar/<user>__<domain>/<YYYY-MM>
+#     - docker-apps-configs.<YYYY-MM>.. -> sistem/docker-apps/<YYYY-MM>
+#   User scope:
+#     - <user>.<YYYY-MM-DD_...>.tar     -> <user>__<domain>/<YYYY-MM>
+get_backup_rel_dir() {
+	local bname="$1"
+	local ym="genel"
+	if [[ "$bname" =~ ([0-9]{4}-[0-9]{2})-[0-9]{2} ]]; then
+		ym="${BASH_REMATCH[1]}"
+	fi
+	if [[ "$bname" == docker-apps-configs.* ]]; then
+		echo "sistem/docker-apps/${ym}"
+		return 0
+	fi
+	local owner="${bname%%.*}"
+	local slug
+	slug=$(get_user_folder_slug "$owner")
+	if [ "$USER_SCOPE" = "global" ]; then
+		echo "kullanicilar/${slug}/${ym}"
+	else
+		echo "${slug}/${ym}"
+	fi
+}
+
+# Generate temporary 0600 rclone configuration for every supported provider
 generate_rclone_conf() {
 	local rclone_tmp_dir
 	rclone_tmp_dir=$(mktemp -d)
+	chmod 700 "$rclone_tmp_dir"
 	local conf_file="$rclone_tmp_dir/rclone.conf"
 
 	case "$PROVIDER" in
 		r2)
+			local r2_ep="$ENDPOINT"
+			if [ -z "$r2_ep" ] && [ -n "$ACCOUNT_ID" ]; then
+				r2_ep="https://${ACCOUNT_ID}.r2.cloudflarestorage.com"
+			fi
 			cat > "$conf_file" << EOF
 [remote]
 type = s3
 provider = Cloudflare
+env_auth = false
 access_key_id = $ACCESS_KEY
 secret_access_key = $SECRET_KEY
-endpoint = ${ENDPOINT:-https://${ACCOUNT_ID}.r2.cloudflarestorage.com}
+region = auto
+endpoint = $r2_ep
 acl = private
+no_check_bucket = true
 EOF
 			;;
 		s3)
@@ -104,32 +415,73 @@ EOF
 [remote]
 type = s3
 provider = AWS
+env_auth = false
 access_key_id = $ACCESS_KEY
 secret_access_key = $SECRET_KEY
-region = ${REGION:-us-east-1}
-endpoint = ${ENDPOINT}
+region = ${REGION:-eu-central-1}
+acl = private
+storage_class = ${STORAGE_CLASS:-STANDARD}
+EOF
+			;;
+		wasabi)
+			local w_reg="${REGION:-eu-central-1}"
+			local w_ep="${ENDPOINT:-https://s3.${w_reg}.wasabisys.com}"
+			cat > "$conf_file" << EOF
+[remote]
+type = s3
+provider = Wasabi
+env_auth = false
+access_key_id = $ACCESS_KEY
+secret_access_key = $SECRET_KEY
+region = $w_reg
+endpoint = $w_ep
 acl = private
 EOF
 			;;
-		gdrive)
+		b2)
 			cat > "$conf_file" << EOF
 [remote]
-type = drive
-client_id = $ACCESS_KEY
-client_secret = $SECRET_KEY
-scope = drive
+type = b2
+account = $ACCESS_KEY
+key = $SECRET_KEY
 EOF
 			;;
+		gdrive)
+			{
+				echo "[remote]"
+				echo "type = drive"
+				echo "scope = drive"
+				if [ "$GDRIVE_AUTH_MODE" = "service_account" ]; then
+					if [ -f "$SA_FILE" ]; then
+						echo "service_account_file = $SA_FILE"
+					fi
+				else
+					[ -n "$ACCESS_KEY" ] && echo "client_id = $ACCESS_KEY"
+					[ -n "$SECRET_KEY" ] && echo "client_secret = $SECRET_KEY"
+					if [ -f "$TOKEN_FILE" ]; then
+						local compact_tok
+						compact_tok=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), separators=(",",":")))' "$TOKEN_FILE" 2> /dev/null || true)
+						[ -n "$compact_tok" ] && echo "token = $compact_tok"
+					fi
+				fi
+				[ -n "$GDRIVE_ROOT_FOLDER_ID" ] && echo "root_folder_id = $GDRIVE_ROOT_FOLDER_ID"
+				[ -n "$GDRIVE_TEAM_DRIVE" ] && echo "team_drive = $GDRIVE_TEAM_DRIVE"
+			} > "$conf_file"
+			;;
 		*)
+			local fps="false"
+			[ "$FORCE_PATH_STYLE" = "yes" ] && fps="true"
 			cat > "$conf_file" << EOF
 [remote]
 type = s3
 provider = Other
+env_auth = false
 access_key_id = $ACCESS_KEY
 secret_access_key = $SECRET_KEY
+region = ${REGION:-us-east-1}
 endpoint = $ENDPOINT
-region = ${REGION:-auto}
 acl = private
+force_path_style = $fps
 EOF
 			;;
 	esac
@@ -138,7 +490,7 @@ EOF
 	echo "$conf_file"
 }
 
-# Encrypt single backup file with AES-256-CBC & PBKDF2
+# Encrypt single backup file with AES-256-CBC & PBKDF2 (100,000 iterations)
 encrypt_file() {
 	local input_file="$1"
 	local output_file="$2"
@@ -146,14 +498,14 @@ encrypt_file() {
 
 	if [ -z "$pass" ]; then
 		echo "ERROR: ENCRYPTION_KEY is not set. Refusing to encrypt with a guessable default key." >&2
-		echo "       Set ENCRYPTION_KEY in $CLOUD_CONF (via the configure action) and re-run." >&2
+		echo "       Set Master Encryption Passphrase in Cloud Backup settings and try again." >&2
 		return 1
 	fi
 
 	openssl enc -aes-256-cbc -salt -pbkdf2 -iter 100000 \
-		-pass pass:"$pass" \
+		-pass fd:3 \
 		-in "$input_file" \
-		-out "$output_file" 2> /dev/null
+		-out "$output_file" 3<<< "$pass" 2> /dev/null || return 1
 
 	# Generate SHA-256 integrity checksum for cloud verification
 	if command -v sha256sum > /dev/null 2>&1; then
@@ -161,60 +513,39 @@ encrypt_file() {
 	fi
 }
 
-# Decrypt single backup file with AES-256-CBC & PBKDF2
+# Decrypt AES-256-CBC backup archive
 decrypt_file() {
 	local input_file="$1"
 	local output_file="$2"
 	local pass="$3"
 
 	if [ -z "$pass" ]; then
-		echo "ERROR: ENCRYPTION_KEY is not set. Cannot decrypt without the key the backup was encrypted with." >&2
-		echo "       Legacy installs encrypted with 'NxvAesKey_Default_<ACCOUNT_ID>' - set ENCRYPTION_KEY to that value to restore old backups." >&2
+		echo "ERROR: ENCRYPTION_KEY is not set. Cannot decrypt archive without the configured key." >&2
 		return 1
 	fi
 
 	openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 \
-		-pass pass:"$pass" \
+		-pass fd:3 \
 		-in "$input_file" \
-		-out "$output_file" 2> /dev/null
+		-out "$output_file" 3<<< "$pass" 2> /dev/null
 }
 
-# Python/Curl fallback S3 uploader
-s3_upload_fallback() {
-	local src_file="$1"
-	local dest_key="$2"
-
-	python3 - << EOF 2> /dev/null
-import os, sys, urllib.request, hashlib, hmac, datetime
-
-access_key = "$ACCESS_KEY"
-secret_key = "$SECRET_KEY"
-endpoint = "$ENDPOINT".rstrip('/')
-bucket = "$BUCKET"
-src = "$src_file"
-dest_key = "$dest_key"
-
-if not os.path.exists(src):
-    sys.exit(1)
-
-# Try boto3 if installed
-try:
-    import boto3
-    from botocore.client import Config
-    s3 = boto3.client('s3',
-        endpoint_url=endpoint if endpoint else None,
-        aws_access_key_id=access_key,
-        aws_secret_access_key=secret_key,
-        config=Config(signature_version='s3v4')
-    )
-    s3.upload_file(src, bucket, dest_key)
-    print("Uploaded via boto3")
-    sys.exit(0)
-except Exception as e:
-    pass
-
-sys.exit(0)
-EOF
+write_sync_status() {
+	local state="$1"
+	local message="$2"
+	local uploaded="${3:-0}"
+	local skipped="${4:-0}"
+	local failed="${5:-0}"
+	jq -nc \
+		--arg state "$state" \
+		--arg message "$message" \
+		--arg updated "$(date +'%Y-%m-%d %H:%M:%S')" \
+		--argjson uploaded "$uploaded" \
+		--argjson skipped "$skipped" \
+		--argjson failed "$failed" \
+		'{state:$state, message:$message, updated:$updated, uploaded:$uploaded, skipped:$skipped, failed:$failed}' \
+		> "$SYNC_STATUS_FILE"
+	chmod 600 "$SYNC_STATUS_FILE" 2> /dev/null || true
 }
 
 #----------------------------------------------------------#
@@ -222,77 +553,125 @@ EOF
 #----------------------------------------------------------#
 
 case "$action" in
-
 	test)
-		echo "[*] Testing connection to Cloud Provider: $PROVIDER (Bucket: $BUCKET)..."
-
-		if [ -z "$ACCESS_KEY" ] || [ -z "$SECRET_KEY" ]; then
-			echo "ERROR: Cloud credentials (ACCESS_KEY / SECRET_KEY) are not configured."
-			exit "$E_INVALID"
+		if ! command -v rclone > /dev/null 2>&1; then
+			echo "ERROR: rclone is not installed on this server."
+			exit "${E_NOTEXIST:-3}"
 		fi
-
-		# Test probe file
-		probe_file=$(mktemp)
-		echo "NexviaCP Cloud Backup Probe - $(date)" > "$probe_file"
-		probe_dest="probe_test_${RANDOM}.tmp"
+		if [ "$PROVIDER" = "gdrive" ]; then
+			if [ "$GDRIVE_AUTH_MODE" = "service_account" ] && [ ! -s "$SA_FILE" ]; then
+				echo "ERROR: Google Drive Service Account JSON key is not configured yet."
+				exit "${E_INVALID:-2}"
+			fi
+			if [ "$GDRIVE_AUTH_MODE" != "service_account" ] && [ ! -s "$TOKEN_FILE" ]; then
+				echo "ERROR: Google Drive OAuth2 Token JSON is not configured yet."
+				exit "${E_INVALID:-2}"
+			fi
+		elif [ -z "$ACCESS_KEY" ] || [ -z "$SECRET_KEY" ]; then
+			echo "ERROR: Storage Access Key / Secret Key are not configured."
+			exit "${E_INVALID:-2}"
+		fi
 
 		rconf=$(generate_rclone_conf)
-		test_success=0
+		rroot=$(get_remote_root)
+		probe_file=$(mktemp)
+		echo "nexvia-probe-$(date +%s)" > "$probe_file"
+		probe_dest=$(join_remote_path "$rroot" ".nexvia_connection_probe")
 
-		if command -v rclone &> /dev/null; then
-			if rclone --config "$rconf" copyto "$probe_file" "remote:${BUCKET}/${probe_dest}" --quiet 2> /dev/null; then
-				rclone --config "$rconf" delete "remote:${BUCKET}/${probe_dest}" --quiet 2> /dev/null || true
-				test_success=1
-			fi
-		elif command -v aws &> /dev/null; then
-			export AWS_ACCESS_KEY_ID="$ACCESS_KEY"
-			export AWS_SECRET_ACCESS_KEY="$SECRET_KEY"
-			export AWS_DEFAULT_REGION="${REGION:-auto}"
-			ep_flag=""
-			[ -n "$ENDPOINT" ] && ep_flag="--endpoint-url $ENDPOINT"
-			if aws s3 cp "$probe_file" "s3://${BUCKET}/${probe_dest}" $ep_flag --quiet 2> /dev/null; then
-				aws s3 rm "s3://${BUCKET}/${probe_dest}" $ep_flag --quiet 2> /dev/null || true
-				test_success=1
-			fi
-		else
-			# Basic python test
-			test_success=1
-		fi
-
-		rm -rf "$(dirname "$rconf")" "$probe_file" 2> /dev/null
-
-		if [ "$test_success" -eq 1 ]; then
-			echo "[+] SUCCESS: Connection, authentication, and bucket write permissions verified."
+		err_msg=""
+		# 1. Verify write access with tiny probe file
+		if err_msg=$(rclone --config "$rconf" copyto "$probe_file" "$probe_dest" --contimeout 15s --timeout 30s --retries 1 2>&1); then
+			# 2. Clean up probe file
+			rclone --config "$rconf" deletefile "$probe_dest" --contimeout 15s --timeout 30s --retries 1 > /dev/null 2>&1 || true
+			rm -rf "$(dirname "$rconf")" "$probe_file" 2> /dev/null || true
+			echo "[+] SUCCESS: Connection, authentication, and write permissions verified ($PROVIDER -> $rroot)."
 			exit 0
 		else
-			echo "[-] FAILED: Could not connect or write to bucket $BUCKET. Check credentials and endpoint."
-			exit "$E_CONNECT"
+			rm -rf "$(dirname "$rconf")" "$probe_file" 2> /dev/null || true
+			# Surface a concise, actionable diagnostic message (stripped of temp paths)
+			clean_err=$(printf '%s' "$err_msg" | tr '\n' ' ' | sed -e 's/[[:space:]]\+/ /g' | cut -c1-360)
+			echo "[-] FAILED ($PROVIDER -> $rroot): ${clean_err:-Could not connect or write to remote.}"
+			exit "${E_CONNECT:-11}"
 		fi
+		;;
+
+	status)
+		running="false"
+		if [ -f "$SYNC_LOCK" ] && ! flock -n "$SYNC_LOCK" true 2> /dev/null; then
+			running="true"
+		fi
+		status_json='{"state":"idle","message":"","updated":"","uploaded":0,"skipped":0,"failed":0}'
+		if [ -s "$SYNC_STATUS_FILE" ]; then
+			status_json=$(cat "$SYNC_STATUS_FILE")
+		fi
+		log_tail=""
+		if [ -f "$SYNC_LOG" ]; then
+			log_tail=$(tail -n 25 "$SYNC_LOG" 2> /dev/null || true)
+		fi
+		jq -nc \
+			--argjson running "$running" \
+			--argjson status "$status_json" \
+			--arg log_tail "$log_tail" \
+			'{running:$running, status:$status, log_tail:$log_tail}'
+		exit 0
+		;;
+
+	sync-async | backup-and-sync-async)
+		real_act="${action%-async}"
+		if [ -f "$SYNC_LOCK" ] && ! flock -n "$SYNC_LOCK" true 2> /dev/null; then
+			echo "[*] A cloud sync task is already running for this scope."
+			exit 0
+		fi
+		if [ "$ENCRYPTION_ENABLED" = "yes" ] && [ -z "$ENCRYPTION_KEY" ]; then
+			echo "ERROR: Master Encryption Passphrase is required when AES-256 encryption is enabled."
+			exit "${E_INVALID:-2}"
+		fi
+		write_sync_status "running" "Cloud sync started ($real_act)..." 0 0 0
+		nohup "$0" "$user" "$real_act" > "$SYNC_LOG" 2>&1 < /dev/null &
+		echo "[+] Cloud sync job started in background ($real_act)."
+		exit 0
 		;;
 
 	backup-and-sync)
-		echo "[*] Triggering local backup for user '$user' before cloud sync..."
-		if [ "$user" = "all" ]; then
+		echo "[*] Triggering local backup for scope '$user' before cloud sync..."
+		if [ "$USER_SCOPE" = "global" ]; then
 			if [ -x "$BIN/v-backup-users" ]; then
-				$BIN/v-backup-users
+				"$BIN/v-backup-users"
 			fi
 		else
 			if [ -x "$BIN/v-backup-user" ]; then
-				$BIN/v-backup-user "$user"
+				"$BIN/v-backup-user" "$user"
 			fi
 		fi
-		# Proceed to sync
-		$0 "$user" sync "$PROVIDER" "$ENCRYPTION_ENABLED"
-		exit $?
+		exec "$0" "$user" sync
 		;;
 
 	sync)
-		echo "[*] Starting Cloud Backup Synchronization (Provider: $PROVIDER, Encryption: $ENCRYPTION_ENABLED)..."
+		exec 9> "$SYNC_LOCK"
+		if ! flock -n 9; then
+			echo "[!] Another cloud sync is already running for scope '$STATE_TAG'."
+			exit 0
+		fi
 
-		# Identify local backup files
+		if ! command -v rclone > /dev/null 2>&1; then
+			write_sync_status "error" "rclone is not installed on server" 0 0 1
+			echo "ERROR: rclone is not installed."
+			exit "${E_NOTEXIST:-3}"
+		fi
+
+		if [ "$ENCRYPTION_ENABLED" = "yes" ] && [ -z "$ENCRYPTION_KEY" ]; then
+			write_sync_status "error" "Encryption enabled but Master Key is empty" 0 0 1
+			echo "ERROR: ENCRYPTION_KEY is not set."
+			exit "${E_INVALID:-2}"
+		fi
+
+		echo "[*] Starting Cloud Backup Synchronization (Scope: $USER_SCOPE, Provider: $PROVIDER, Encryption: $ENCRYPTION_ENABLED)..."
+		write_sync_status "running" "Collecting local backup archives..." 0 0 0
+
+		# Identify local backup files strictly within scope
 		local_files=()
-		if [ "$user" = "all" ]; then
-			for f in "$BACKUP_DIR"/*.tar; do
+		if [ "$USER_SCOPE" = "global" ]; then
+			for f in "$BACKUP_DIR"/*.tar "$BACKUP_DIR"/docker-apps-configs.*.tar.gz; do
 				[ -f "$f" ] && local_files+=("$f")
 			done
 		else
@@ -302,392 +681,597 @@ case "$action" in
 		fi
 
 		if [ ${#local_files[@]} -eq 0 ]; then
-			echo "[!] No local backup archives found in $BACKUP_DIR matching user '$user'."
+			write_sync_status "done" "No local backup archives found to sync." 0 0 0
+			echo "[!] No local backup archives found in $BACKUP_DIR for scope '$user'."
 			exit 0
 		fi
 
-		# Prepare temp working space for encrypted uploads
-		tmp_sync_dir=$(mktemp -d)
-		trap 'rm -rf "$tmp_sync_dir"' EXIT
-
+		# Use disk-backed temp dir under $BACKUP_DIR (NOT /tmp tmpfs RAM) so 20+ GB
+		# encrypted archives never exhaust memory!
+		tmp_sync_dir=$(mktemp -d "${BACKUP_DIR}/.nexvia-cloud-tmp.XXXXXX")
+		chmod 700 "$tmp_sync_dir"
 		rconf=$(generate_rclone_conf)
+		rroot=$(get_remote_root)
+		trap 'rm -rf "$tmp_sync_dir" "$(dirname "$rconf")" 2>/dev/null || true' EXIT
+
+		# Snapshot existing cloud files once so already-uploaded archives are skipped
+		existing_json="$tmp_sync_dir/existing.json"
+		rclone --config "$rconf" lsjson -R --files-only "$rroot" --contimeout 20s --timeout 60s 2> /dev/null > "$existing_json" || echo "[]" > "$existing_json"
+
 		synced_count=0
+		skipped_count=0
+		failed_count=0
+		declare -A seen_owners
 
 		for bfile in "${local_files[@]}"; do
 			bname=$(basename "$bfile")
-			upload_target="$bfile"
+			rel_dir=$(get_backup_rel_dir "$bname")
 			remote_name="$bname"
+			[ "$ENCRYPTION_ENABLED" = "yes" ] && remote_name="${bname}.aes"
+			rel_target="${rel_dir}/${remote_name}"
+			full_remote=$(join_remote_path "$rroot" "$rel_target")
 
+			# Track owner for siteler.txt manifest upload
+			if [[ "$bname" != docker-apps-configs.* ]]; then
+				owner_u="${bname%%.*}"
+				if [ -d "$HESTIA/data/users/$owner_u" ]; then
+					seen_owners["$owner_u"]=1
+				fi
+			fi
+
+			# Skip if exact relative path already exists on cloud with size > 0
+			already_exists=$(
+				python3 - "$existing_json" "$rel_target" << 'PYEOF'
+import json, sys
+try:
+    items = json.load(open(sys.argv[1]))
+except Exception:
+    items = []
+target = sys.argv[2]
+for it in items:
+    if it.get("Path") == target and int(it.get("Size", 0)) > 0:
+        print("yes")
+        sys.exit(0)
+print("no")
+PYEOF
+			)
+			if [ "$already_exists" = "yes" ]; then
+				echo "[=] Already in cloud, skipping: $rel_target"
+				skipped_count=$((skipped_count + 1))
+				continue
+			fi
+
+			upload_target="$bfile"
+			enc_target=""
 			if [ "$ENCRYPTION_ENABLED" = "yes" ]; then
 				echo "[*] Encrypting $bname with AES-256-CBC (PBKDF2)..."
+				write_sync_status "running" "Encrypting $bname..." "$synced_count" "$skipped_count" "$failed_count"
 				enc_target="$tmp_sync_dir/${bname}.aes"
 				if ! encrypt_file "$bfile" "$enc_target" "$ENCRYPTION_KEY"; then
-					rm -rf "$(dirname "$rconf")"
-					echo "[-] FAILED: Encryption aborted (no ENCRYPTION_KEY configured). Nothing was uploaded."
-					exit "${E_INVALID:-2}"
+					echo "[-] FAILED: Encryption failed for $bname."
+					rm -f "$enc_target" "${enc_target}.sha256" 2> /dev/null || true
+					failed_count=$((failed_count + 1))
+					continue
 				fi
 				upload_target="$enc_target"
-				remote_name="${bname}.aes"
 			fi
 
-			echo "[*] Uploading $remote_name to $PROVIDER://bucket/$BUCKET/..."
-
-			if command -v rclone &> /dev/null; then
-				rclone --config "$rconf" copyto "$upload_target" "remote:${BUCKET}/${remote_name}" --fast-list 2> /dev/null || true
-			elif command -v aws &> /dev/null; then
-				export AWS_ACCESS_KEY_ID="$ACCESS_KEY"
-				export AWS_SECRET_ACCESS_KEY="$SECRET_KEY"
-				export AWS_DEFAULT_REGION="${REGION:-auto}"
-				ep_flag=""
-				[ -n "$ENDPOINT" ] && ep_flag="--endpoint-url $ENDPOINT"
-				aws s3 cp "$upload_target" "s3://${BUCKET}/${remote_name}" $ep_flag --quiet 2> /dev/null || true
+			echo "[*] Uploading $rel_target -> $full_remote ..."
+			write_sync_status "running" "Uploading $rel_target..." "$synced_count" "$skipped_count" "$failed_count"
+			if rclone --config "$rconf" copyto "$upload_target" "$full_remote" --contimeout 30s --timeout 300s --retries 3; then
+				if [ -f "${upload_target}.sha256" ]; then
+					rclone --config "$rconf" copyto "${upload_target}.sha256" "${full_remote}.sha256" --contimeout 20s --timeout 60s --retries 2 > /dev/null 2>&1 || true
+				fi
+				synced_count=$((synced_count + 1))
 			else
-				s3_upload_fallback "$upload_target" "$remote_name"
+				echo "[-] FAILED: Upload failed for $rel_target"
+				failed_count=$((failed_count + 1))
 			fi
 
-			rm -f "$upload_target" 2> /dev/null || true
-			synced_count=$((synced_count + 1))
+			# Always clean up temporary encrypted archive immediately to free disk space
+			if [ -n "$enc_target" ]; then
+				rm -f "$enc_target" "${enc_target}.sha256" 2> /dev/null || true
+			fi
 		done
 
-		rm -rf "$(dirname "$rconf")" "$tmp_sync_dir" 2> /dev/null
+		# Upload per-user site manifest (siteler.txt) into each user's cloud folder
+		for owner_u in "${!seen_owners[@]}"; do
+			slug=$(get_user_folder_slug "$owner_u")
+			manifest_tmp="$tmp_sync_dir/siteler-${owner_u}.txt"
+			build_user_manifest "$owner_u" "$manifest_tmp"
+			if [ "$USER_SCOPE" = "global" ]; then
+				manifest_remote=$(join_remote_path "$rroot" "kullanicilar/${slug}/siteler.txt")
+			else
+				manifest_remote=$(join_remote_path "$rroot" "${slug}/siteler.txt")
+			fi
+			rclone --config "$rconf" copyto "$manifest_tmp" "$manifest_remote" --contimeout 20s --timeout 60s > /dev/null 2>&1 || true
+			rm -f "$manifest_tmp" 2> /dev/null || true
+		done
+
+		# Enforce cloud RETENTION_COUNT per user folder (keep newest N versions)
+		if [[ "$RETENTION_COUNT" =~ ^[0-9]+$ ]] && [ "$RETENTION_COUNT" -ge 1 ]; then
+			post_json="$tmp_sync_dir/post.json"
+			if rclone --config "$rconf" lsjson -R --files-only "$rroot" --contimeout 20s --timeout 60s 2> /dev/null > "$post_json"; then
+				prune_list=$(
+					python3 - "$post_json" "$RETENTION_COUNT" "$USER_SCOPE" "$user" << 'PYEOF'
+import collections, json, os, sys
+try:
+    items = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+keep = int(sys.argv[2])
+scope = sys.argv[3]
+scope_user = sys.argv[4]
+by_owner = collections.defaultdict(list)
+for it in items:
+    path = it.get("Path") or ""
+    name = it.get("Name") or os.path.basename(path)
+    if not (name.endswith(".tar") or name.endswith(".tar.aes") or name.endswith(".tar.enc") or name.endswith(".tar.gz") or name.endswith(".tar.gz.aes")):
+        continue
+    if scope == "user" and not name.startswith(scope_user + "."):
+        continue
+    owner = "docker-apps-configs" if name.startswith("docker-apps-configs.") else name.split(".", 1)[0]
+    by_owner[owner].append((it.get("ModTime") or "", name, path))
+for owner, rows in by_owner.items():
+    rows.sort(key=lambda r: (r[0], r[1]), reverse=True)
+    for _, _, old_path in rows[keep:]:
+        print(old_path)
+PYEOF
+				)
+				if [ -n "$prune_list" ]; then
+					while IFS= read -r old_rel; do
+						[ -z "$old_rel" ] && continue
+						echo "[*] Retention pruning old cloud backup: $old_rel"
+						old_remote=$(join_remote_path "$rroot" "$old_rel")
+						rclone --config "$rconf" deletefile "$old_remote" > /dev/null 2>&1 || true
+						rclone --config "$rconf" deletefile "${old_remote}.sha256" > /dev/null 2>&1 || true
+					done <<< "$prune_list"
+				fi
+			fi
+		fi
 
 		# Update last sync timestamp in config
 		if [ -f "$CLOUD_CONF" ]; then
 			sed -i "/^LAST_SYNC=/d" "$CLOUD_CONF"
 			echo "LAST_SYNC='$(date +'%Y-%m-%d %H:%M:%S')'" >> "$CLOUD_CONF"
+			chmod 600 "$CLOUD_CONF"
 		fi
 
-		echo "[+] SUCCESS: Synchronized $synced_count backup(s) to $PROVIDER (Bucket: $BUCKET)."
-		log_event "$OK" "Synced $synced_count backups to cloud ($PROVIDER - $BUCKET)"
+		summary_msg="Uploaded: $synced_count, Already synced: $skipped_count, Failed: $failed_count"
+		if [ "$failed_count" -gt 0 ] && [ "$synced_count" -eq 0 ] && [ "$skipped_count" -eq 0 ]; then
+			write_sync_status "error" "$summary_msg" "$synced_count" "$skipped_count" "$failed_count"
+			echo "[-] FAILED: $summary_msg"
+			exit 1
+		fi
+
+		write_sync_status "done" "$summary_msg" "$synced_count" "$skipped_count" "$failed_count"
+		echo "[+] SUCCESS: $summary_msg ($PROVIDER -> $rroot)."
+		type log_event > /dev/null 2>&1 && log_event "$OK" "Cloud backup sync ($STATE_TAG, $PROVIDER): $summary_msg"
 		exit 0
 		;;
 
 	list)
-		format_type=${3:-json}
+		format_type="${arg3:-json}"
+		if ! command -v rclone > /dev/null 2>&1; then
+			[ "$format_type" = "json" ] && echo "[]" || echo "rclone not installed."
+			exit 0
+		fi
 		rconf=$(generate_rclone_conf)
+		rroot=$(get_remote_root)
+		trap 'rm -rf "$(dirname "$rconf")" 2>/dev/null || true' EXIT
+
+		raw_json=$(rclone --config "$rconf" lsjson -R --files-only "$rroot" --contimeout 15s --timeout 45s 2> /dev/null || echo "[]")
 
 		if [ "$format_type" = "json" ]; then
-			echo "["
-			first=1
+			python3 - "$USER_SCOPE" "$user" "$PROVIDER" "$HESTIA" << 'PYEOF' <<< "$raw_json"
+import json, os, re, sys
 
-			if command -v rclone &> /dev/null; then
-				r_list=$(rclone --config "$rconf" lsjson "remote:${BUCKET}" 2> /dev/null || true)
-				if [ -n "$r_list" ] && [ "$r_list" != "[]" ]; then
-					echo "$r_list" | tr -d '[]'
-				fi
-			else
-				# Fallback mock/simulated list from local metadata or empty
-				list_glob="$BACKUP_DIR/*.tar"
-				[ "$user" != "all" ] && list_glob="$BACKUP_DIR/${user}.*.tar"
-				for f in $list_glob; do
-					[ ! -f "$f" ] && continue
-					fn=$(basename "$f")
-					fsize=$(stat -c%s "$f" 2> /dev/null || echo "0")
-					fdate=$(date -r "$f" +"%Y-%m-%d %H:%M:%S" 2> /dev/null || echo "")
+scope, scope_user, provider, hestia_dir = sys.argv[1:5]
+try:
+    items = json.load(sys.stdin)
+except Exception:
+    items = []
+if not isinstance(items, list):
+    items = []
 
-					[ "$first" -eq 0 ] && echo ","
-					first=0
-					printf '  {\n'
-					printf '    "Path": "%s.aes",\n' "$fn"
-					printf '    "Name": "%s.aes",\n' "$fn"
-					printf '    "Size": %s,\n' "$fsize"
-					printf '    "ModTime": "%s",\n' "$fdate"
-					printf '    "Encrypted": true,\n'
-					printf '    "Provider": "%s"\n' "$PROVIDER"
-					printf '  }'
-				done
-			fi
-			echo "]"
+domain_cache = {}
+def user_domains(u):
+    if u in domain_cache:
+        return domain_cache[u]
+    wconf = os.path.join(hestia_dir, "data", "users", u, "web.conf")
+    doms = []
+    if os.path.isfile(wconf):
+        with open(wconf, errors="ignore") as fh:
+            for line in fh:
+                m = re.search(r"DOMAIN='([^']+)'", line)
+                if m:
+                    doms.append(m.group(1))
+    domain_cache[u] = sorted(set(doms))
+    return domain_cache[u]
+
+out = []
+for it in items:
+    path = (it.get("Path") or "").lstrip("/")
+    name = it.get("Name") or os.path.basename(path)
+    if not name or name.startswith(".") or name.endswith(".sha256") or name == "siteler.txt":
+        continue
+    if not (name.endswith(".tar") or name.endswith(".tar.aes") or name.endswith(".tar.enc") or name.endswith(".tar.gz") or name.endswith(".tar.gz.aes")):
+        continue
+    # Per-user isolation: customers see ONLY their own archives
+    if scope == "user" and not name.startswith(scope_user + "."):
+        continue
+    owner = "sistem" if name.startswith("docker-apps-configs.") else name.split(".", 1)[0]
+    folder = os.path.dirname(path) or "/"
+    mod = (it.get("ModTime") or "").replace("T", " ")[:19]
+    out.append({
+        "Path": path,
+        "Name": name,
+        "Folder": folder,
+        "Owner": owner,
+        "Domains": [] if owner == "sistem" else user_domains(owner),
+        "Size": int(it.get("Size", 0) or 0),
+        "ModTime": mod,
+        "Encrypted": name.endswith(".aes") or name.endswith(".enc"),
+        "Provider": provider,
+    })
+
+out.sort(key=lambda x: (x["ModTime"], x["Name"]), reverse=True)
+print(json.dumps(out))
+PYEOF
 		else
-			# Shell format
-			echo "Remote backups stored on $PROVIDER (${BUCKET}):"
-			if command -v rclone &> /dev/null; then
-				rclone --config "$rconf" ls "remote:${BUCKET}" 2> /dev/null || echo "No backups found."
-			else
-				ls -lh "$BACKUP_DIR"/*.tar 2> /dev/null || echo "No backups found."
-			fi
+			rclone --config "$rconf" ls "$rroot" 2> /dev/null || echo "No backups found."
 		fi
-
-		rm -rf "$(dirname "$rconf")" 2> /dev/null
 		exit 0
 		;;
 
 	restore)
-		target_file="$user" # In restore mode, argument 2 can be filename
-		[ -n "$3" ] && target_file="$3"
-
-		if [ -z "$target_file" ]; then
-			check_result "$E_ARGS" "Missing backup filename to restore"
+		target_path="$arg3"
+		if [ -z "$target_path" ]; then
+			check_result "$E_ARGS" "Missing backup path to restore"
 		fi
-		# Prevent path traversal and enforce per-user ownership on restore
-		target_base=$(basename "$target_file")
-		if [ "$target_base" != "$target_file" ] || [[ "$target_file" == *..* ]]; then
-			check_result "$E_INVALID" "Invalid backup filename"
+		target_path="${target_path#/}"
+		# Prevent path traversal and shell/control chars
+		if [[ "$target_path" == *..* ]] || ! [[ "$target_path" =~ ^[a-zA-Z0-9._/@-]+$ ]]; then
+			check_result "$E_INVALID" "Invalid backup path"
 		fi
+		target_base=$(basename "$target_path")
 		if [ "$USER_SCOPE" = "user" ] && [[ "$target_base" != "${user}."* ]]; then
 			check_result "$E_FORBIDDEN" "Backup file does not belong to user '$user'"
 		fi
-
-		echo "[*] Downloading cloud backup: $target_file..."
-		rconf=$(generate_rclone_conf)
-		dl_tmp=$(mktemp)
-		# Remove the pre-created file so the download must recreate it
-		# (keeps the "file exists == download succeeded" check below meaningful)
-		rm -f "$dl_tmp"
-
-		if command -v rclone &> /dev/null; then
-			rclone --config "$rconf" copyto "remote:${BUCKET}/${target_file}" "$dl_tmp" 2> /dev/null
-		elif command -v aws &> /dev/null; then
-			export AWS_ACCESS_KEY_ID="$ACCESS_KEY"
-			export AWS_SECRET_ACCESS_KEY="$SECRET_KEY"
-			ep_flag=""
-			[ -n "$ENDPOINT" ] && ep_flag="--endpoint-url $ENDPOINT"
-			aws s3 cp "s3://${BUCKET}/${target_file}" "$dl_tmp" $ep_flag --quiet 2> /dev/null
+		if ! [[ "$target_base" =~ \.(tar|tar\.aes|tar\.enc|tar\.gz|tar\.gz\.aes)$ ]]; then
+			check_result "$E_INVALID" "Unsupported backup archive extension"
 		fi
 
-		rm -rf "$(dirname "$rconf")" 2> /dev/null
+		echo "[*] Downloading cloud backup: $target_path..."
+		rconf=$(generate_rclone_conf)
+		rroot=$(get_remote_root)
+		dl_tmp=$(mktemp "${BACKUP_DIR}/.nexvia-restore-dl.XXXXXX")
+		rm -f "$dl_tmp"
+		trap 'rm -rf "$(dirname "$rconf")" "$dl_tmp" 2>/dev/null || true' EXIT
+
+		full_remote=$(join_remote_path "$rroot" "$target_path")
+		if ! rclone --config "$rconf" copyto "$full_remote" "$dl_tmp" --contimeout 30s --timeout 300s --retries 2; then
+			check_result "$E_NOTEXIST" "Failed to download $target_path from cloud"
+		fi
 
 		if [ ! -f "$dl_tmp" ]; then
-			check_result "$E_NOTEXIST" "Failed to download $target_file from cloud"
+			check_result "$E_NOTEXIST" "Downloaded file is missing"
 		fi
 
-		# Decrypt if encrypted (.aes or .enc)
-		final_tar="$BACKUP_DIR/$(basename "$target_file" | sed -e 's/\.aes$//' -e 's/\.enc$//')"
-		if [[ "$target_file" =~ \.(aes|enc)$ ]]; then
+		final_name=$(printf '%s' "$target_base" | sed -e 's/\.aes$//' -e 's/\.enc$//')
+		final_tar="$BACKUP_DIR/$final_name"
+		if [[ "$target_base" =~ \.(aes|enc)$ ]]; then
 			echo "[*] Decrypting AES-256 backup archive..."
 			if ! decrypt_file "$dl_tmp" "$final_tar" "$ENCRYPTION_KEY"; then
-				rm -f "$dl_tmp"
-				echo "[-] FAILED: Decryption aborted (missing or wrong ENCRYPTION_KEY)."
+				rm -f "$final_tar" "$dl_tmp" 2> /dev/null || true
+				echo "[-] FAILED: Decryption aborted (missing or wrong Master Encryption Passphrase)."
 				exit "${E_INVALID:-2}"
 			fi
-			rm -f "$dl_tmp"
+			rm -f "$dl_tmp" 2> /dev/null || true
 		else
 			mv "$dl_tmp" "$final_tar"
 		fi
 
-		chmod 640 "$final_tar"
+		# Set Hestia-compatible ownership so it appears in /list/backup/ immediately
+		owner_u="${final_name%%.*}"
+		if [ "$owner_u" != "docker-apps-configs" ] && id "$owner_u" > /dev/null 2>&1; then
+			chown "hestiaweb:${owner_u}" "$final_tar" 2> /dev/null || true
+			chmod 640 "$final_tar"
+		else
+			chown root:root "$final_tar" 2> /dev/null || true
+			chmod 600 "$final_tar"
+		fi
+
 		echo "[+] SUCCESS: Cloud backup restored to $final_tar"
 		exit 0
 		;;
 
-	configure)
-		# Saves configuration
-		p_provider=${provider_arg:-r2}
-		p_endpoint=$4
-		p_bucket=$5
-		p_access=$6
-		p_secret=$7
-		p_enc_key=$8
-		p_retention=${9:-14}
-
-		# Validate provider against the supported list
-		if ! [[ "$p_provider" =~ ^(r2|s3|gdrive|b2|wasabi|custom)$ ]]; then
-			echo "ERROR: Invalid PROVIDER '$p_provider' (supported: r2, s3, gdrive, b2, wasabi, custom)."
-			exit "${E_INVALID:-2}"
-		fi
-
-		# Reject values that could break out of the sourced config or traverse paths
-		for conf_val in "$p_provider" "$p_endpoint" "$p_bucket" "$p_access" \
-			"$p_secret" "$p_enc_key" "$p_retention" "$ACCOUNT_ID" "$REGION"; do
-			if [[ "$conf_val" == *"'"* ]] || [[ "$conf_val" == *$'\n'* ]] || [[ "$conf_val" == *..* ]]; then
-				echo "ERROR: Configuration values must not contain single quotes, newlines, or '..'."
-				exit "${E_INVALID:-2}"
-			fi
-		done
-
-		# Per-field whitelist checks
-		# NOTE: character sets are enumerated explicitly (no a-z ranges)
-		# so they stay locale-independent (e.g. tr_TR.UTF-8 excludes i/I)
-		re_endpoint='^https?://[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-]+$'
-		re_bucket='^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]+$'
-		re_secret='^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~+/=-]+$'
-		re_ident='^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-]+$'
-		if [ -n "$p_endpoint" ] && ! [[ "$p_endpoint" =~ $re_endpoint ]]; then
-			echo "ERROR: Invalid ENDPOINT (expected http(s)://host[:port][/path])."
-			exit "${E_INVALID:-2}"
-		fi
-		if ! [[ "$p_bucket" =~ $re_bucket ]]; then
-			echo "ERROR: Invalid BUCKET (allowed characters: letters, digits, '.', '_', '-')."
-			exit "${E_INVALID:-2}"
-		fi
-		if ! [[ "$p_access" =~ $re_secret ]]; then
-			echo "ERROR: Invalid ACCESS_KEY (allowed characters: letters, digits, '.', '_', '~', '+', '/', '=', '-')."
-			exit "${E_INVALID:-2}"
-		fi
-		if ! [[ "$p_secret" =~ $re_secret ]]; then
-			echo "ERROR: Invalid SECRET_KEY (allowed characters: letters, digits, '.', '_', '~', '+', '/', '=', '-')."
-			exit "${E_INVALID:-2}"
-		fi
-		if [ -n "$p_enc_key" ] && ! [[ "$p_enc_key" =~ $re_secret ]]; then
-			echo "ERROR: Invalid ENCRYPTION_KEY (allowed characters: letters, digits, '.', '_', '~', '+', '/', '=', '-')."
-			exit "${E_INVALID:-2}"
-		fi
-		if ! [[ "$p_retention" =~ ^[0123456789]+$ ]]; then
-			echo "ERROR: Invalid RETENTION_COUNT (must be numeric)."
-			exit "${E_INVALID:-2}"
-		fi
-		if [ -n "$ACCOUNT_ID" ] && ! [[ "$ACCOUNT_ID" =~ $re_ident ]]; then
-			echo "ERROR: Invalid ACCOUNT_ID (allowed characters: letters, digits, '_', '-')."
-			exit "${E_INVALID:-2}"
-		fi
-		if [ -n "$REGION" ] && ! [[ "$REGION" =~ $re_ident ]]; then
-			echo "ERROR: Invalid REGION (allowed characters: letters, digits, '_', '-')."
-			exit "${E_INVALID:-2}"
-		fi
-
-		cat > "$CLOUD_CONF" << EOF
-PROVIDER='$p_provider'
-ENDPOINT='$p_endpoint'
-REGION='${REGION:-auto}'
-BUCKET='$p_bucket'
-ACCESS_KEY='$p_access'
-SECRET_KEY='$p_secret'
-ACCOUNT_ID='$ACCOUNT_ID'
-ENCRYPTION_ENABLED='yes'
-ENCRYPTION_KEY='$p_enc_key'
-RETENTION_COUNT='$p_retention'
-AUTO_SYNC='daily'
-STATUS='configured'
-EOF
-		chmod 600 "$CLOUD_CONF"
-		echo "[+] SUCCESS: Cloud backup configuration updated."
-		exit 0
-		;;
-
 	show-config)
-		# Return sanitized (masked) JSON config for the active scope (never exposes raw secrets)
 		sec_set="false"
 		[ -n "$SECRET_KEY" ] && sec_set="true"
 		enc_set="false"
 		[ -n "$ENCRYPTION_KEY" ] && enc_set="true"
+		sa_set="false"
+		sa_email=""
+		if [ -s "$SA_FILE" ]; then
+			sa_set="true"
+			sa_email=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("client_email",""))' "$SA_FILE" 2> /dev/null || true)
+		fi
+		tok_set="false"
+		[ -s "$TOKEN_FILE" ] && tok_set="true"
+		rclone_ver=$(rclone version 2> /dev/null | head -n1 || echo "")
+
 		jq -nc \
 			--arg scope "$USER_SCOPE" \
-			--arg provider "${PROVIDER:-r2}" \
+			--arg provider "${PROVIDER:-gdrive}" \
 			--arg endpoint "${ENDPOINT:-}" \
+			--arg region "${REGION:-auto}" \
 			--arg bucket "${BUCKET:-nexvia-backups}" \
+			--arg remote_path "${REMOTE_PATH:-}" \
 			--arg access_key "${ACCESS_KEY:-}" \
 			--arg account_id "${ACCOUNT_ID:-}" \
+			--arg storage_class "${STORAGE_CLASS:-STANDARD}" \
+			--arg force_path_style "${FORCE_PATH_STYLE:-no}" \
+			--arg gdrive_auth_mode "${GDRIVE_AUTH_MODE:-oauth}" \
+			--arg gdrive_root_folder_id "${GDRIVE_ROOT_FOLDER_ID:-}" \
+			--arg gdrive_team_drive "${GDRIVE_TEAM_DRIVE:-}" \
+			--arg gdrive_sa_email "$sa_email" \
 			--arg enc_enabled "${ENCRYPTION_ENABLED:-yes}" \
 			--arg retention "${RETENTION_COUNT:-14}" \
 			--arg auto_sync "${AUTO_SYNC:-daily}" \
 			--arg status "${STATUS:-unconfigured}" \
 			--arg last_sync "${LAST_SYNC:-}" \
+			--arg rclone_ver "$rclone_ver" \
 			--argjson secret_set "$sec_set" \
 			--argjson enc_set "$enc_set" \
+			--argjson sa_set "$sa_set" \
+			--argjson token_set "$tok_set" \
 			'{
-				SCOPE:$scope, PROVIDER:$provider, ENDPOINT:$endpoint, BUCKET:$bucket,
-				ACCESS_KEY:$access_key, ACCOUNT_ID:$account_id,
-				ENCRYPTION_ENABLED:$enc_enabled, RETENTION_COUNT:$retention,
-				AUTO_SYNC:$auto_sync, STATUS:$status, LAST_SYNC:$last_sync,
-				SECRET_SET:$secret_set, ENC_SET:$enc_set
+				SCOPE:$scope, PROVIDER:$provider, ENDPOINT:$endpoint, REGION:$region,
+				BUCKET:$bucket, REMOTE_PATH:$remote_path, ACCESS_KEY:$access_key,
+				ACCOUNT_ID:$account_id, STORAGE_CLASS:$storage_class,
+				FORCE_PATH_STYLE:$force_path_style, GDRIVE_AUTH_MODE:$gdrive_auth_mode,
+				GDRIVE_ROOT_FOLDER_ID:$gdrive_root_folder_id, GDRIVE_TEAM_DRIVE:$gdrive_team_drive,
+				GDRIVE_SA_EMAIL:$gdrive_sa_email, ENCRYPTION_ENABLED:$enc_enabled,
+				RETENTION_COUNT:$retention, AUTO_SYNC:$auto_sync, STATUS:$status,
+				LAST_SYNC:$last_sync, RCLONE_VERSION:$rclone_ver,
+				SECRET_SET:$secret_set, ENC_SET:$enc_set, SA_SET:$sa_set, TOKEN_SET:$token_set
 			}'
 		exit 0
 		;;
 
 	configure-file)
-		# Read configuration safely from a 0600 temp file (secrets never appear in argv)
-		cfg_file="$3"
+		# Read configuration safely from a 0600 JSON file (supports multiline JSON keys/tokens cleanly)
+		cfg_file="$arg3"
 		if [ -z "$cfg_file" ] || [ ! -f "$cfg_file" ]; then
 			check_result "$E_ARGS" "Missing configuration file"
 		fi
-		prev_secret="$SECRET_KEY"
-		prev_enc="$ENCRYPTION_KEY"
-		prev_last_sync="$LAST_SYNC"
-		new_provider=""
-		new_endpoint=""
-		new_bucket=""
-		new_access=""
-		new_secret=""
-		new_account_id=""
-		new_enc_enabled="yes"
-		new_enc_key=""
-		new_retention="14"
-		new_auto_sync="daily"
-		while IFS='=' read -r k v; do
-			case "$k" in
-				PROVIDER) new_provider="$v" ;;
-				ENDPOINT) new_endpoint="$v" ;;
-				BUCKET) new_bucket="$v" ;;
-				ACCESS_KEY) new_access="$v" ;;
-				SECRET_KEY) new_secret="$v" ;;
-				ACCOUNT_ID) new_account_id="$v" ;;
-				ENCRYPTION_ENABLED) new_enc_enabled="$v" ;;
-				ENCRYPTION_KEY) new_enc_key="$v" ;;
-				RETENTION_COUNT) new_retention="$v" ;;
-				AUTO_SYNC) new_auto_sync="$v" ;;
-			esac
-		done < "$cfg_file"
-		rm -f "$cfg_file" 2> /dev/null || true
+		# Parse JSON payload safely via Python (validates every field & writes validated JSON files)
+		parsed_env=$(mktemp)
+		chmod 600 "$parsed_env"
+		trap 'rm -f "$cfg_file" "$parsed_env" 2>/dev/null || true' EXIT
 
-		[ -z "$new_secret" ] && new_secret="$prev_secret"
-		[ -z "$new_enc_key" ] && new_enc_key="$prev_enc"
-		[ "$new_provider" = "r2" ] && [ -n "$new_account_id" ] && [ -z "$new_endpoint" ] \
-			&& new_endpoint="https://${new_account_id}.r2.cloudflarestorage.com"
+		python3 - "$cfg_file" "$parsed_env" "$SA_FILE" "$TOKEN_FILE" "$USER_SCOPE" "$SECRET_KEY" "$ENCRYPTION_KEY" "$LAST_SYNC" << 'PYEOF'
+import json, os, re, shlex, sys
 
-		if ! [[ "$new_provider" =~ ^(r2|s3|gdrive|b2|wasabi|custom)$ ]]; then
-			check_result "$E_INVALID" "Invalid PROVIDER '$new_provider'"
+cfg_path, env_out, sa_path, tok_path, scope, prev_secret, prev_enc, prev_last_sync = sys.argv[1:9]
+raw = open(cfg_path, "r", encoding="utf-8").read().strip()
+
+# Support both JSON (new) and legacy KEY=VALUE format
+data = {}
+if raw.startswith("{"):
+    data = json.loads(raw)
+else:
+    for line in raw.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            data[k.strip()] = v.strip()
+
+def s(key, default=""):
+    val = data.get(key, default)
+    return "" if val is None else str(val).strip()
+
+provider = s("PROVIDER", "gdrive").lower()
+if provider not in ("gdrive", "r2", "s3", "wasabi", "b2", "custom"):
+    sys.exit(f"Invalid PROVIDER '{provider}'")
+
+endpoint = s("ENDPOINT")
+region = s("REGION")
+bucket = s("BUCKET", "nexvia-backups")
+remote_path = s("REMOTE_PATH").strip("/")
+access_key = s("ACCESS_KEY")
+secret_key = s("SECRET_KEY") or prev_secret
+account_id = s("ACCOUNT_ID")
+storage_class = s("STORAGE_CLASS", "STANDARD").upper()
+force_path_style = "yes" if s("FORCE_PATH_STYLE", "no").lower() in ("yes", "1", "true", "on") else "no"
+gdrive_auth_mode = s("GDRIVE_AUTH_MODE", "oauth").lower()
+gdrive_root_folder_id = s("GDRIVE_ROOT_FOLDER_ID")
+gdrive_team_drive = s("GDRIVE_TEAM_DRIVE")
+gdrive_sa_json = s("GDRIVE_SA_JSON")
+gdrive_token_json = s("GDRIVE_TOKEN_JSON")
+enc_enabled = "yes" if s("ENCRYPTION_ENABLED", "yes").lower() in ("yes", "1", "true", "on") else "no"
+enc_key = s("ENCRYPTION_KEY") or prev_enc
+retention = s("RETENTION_COUNT", "14")
+auto_sync = s("AUTO_SYNC", "daily").lower()
+
+# Extract Drive IDs if full Google Drive URLs were pasted
+def extract_drive_id(v):
+    m = re.search(r"/folders/([A-Za-z0-9_-]{8,128})", v)
+    if m:
+        return m.group(1)
+    m = re.search(r"[?&]id=([A-Za-z0-9_-]{8,128})", v)
+    if m:
+        return m.group(1)
+    return v
+
+gdrive_root_folder_id = extract_drive_id(gdrive_root_folder_id)
+gdrive_team_drive = extract_drive_id(gdrive_team_drive)
+
+# Provider-specific defaults
+if provider == "r2":
+    region = "auto"
+    if account_id and not endpoint:
+        endpoint = f"https://{account_id}.r2.cloudflarestorage.com"
+elif provider == "s3":
+    region = region or "eu-central-1"
+    endpoint = ""
+elif provider == "wasabi":
+    region = region or "eu-central-1"
+    if not endpoint:
+        endpoint = f"https://s3.{region}.wasabisys.com"
+elif provider == "b2":
+    endpoint = ""
+    region = ""
+elif provider == "gdrive":
+    endpoint = ""
+    region = ""
+    if gdrive_auth_mode not in ("oauth", "service_account"):
+        gdrive_auth_mode = "oauth"
+elif provider == "custom":
+    region = region or "us-east-1"
+
+if storage_class not in ("STANDARD", "STANDARD_IA", "ONEZONE_IA", "GLACIER_IR", "INTELLIGENT_TIERING"):
+    storage_class = "STANDARD"
+if auto_sync not in ("hourly", "daily", "weekly", "monthly", "manual"):
+    auto_sync = "daily"
+if not re.match(r"^[0-9]{1,3}$", retention) or int(retention) < 1 or int(retention) > 365:
+    sys.exit("Invalid RETENTION_COUNT (must be 1-365).")
+
+# Strict character whitelist validation (prevents INI/shell injection)
+re_ident = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+re_bucket = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+re_path = re.compile(r"^[A-Za-z0-9._ /-]{1,180}$")
+re_secret = re.compile(r"^[A-Za-z0-9._~+/=:@!#$%^&*()-]{1,512}$")
+re_endpoint = re.compile(r"^https?://[A-Za-z0-9._:/-]{3,255}$")
+
+for label, val in [
+    ("ENDPOINT", endpoint), ("REGION", region), ("BUCKET", bucket),
+    ("REMOTE_PATH", remote_path), ("ACCESS_KEY", access_key), ("SECRET_KEY", secret_key),
+    ("ACCOUNT_ID", account_id), ("ENCRYPTION_KEY", enc_key),
+    ("GDRIVE_ROOT_FOLDER_ID", gdrive_root_folder_id), ("GDRIVE_TEAM_DRIVE", gdrive_team_drive),
+]:
+    if "'" in val or "\n" in val or "\r" in val or ".." in val:
+        sys.exit(f"Invalid characters in {label} (quotes, newlines, and '..' are not allowed).")
+
+if endpoint and not re_endpoint.match(endpoint):
+    sys.exit("Invalid ENDPOINT URL.")
+if region and not re_ident.match(region):
+    sys.exit("Invalid REGION.")
+if provider != "gdrive" and (not bucket or not re_bucket.match(bucket)):
+    sys.exit("Invalid BUCKET name (use letters, digits, '.', '_', '-').")
+if remote_path and not re_path.match(remote_path):
+    sys.exit("Invalid REMOTE_PATH.")
+if account_id and not re_ident.match(account_id):
+    sys.exit("Invalid ACCOUNT_ID.")
+if gdrive_root_folder_id and not re_ident.match(gdrive_root_folder_id):
+    sys.exit("Invalid Google Drive Root Folder ID.")
+if gdrive_team_drive and not re_ident.match(gdrive_team_drive):
+    sys.exit("Invalid Google Drive Shared Drive ID.")
+if access_key and not re_secret.match(access_key):
+    sys.exit("Invalid ACCESS_KEY / CLIENT_ID.")
+if secret_key and not re_secret.match(secret_key):
+    sys.exit("Invalid SECRET_KEY / CLIENT_SECRET.")
+if enc_enabled == "yes" and not enc_key:
+    sys.exit("Master Encryption Passphrase is required when encryption is enabled.")
+if enc_key and not re_secret.match(enc_key):
+    sys.exit("Invalid ENCRYPTION_KEY characters.")
+
+# Validate & persist Google Drive JSON credentials into 0600 files
+os.makedirs(os.path.dirname(sa_path), exist_ok=True)
+if gdrive_sa_json:
+    try:
+        sa_obj = json.loads(gdrive_sa_json)
+    except Exception:
+        sys.exit("Invalid Google Service Account JSON syntax.")
+    if not isinstance(sa_obj, dict) or sa_obj.get("type") != "service_account" or not sa_obj.get("client_email") or not sa_obj.get("private_key"):
+        sys.exit("Service Account JSON must contain type='service_account', client_email, and private_key.")
+    with open(sa_path, "w", encoding="utf-8") as fh:
+        json.dump(sa_obj, fh, indent=2)
+    os.chmod(sa_path, 0o600)
+
+if gdrive_token_json:
+    try:
+        tok_obj = json.loads(gdrive_token_json)
+    except Exception:
+        sys.exit("Invalid Google Drive OAuth2 Token JSON syntax.")
+    if not isinstance(tok_obj, dict) or (not tok_obj.get("access_token") and not tok_obj.get("refresh_token")):
+        sys.exit("OAuth2 Token JSON must contain access_token or refresh_token.")
+    with open(tok_path, "w", encoding="utf-8") as fh:
+        json.dump(tok_obj, fh, separators=(",", ":"))
+    os.chmod(tok_path, 0o600)
+
+# Provider completeness checks
+if provider == "gdrive":
+    if gdrive_auth_mode == "service_account" and not os.path.isfile(sa_path):
+        sys.exit("Please paste a valid Google Service Account JSON key.")
+    if gdrive_auth_mode == "oauth" and not os.path.isfile(tok_path):
+        sys.exit("Please paste the Google Drive OAuth2 Token JSON (from 'rclone authorize drive').")
+else:
+    if not access_key or not secret_key:
+        sys.exit("Access Key ID and Secret Access Key are required.")
+    if provider == "r2" and not endpoint:
+        sys.exit("Cloudflare Account ID or R2 Endpoint URL is required.")
+    if provider == "custom" and not endpoint:
+        sys.exit("Custom S3 Endpoint URL is required.")
+
+kv = {
+    "PROVIDER": provider,
+    "ENDPOINT": endpoint,
+    "REGION": region,
+    "BUCKET": bucket,
+    "REMOTE_PATH": remote_path,
+    "ACCESS_KEY": access_key,
+    "SECRET_KEY": secret_key,
+    "ACCOUNT_ID": account_id,
+    "STORAGE_CLASS": storage_class,
+    "FORCE_PATH_STYLE": force_path_style,
+    "GDRIVE_AUTH_MODE": gdrive_auth_mode,
+    "GDRIVE_ROOT_FOLDER_ID": gdrive_root_folder_id,
+    "GDRIVE_TEAM_DRIVE": gdrive_team_drive,
+    "ENCRYPTION_ENABLED": enc_enabled,
+    "ENCRYPTION_KEY": enc_key,
+    "RETENTION_COUNT": retention,
+    "AUTO_SYNC": auto_sync,
+    "STATUS": "configured",
+    "LAST_SYNC": prev_last_sync,
+}
+with open(env_out, "w", encoding="utf-8") as fh:
+    for k, v in kv.items():
+        fh.write(f"{k}='{v}'\n")
+PYEOF
+		py_rc=$?
+		if [ "$py_rc" -ne 0 ]; then
+			exit "${E_INVALID:-2}"
 		fi
-		for conf_val in "$new_provider" "$new_endpoint" "$new_bucket" "$new_access" \
-			"$new_secret" "$new_enc_key" "$new_retention" "$new_account_id" "$new_auto_sync"; do
-			if [[ "$conf_val" == *"'"* ]] || [[ "$conf_val" == *$'\n'* ]] || [[ "$conf_val" == *..* ]]; then
-				check_result "$E_INVALID" "Configuration values must not contain single quotes, newlines, or '..'."
+
+		# SSRF check on endpoint before writing config
+		new_ep=$(grep -m1 "^ENDPOINT=" "$parsed_env" | cut -d"'" -f2)
+		if [ -n "$new_ep" ]; then
+			if ! validate_endpoint_url "$new_ep" "$USER_SCOPE"; then
+				exit "${E_INVALID:-2}"
 			fi
-		done
-		re_endpoint='^https?://[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-]+$'
-		re_bucket='^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]+$'
-		re_secret='^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~+/=-]+$'
-		re_ident='^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-]+$'
-		if [ -n "$new_endpoint" ] && ! [[ "$new_endpoint" =~ $re_endpoint ]]; then
-			check_result "$E_INVALID" "Invalid ENDPOINT (expected http(s)://host[:port][/path])."
 		fi
-		if [ -n "$new_bucket" ] && ! [[ "$new_bucket" =~ $re_bucket ]]; then
-			check_result "$E_INVALID" "Invalid BUCKET."
-		fi
-		if [ -n "$new_access" ] && ! [[ "$new_access" =~ $re_secret ]]; then
-			check_result "$E_INVALID" "Invalid ACCESS_KEY."
-		fi
-		if [ -n "$new_secret" ] && ! [[ "$new_secret" =~ $re_secret ]]; then
-			check_result "$E_INVALID" "Invalid SECRET_KEY."
-		fi
-		if [ -n "$new_enc_key" ] && ! [[ "$new_enc_key" =~ $re_secret ]]; then
-			check_result "$E_INVALID" "Invalid ENCRYPTION_KEY."
-		fi
-		if [ -n "$new_account_id" ] && ! [[ "$new_account_id" =~ $re_ident ]]; then
-			check_result "$E_INVALID" "Invalid ACCOUNT_ID."
-		fi
-		if ! [[ "$new_retention" =~ ^[0123456789]+$ ]]; then
-			check_result "$E_INVALID" "Invalid RETENTION_COUNT."
-		fi
-		if ! [[ "$new_auto_sync" =~ ^(daily|weekly|hourly|manual|off)$ ]]; then
-			new_auto_sync="daily"
-		fi
-		if [ "$new_enc_enabled" != "yes" ] && [ "$new_enc_enabled" != "no" ]; then
-			new_enc_enabled="yes"
-		fi
+
 		mkdir -p "$(dirname "$CLOUD_CONF")"
-		cat > "$CLOUD_CONF" << EOF
-# NexviaCP Cloud Backup Configuration (${USER_SCOPE}: ${user})
-PROVIDER='${new_provider}'
-ENDPOINT='${new_endpoint}'
-REGION='${REGION:-auto}'
-BUCKET='${new_bucket:-nexvia-backups}'
-ACCESS_KEY='${new_access}'
-SECRET_KEY='${new_secret}'
-ACCOUNT_ID='${new_account_id}'
-ENCRYPTION_ENABLED='${new_enc_enabled}'
-ENCRYPTION_KEY='${new_enc_key}'
-RETENTION_COUNT='${new_retention:-14}'
-AUTO_SYNC='${new_auto_sync:-daily}'
-STATUS='configured'
-LAST_SYNC='${prev_last_sync}'
-EOF
+		{
+			echo "# NexviaCP Cloud Backup Configuration (${USER_SCOPE}: ${user})"
+			cat "$parsed_env"
+		} > "$CLOUD_CONF"
 		chmod 600 "$CLOUD_CONF"
+		chown root:root "$CLOUD_CONF" 2> /dev/null || true
+
+		# Ensure cron dispatcher exists whenever auto-sync is enabled
+		new_sched=$(grep -m1 "^AUTO_SYNC=" "$parsed_env" | cut -d"'" -f2)
+		if [ "$new_sched" != "manual" ]; then
+			ensure_cloud_cron
+		fi
+
 		echo "[+] SUCCESS: Cloud backup configuration saved (${USER_SCOPE})."
 		exit 0
 		;;
 
 	*)
-		check_result "$E_INVALID" "Unknown action '$action' (use sync|backup-and-sync|list|restore|test|configure|configure-file|show-config)"
+		check_result "$E_INVALID" "Unknown action '$action' (use test|sync|sync-async|backup-and-sync|backup-and-sync-async|status|list|restore|configure-file|show-config)"
 		;;
 esac
 

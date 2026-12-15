@@ -305,7 +305,7 @@ ADMIN_ONLY_PAGES = [
     "/list/api/", "/list/resources/", "/list/ai-healing/", "/list/anomalies/",
     "/list/health/", "/list/notify/", "/list/domain-expiry/", "/list/cves/",
     "/list/maintenance/", "/list/mail_queue/", "/list/api-audit/", "/list/servers/",
-    "/list/templates/", "/list/cloud-backup/", "/edit/server/github/", "/edit/template/",
+    "/list/templates/", "/edit/server/github/", "/edit/template/",
     "/add/docker/", "/list/server/", "/list/server/preview/", "/list/rrd/", "/list/package/",
     "/add/user/", "/list/firewall/", "/list/ip/", "/list/updates/",
 ]
@@ -551,10 +551,27 @@ def run_php_tests():
         body_txt = html.unescape(body)
         check("100.00 mb" in body_txt and "250.00 mb" in body_txt,
               "customer sidebar footer shows own disk (100 mb) & bandwidth (250 mb)")
-        check('href="/list/cloud-backup/"' not in p.request("GET", "/list/backup/")[2],
-              "backup list hides Cloud Backup button for customer")
+        check('href="/list/cloud-backup/"' in p.request("GET", "/list/backup/")[2],
+              "backup list exposes isolated Cloud Backup button for customer")
+        p.reset_log()
+        status, _, cb_body = p.request("GET", "/list/cloud-backup/")
+        cb_calls = p.called("v-backup-cloud-sync")
+        check(status == 200 and cb_calls and all(c[1] == "musteri" for c in cb_calls),
+              "customer /list/cloud-backup/ is strictly scoped to own username (never all/admin)",
+              f"status={status} calls={cb_calls}")
+        check("Google Drive" in cb_body and "rclone authorize" in cb_body,
+              "cloud-backup UI renders Google Drive option and setup guide")
         check(p.request("GET", "/list/stats/")[0] == 200,
               "customer with empty stats.log gets HTTP 200 on /list/stats/")
+
+        # Admin global /list/cloud-backup/ uses 'all' scope
+        p.login("admin", "admin")
+        p.reset_log()
+        status, _, _ = p.request("GET", "/list/cloud-backup/")
+        cb_calls = p.called("v-backup-cloud-sync")
+        check(status == 200 and cb_calls and all(c[1] == "all" for c in cb_calls),
+              "admin global /list/cloud-backup/ uses server-wide 'all' scope",
+              f"status={status} calls={cb_calls}")
 
         # 3) Admin impersonating customer sees customer's counts and hides admin sections
         p.login("admin", "admin", look="musteri")
@@ -564,11 +581,18 @@ def run_php_tests():
         check('href="/list/docker/"' not in body and 'href="/list/api/"' not in body and 'href="/list/demo/"' not in body,
               "impersonated sidebar hides admin-only Infrastructure/Manage/Demo items")
 
-        # 4) Suspended customer footer role pill is Read-only (never Admin)
+        # 4) Suspended customer footer role pill is Read-only (never Admin) & cannot mutate cloud backup
         p.login("askida", "user")
         status, _, body = p.request("GET", "/list/web/")
         check('<span class="nx-user-role">Admin</span>' not in body,
               "suspended customer is never labeled Admin in sidebar footer")
+        p.reset_log()
+        p.request("POST", "/list/cloud-backup/", {"token": TOKEN, "save_settings": "1", "provider": "gdrive"})
+        p.request("GET", "/list/cloud-backup/?sync_now=1&token=" + TOKEN)
+        p.request("GET", "/list/cloud-backup/?restore_file=askida.2026-12-15.tar&token=" + TOKEN)
+        check(not p.called("v-backup-cloud-sync"),
+              "suspended (read-only) customer cannot save/sync/restore cloud backup",
+              f"calls={p.called('v-backup-cloud-sync')}")
     finally:
         p.close()
 
