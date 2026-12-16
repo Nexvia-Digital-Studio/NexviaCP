@@ -230,14 +230,21 @@ chown -R "$DEMO_POOL_USER:$DEMO_POOL_GROUP" "$demo_dir"
 
 echo "[*] Cloning ${repo_norm} (branch: ${branch})…"
 clone_rc=0
-demo_git clone --depth 1 -b "$branch" -- "$repo_url" "$demo_dir/.src" 2>/dev/null || {
+clone_err=$(mktemp /tmp/nexvia-demo-clone.XXXXXX)
+demo_git clone --depth 1 -b "$branch" -- "$repo_url" "$demo_dir/.src" 2>"$clone_err" || {
 	# Requested branch may not exist — fall back to the repo default.
-	demo_git clone --depth 1 -- "$repo_url" "$demo_dir/.src" 2>/dev/null || clone_rc=1
+	rm -rf "$demo_dir/.src"
+	mkdir -p "$demo_dir/.src"
+	chown "$DEMO_POOL_USER:$DEMO_POOL_GROUP" "$demo_dir/.src"
+	demo_git clone --depth 1 -- "$repo_url" "$demo_dir/.src" 2>>"$clone_err" || clone_rc=1
 }
 if [ "$clone_rc" != "0" ]; then
 	rm -rf "$demo_dir"
-	check_result "$E_CONNECT" "git clone failed for ${repo_url} (private repo? check GITHUB_TOKEN)"
+	clone_msg=$(demo_clone_error_reason "$clone_err" "$repo_norm")
+	rm -f "$clone_err"
+	check_result "$E_CONNECT" "git clone failed for ${repo_norm}: ${clone_msg}"
 fi
+rm -f "$clone_err"
 
 # Record the branch that is actually checked out (the fallback above may
 # have landed on the default branch instead of the requested one).

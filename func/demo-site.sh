@@ -103,6 +103,31 @@ demo_git() {
 	return $rc
 }
 
+# Turn git clone stderr (file $1) into a one-line, token-free reason for
+# the panel. $2 is owner/repo, used in the hints.
+demo_clone_error_reason() {
+	local errfile="$1" repo="$2" raw last
+	raw=$(sed -E 's/(github_pat_|gh[pousr]_)[A-Za-z0-9_]+/***/g; s#https://[^@/ ]+@#https://#g' \
+		"$errfile" 2>/dev/null | tr -d '\r')
+	if [ -z "$GITHUB_TOKEN" ] && grep -qiE 'not found|could not read Username|Authentication failed|terminal prompts disabled' <<<"$raw"; then
+		echo "no GITHUB_TOKEN is configured and ${repo} is private or does not exist — set one in Server > GitHub"
+	elif grep -qiE 'Repository not found|could not read Username|terminal prompts disabled|returned error: 404' <<<"$raw"; then
+		echo "repository not found or the GitHub token cannot access it — add ${repo} to the token's repository access (fine-grained PAT: Repository access + Contents: Read) or check the name"
+	elif grep -qiE 'Authentication failed|Invalid username or (password|token)|returned error: 401' <<<"$raw"; then
+		echo "GitHub rejected the token (expired or revoked) — create a new token and save it in Server > GitHub"
+	elif grep -qiE 'returned error: 403|SAML|SSO' <<<"$raw"; then
+		echo "access denied (403) — the organization may require approving or SSO-authorizing the token for ${repo}"
+	elif grep -qiE 'Could not resolve host|Failed to connect|timed out|Connection refused' <<<"$raw"; then
+		echo "cannot reach github.com from the server (network/DNS)"
+	elif grep -qiE 'No space left' <<<"$raw"; then
+		echo "no space left on the server disk"
+	else
+		last=$(grep -E '^(fatal|error):' <<<"$raw" | tail -n 1)
+		[ -n "$last" ] || last=$(grep -v '^\s*$' <<<"$raw" | tail -n 1)
+		echo "${last:-unknown git error}" | cut -c1-300
+	fi
+}
+
 # Publish the clone (.src[/subdir]) into the served tree, then normalize
 # permissions: dirs 755 / files 644 owned by the pool user (nginx reads
 # statics, PHP may write inside its own tree). .src is locked to 700 so
