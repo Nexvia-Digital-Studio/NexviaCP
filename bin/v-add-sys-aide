@@ -69,6 +69,10 @@ if [ "$arg1" = "--remove" ]; then
 		rm -f "$CRON_FILE"
 		echo "Removed $CRON_FILE"
 	fi
+	# Give the daily check back to the distro timer we switched off.
+	if command -v systemctl > /dev/null 2>&1 && systemctl cat dailyaidecheck.timer > /dev/null 2>&1; then
+		systemctl enable --now dailyaidecheck.timer > /dev/null 2>&1 && echo "Re-enabled dailyaidecheck.timer"
+	fi
 	# Remove managed conf.d file (both supported name variants)
 	if [ -f "$AIDE_CONFD_DIR/95_nexvia" ] || [ -f "$AIDE_CONFD_DIR/95_nexvia.conf" ]; then
 		rm -f "$AIDE_CONFD_DIR/95_nexvia" "$AIDE_CONFD_DIR/95_nexvia.conf"
@@ -114,7 +118,7 @@ mkdir -p "$DATA_DIR"
 AIDE_RULES='
 # BEGIN NexviaCP AIDE (managed block, do not edit)
 # NexviaCP file-integrity watch rules (managed by v-add-sys-aide)
-# rules-version: 3
+# rules-version: 4
 NexviaContent = p+i+n+u+g+sha256
 # Site code: content, owner, mode, size and inode; not timestamps.
 NexviaScript = p+u+g+s+n+i+sha256
@@ -125,6 +129,15 @@ NexviaDir = p+u+g+ftype
 # A touch that leaves content, owner and mode as they were is not news:
 # content changes still show through the checksums.
 report_ignore_changed_attrs = c+m
+
+# The distro default "Checksums = H" runs every compiled-in hash (md5,
+# sha1, sha256, sha512, rmd160, tiger, whirlpool, gost...) on each file,
+# which made the daily check run past its one-hour limit. One strong
+# hash is enough to see a content change and is about ten times faster.
+# The groups built on it are redefined so that "/ 0 Full" picks it up.
+Checksums = sha256
+StaticFile = m+c+Checksums
+Full = InodeData+StaticFile
 
 # The distro config ends with "/ 0 Full", so everything not excluded here
 # is hashed. Only runtime state, caches, queues and build trees are
@@ -241,8 +254,18 @@ else
 	deployed="block:$AIDE_MAIN_CONF"
 fi
 
+# Ubuntu's aide-common ships dailyaidecheck.timer (01:50 plus up to 2h
+# random delay), a second full check of the same database. It overlaps
+# the 03:40 run, doubles the disk and CPU load and makes the NexviaCP
+# check either time out or skip with "already in progress". NexviaCP
+# runs the daily check itself, so the distro timer is switched off;
+# --remove switches it back on.
+if command -v systemctl > /dev/null 2>&1 && systemctl is-enabled dailyaidecheck.timer > /dev/null 2>&1; then
+	systemctl disable --now dailyaidecheck.timer > /dev/null 2>&1 && echo "Disabled dailyaidecheck.timer (NexviaCP runs the daily check)."
+fi
+
 if [ "$arg1" = "--apply-rules" ]; then
-	if [ "$deployed" = "block:$AIDE_MAIN_CONF" ] && ! grep -Fq '# rules-version: 3' "$AIDE_MAIN_CONF"; then
+	if [ "$deployed" = "block:$AIDE_MAIN_CONF" ] && ! grep -Fq '# rules-version: 4' "$AIDE_MAIN_CONF"; then
 		echo "Existing AIDE managed block requires a configuration update."
 		exit 1
 	fi

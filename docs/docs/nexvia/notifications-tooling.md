@@ -92,7 +92,9 @@ Each finding is sorted into one of four groups:
 - **site**: other site code (deploys land here)
 - **other**: everything else
 
-The baseline is only rebuilt on request, so the totals are the drift since the last rebuild. The alert mail therefore lists only findings that were not in the last delivered alert, with examples and the folders they are in; nothing new means no mail. It is `CRITICAL` when a new finding is critical or suspicious and `WARNING` otherwise. After changing the rules, run `v-add-sys-aide --apply-rules`, review the last report, then rebuild the baseline (`v-add-sys-aide reinit`).
+Each file is hashed with SHA-256 only. The distro default runs every compiled-in hash on every file, which is about ten times slower and pushed the daily check past its one-hour limit. Setup and `--apply-rules` also switch off Ubuntu's own `dailyaidecheck.timer`, a second full check that overlaps the 03:40 run; `--remove` switches it back on.
+
+The baseline is only rebuilt on request, so the totals are the drift since the last rebuild. The alert mail therefore lists only findings that were not in the last delivered alert, with examples and the folders they are in; nothing new means no mail. It is `CRITICAL` when a new finding is critical or suspicious and `WARNING` otherwise. After changing the rules, run `v-add-sys-aide --apply-rules`, review the last report, then rebuild the baseline (`v-add-sys-aide reinit`). Rebuild it straight away: until then every check warns that the stored hashes differ from the configured ones.
 
 ## Metrics
 
