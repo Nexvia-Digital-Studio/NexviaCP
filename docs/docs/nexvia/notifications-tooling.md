@@ -81,6 +81,21 @@ v-list-sys-aide [FORMAT]      # status of the last check
 
 `v-add-sys-aide` builds the initial database (takes several minutes) and installs `/etc/cron.d/nexvia-aide` for a daily 03:40 integrity check. `--remove` deletes the cron job and managed config (AIDE stays installed).
 
+The distro config watches the whole filesystem (`/ 0 Full`), so the managed rules exclude runtime state and build trees that change every day: PHP and panel sessions, mail queues, package lists, ClamAV signatures, snap revisions, root caches, demo-site clones and npm caches. Binaries, `/etc`, cron, panel code and panel user/firewall/key data stay watched, and a `touch` alone (ctime/mtime) is not reported because content changes still show through the checksums.
+
+In web roots (`/var/www`, `/home/USER/web/DOMAIN/public_html` and `cgi-bin`, published demo trees) only server-side code is hashed: PHP and other scripts, `.htaccess`, `.user.ini`, and git `config`/hooks. This includes upload and cache folders, so a web shell dropped there is reported, while images, cache files and build output are not. The rest of `/home` stays out except `~/.ssh/authorized_keys`.
+
+Each finding is sorted into one of four groups:
+
+- **critical**: system binaries and libraries, `/etc`, panel code, crontabs, SSH `authorized_keys`, git config/hooks in web roots
+- **suspicious**: a script inside an `uploads`, `cache`, `tmp` or similar folder of a web root
+- **site**: other site code (deploys land here)
+- **other**: everything else
+
+Each file is hashed with SHA-256 only. The distro default runs every compiled-in hash on every file, which is about ten times slower and pushed the daily check past its one-hour limit. Setup and `--apply-rules` also switch off Ubuntu's own `dailyaidecheck.timer`, a second full check that overlaps the 03:40 run; `--remove` switches it back on.
+
+The baseline is only rebuilt on request, so the totals are the drift since the last rebuild. The alert mail therefore lists only findings that were not in the last delivered alert, with examples and the folders they are in; nothing new means no mail. It is `CRITICAL` when a new finding is critical or suspicious and `WARNING` otherwise. After changing the rules, run `v-add-sys-aide --apply-rules`, review the last report, then rebuild the baseline (`v-add-sys-aide reinit`). Rebuild it straight away: until then every check warns that the stored hashes differ from the configured ones.
+
 ## Metrics
 
 ```bash
