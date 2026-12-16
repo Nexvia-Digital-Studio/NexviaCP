@@ -7,6 +7,15 @@ include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 // Check token
 verify_csrf($_GET);
 
+if (($_SESSION["userContext"] ?? "") !== "admin") {
+	header("Location: /list/dns/");
+	exit();
+}
+
+if (!empty($_GET["user"])) {
+	$user = quoteshellarg($_GET["user"]);
+}
+
 // DNS domain
 if (!empty($_GET["domain"]) && empty($_GET["record_id"])) {
 	$v_domain = quoteshellarg($_GET["domain"]);

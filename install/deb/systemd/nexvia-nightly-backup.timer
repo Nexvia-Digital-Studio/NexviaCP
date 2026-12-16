@@ -1,0 +1,10 @@
+[Unit]
+Description=NEXVIA gece yedegi - her gun 03:00 (Turkiye saati)
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Europe/Istanbul
+Persistent=false
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target

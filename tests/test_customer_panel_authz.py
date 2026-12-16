@@ -20,6 +20,7 @@ symlink and checks that root never reads, chowns or rewrites the target.
 Usage: python3 tests/test_customer_panel_authz.py
 """
 
+import html
 import http.client
 import json
 import os
@@ -85,9 +86,26 @@ if cmd == "v-list-web-domain":
     out("Error: web domain " + d + " doesn't exist", 3)
 if cmd in ("v-list-web-templates", "v-list-web-templates-proxy"):
     out(fx["templates"])
+if cmd == "v-list-web-domain-apps":
+    out(fx.get("web_domain_apps", {}))
+if cmd == "v-list-docker-app-databases":
+    out(fx.get("docker_dbs", {}))
+if cmd == "v-list-dns-domains":
+    out(fx.get("dns", {}).get(args[0], {}))
+if cmd == "v-list-mail-domains":
+    out(fx.get("mail", {}).get(args[0], {}))
+if cmd == "v-list-databases":
+    out(fx.get("db", {}).get(args[0], {}))
+if cmd == "v-list-cron-jobs":
+    out(fx.get("cron", {}).get(args[0], {}))
+if cmd == "v-list-user-backups":
+    out(fx.get("backups", {}).get(args[0], {}))
+if cmd == "v-list-user-stats":
+    out(fx.get("stats", {}).get(args[0], {}))
+if cmd == "v-list-users-stats":
+    out(fx.get("users_stats", {}))
 if cmd in ("v-list-web-templates-backend", "v-list-web-stats", "v-list-user-ips",
-           "v-list-sys-ips", "v-list-databases", "v-list-web-domain-apps",
-           "v-list-docker-app-databases", "v-list-user-notifications"):
+           "v-list-sys-ips", "v-list-user-notifications"):
     out({})
 if cmd == "v-get-sys-sso-key":
     sys.exit(2)
@@ -287,9 +305,9 @@ ADMIN_ONLY_PAGES = [
     "/list/api/", "/list/resources/", "/list/ai-healing/", "/list/anomalies/",
     "/list/health/", "/list/notify/", "/list/domain-expiry/", "/list/cves/",
     "/list/maintenance/", "/list/mail_queue/", "/list/api-audit/", "/list/servers/",
-    "/list/templates/", "/list/cloud-backup/", "/edit/server/github/", "/edit/template/",
-    "/add/docker/", "/list/server/", "/list/rrd/", "/list/package/", "/add/user/",
-    "/list/firewall/", "/list/ip/", "/list/updates/",
+    "/list/templates/", "/edit/server/github/", "/edit/template/",
+    "/add/docker/", "/list/server/", "/list/server/preview/", "/list/rrd/", "/list/package/",
+    "/add/user/", "/list/firewall/", "/list/ip/", "/list/updates/",
 ]
 
 # Root-side commands a customer must never be able to trigger from the panel.
@@ -423,6 +441,158 @@ def run_php_tests():
         status, loc, _ = p.request("GET", "/list/web/")
         check(status in (301, 302, 303) and "/login" in loc,
               "deleted account's session is destroyed", f"loc={loc}")
+
+        # --- customer cannot suspend/unsuspend, access terminal, or read other logs ---
+        p.login("musteri")
+        p.reset_log()
+        for ep in (
+            "/suspend/web/?domain=musteri.example&token=" + TOKEN,
+            "/unsuspend/web/?domain=musteri.example&token=" + TOKEN,
+            "/suspend/mail/?domain=musteri.example&token=" + TOKEN,
+            "/unsuspend/mail/?domain=musteri.example&token=" + TOKEN,
+            "/suspend/db/?database=musteri_db&token=" + TOKEN,
+            "/unsuspend/db/?database=musteri_db&token=" + TOKEN,
+            "/suspend/cron/?job=1&token=" + TOKEN,
+            "/unsuspend/cron/?job=1&token=" + TOKEN,
+            "/suspend/dns/?domain=musteri.example&token=" + TOKEN,
+            "/unsuspend/dns/?domain=musteri.example&token=" + TOKEN,
+        ):
+            status, loc, _ = p.request("GET", ep)
+            check(status in (301, 302, 303), f"customer GET {ep.split('?')[0]} is redirected",
+                  f"status={status} loc={loc}")
+        p.request("POST", "/bulk/web/", {"token": TOKEN, "action": "unsuspend", "domain[]": ["musteri.example"]})
+        p.request("POST", "/bulk/mail/", {"token": TOKEN, "action": "unsuspend", "domain[]": ["musteri.example"]})
+        p.request("POST", "/bulk/db/", {"token": TOKEN, "action": "unsuspend", "database[]": ["musteri_db"]})
+        spnd_calls = [c[0] for c in p.calls() if "suspend" in c[0]]
+        check(not spnd_calls, "customer can never trigger suspend/unsuspend commands", f"called={spnd_calls}")
+
+        # customer cannot toggle LOGIN_DISABLED via /edit/user/
+        p.reset_log()
+        p.request("POST", "/edit/user/?user=musteri&token=" + TOKEN,
+                  {"token": TOKEN, "save": "1", "v_login_disabled": "on", "v_sort_order": "name"})
+        login_dis_calls = [c for c in p.calls() if c[0] == "v-change-user-config-value" and "LOGIN_DISABLED" in c]
+        check(not login_dis_calls, "customer cannot modify LOGIN_DISABLED on /edit/user/", f"called={login_dis_calls}")
+
+        # customer cannot open /list/terminal/ when disabled
+        status, loc, _ = p.request("GET", "/list/terminal/")
+        check(status in (301, 302, 303) and "/list/web" in loc,
+              "customer redirected away from /list/terminal/ when disabled", f"status={status} loc={loc}")
+
+        # customer cannot stream another tenant's live logs
+        p.reset_log()
+        status, loc, body = p.request("GET", "/list/logs/?domain=baskasi.example&ajax=1")
+        check(status == 403 and not p.called("v-stream-domain-logs"),
+              "customer cannot stream another user's live logs", f"status={status} calls={p.calls()}")
+
+        # --- sidebar counters: Admin Overview vs Impersonation vs Customer ---
+        fx2 = fixtures()
+        fx2["config"]["DNS_SYSTEM"] = "bind9"
+        fx2["config"]["MAIL_SYSTEM"] = "exim4"
+        fx2["config"]["CRON_SYSTEM"] = "cron"
+        fx2["config"]["BACKUP_SYSTEM"] = "local"
+        fx2["users"]["admin"].update({
+            "U_USERS": "4", "U_WEB_DOMAINS": "1", "U_DNS_DOMAINS": "1", "U_MAIL_DOMAINS": "0",
+            "U_MAIL_ACCOUNTS": "0", "U_DATABASES": "1", "U_CRON_JOBS": "0", "U_BACKUPS": "5",
+            "BACKUPS": "5", "U_DISK": "10", "U_BANDWIDTH": "20",
+        })
+        fx2["users"]["musteri"].update({
+            "U_WEB_DOMAINS": "3", "U_DNS_DOMAINS": "2", "U_MAIL_DOMAINS": "4",
+            "U_MAIL_ACCOUNTS": "7", "U_DATABASES": "2", "U_CRON_JOBS": "5", "U_BACKUPS": "2",
+            "BACKUPS": "3", "U_DISK": "100", "U_BANDWIDTH": "250",
+        })
+        fx2["users"]["askida"].update({
+            "U_WEB_DOMAINS": "1", "U_DNS_DOMAINS": "0", "U_MAIL_DOMAINS": "1",
+            "U_MAIL_ACCOUNTS": "2", "U_DATABASES": "1", "U_CRON_JOBS": "1", "U_BACKUPS": "1",
+            "BACKUPS": "2", "U_DISK": "50", "U_BANDWIDTH": "30",
+        })
+        fx2["docker_dbs"] = {
+            "app1:db1": {"APP": "app1", "DATABASE": "db1", "TYPE": "pgsql", "OWNER": "musteri", "DISK_MB": 10},
+            "app2:db2": {"APP": "app2", "DATABASE": "db2", "TYPE": "pgsql", "OWNER": "baskasi", "DISK_MB": 20},
+        }
+        fx2["web_domain_apps"] = {
+            "api1.example": {"USER": "admin", "DOMAIN": "api1.example", "TYPE": "node-js", "PORT": "3001", "STATUS": "running"},
+            "api2.example": {"USER": "musteri", "DOMAIN": "api2.example", "TYPE": "docker", "PORT": "3002", "STATUS": "running"},
+        }
+        p.write_fixtures(fx2)
+
+        def sidebar_badge(html, href):
+            m = re.search(
+                r'href="' + re.escape(href) + r'"[^>]*>.*?<span class="nx-nav-badge">([^<]+)</span>',
+                html, re.S,
+            )
+            return m.group(1).strip() if m else None
+
+        # 1) Admin overview sees exact aggregated counts across all 4 users + all docker DBs
+        p.login("admin", "admin")
+        status, _, body = p.request("GET", "/list/user/")
+        check(status == 200, "admin overview /list/user/ renders", f"status={status}")
+        check(sidebar_badge(body, "/list/user/") == "4", "admin sidebar Users badge == 4", f"got={sidebar_badge(body, '/list/user/')}")
+        check(sidebar_badge(body, "/list/web/") == "5", "admin sidebar Web badge == 5 (aggregated)", f"got={sidebar_badge(body, '/list/web/')}")
+        check(sidebar_badge(body, "/list/dns/") == "3", "admin sidebar DNS badge == 3 (aggregated)", f"got={sidebar_badge(body, '/list/dns/')}")
+        check(sidebar_badge(body, "/list/mail/") == "5", "admin sidebar Mail badge == 5 (aggregated)", f"got={sidebar_badge(body, '/list/mail/')}")
+        check(sidebar_badge(body, "/list/db/") == "6", "admin sidebar DB badge == 6 (4 Hestia + 2 Docker)", f"got={sidebar_badge(body, '/list/db/')}")
+        check(sidebar_badge(body, "/list/cron/") == "6", "admin sidebar Cron badge == 6 (aggregated)", f"got={sidebar_badge(body, '/list/cron/')}")
+        check(sidebar_badge(body, "/list/backup/") == "8", "admin sidebar Backups badge == 8 (aggregated, not 5/5)", f"got={sidebar_badge(body, '/list/backup/')}")
+        check(sidebar_badge(body, "/list/api/") == "2", "admin sidebar API Services badge == 2 (no double count)", f"got={sidebar_badge(body, '/list/api/')}")
+        body_txt = html.unescape(body)
+        check("160.00 mb" in body_txt and "300.00 mb" in body_txt,
+              "admin sidebar footer shows aggregated disk (160 mb) & bandwidth (300 mb)")
+
+        # 2) Customer login sees strictly own counts + own docker DB only
+        p.login("musteri", "user")
+        status, _, body = p.request("GET", "/list/web/")
+        check(sidebar_badge(body, "/list/user/") is None, "customer sidebar hides Users")
+        check(sidebar_badge(body, "/list/web/") == "3", "customer sidebar Web badge == 3", f"got={sidebar_badge(body, '/list/web/')}")
+        check(sidebar_badge(body, "/list/dns/") == "2", "customer sidebar DNS badge == 2", f"got={sidebar_badge(body, '/list/dns/')}")
+        check(sidebar_badge(body, "/list/mail/") == "4", "customer sidebar Mail badge == 4", f"got={sidebar_badge(body, '/list/mail/')}")
+        check(sidebar_badge(body, "/list/db/") == "3", "customer sidebar DB badge == 3 (2 own + 1 own Docker)", f"got={sidebar_badge(body, '/list/db/')}")
+        check(sidebar_badge(body, "/list/cron/") == "5", "customer sidebar Cron badge == 5", f"got={sidebar_badge(body, '/list/cron/')}")
+        check(sidebar_badge(body, "/list/backup/") == "2/3", "customer sidebar Backups badge == 2/3", f"got={sidebar_badge(body, '/list/backup/')}")
+        body_txt = html.unescape(body)
+        check("100.00 mb" in body_txt and "250.00 mb" in body_txt,
+              "customer sidebar footer shows own disk (100 mb) & bandwidth (250 mb)")
+        check('href="/list/cloud-backup/"' in p.request("GET", "/list/backup/")[2],
+              "backup list exposes isolated Cloud Backup button for customer")
+        p.reset_log()
+        status, _, cb_body = p.request("GET", "/list/cloud-backup/")
+        cb_calls = p.called("v-backup-cloud-sync")
+        check(status == 200 and cb_calls and all(c[1] == "musteri" for c in cb_calls),
+              "customer /list/cloud-backup/ is strictly scoped to own username (never all/admin)",
+              f"status={status} calls={cb_calls}")
+        check("Google Drive" in cb_body and "rclone authorize" in cb_body,
+              "cloud-backup UI renders Google Drive option and setup guide")
+        check(p.request("GET", "/list/stats/")[0] == 200,
+              "customer with empty stats.log gets HTTP 200 on /list/stats/")
+
+        # Admin global /list/cloud-backup/ uses 'all' scope
+        p.login("admin", "admin")
+        p.reset_log()
+        status, _, _ = p.request("GET", "/list/cloud-backup/")
+        cb_calls = p.called("v-backup-cloud-sync")
+        check(status == 200 and cb_calls and all(c[1] == "all" for c in cb_calls),
+              "admin global /list/cloud-backup/ uses server-wide 'all' scope",
+              f"status={status} calls={cb_calls}")
+
+        # 3) Admin impersonating customer sees customer's counts and hides admin sections
+        p.login("admin", "admin", look="musteri")
+        status, _, body = p.request("GET", "/list/web/")
+        check(sidebar_badge(body, "/list/web/") == "3", "impersonated sidebar Web badge == 3", f"got={sidebar_badge(body, '/list/web/')}")
+        check(sidebar_badge(body, "/list/db/") == "3", "impersonated sidebar DB badge == 3 (no foreign Docker DB)", f"got={sidebar_badge(body, '/list/db/')}")
+        check('href="/list/docker/"' not in body and 'href="/list/api/"' not in body and 'href="/list/demo/"' not in body,
+              "impersonated sidebar hides admin-only Infrastructure/Manage/Demo items")
+
+        # 4) Suspended customer footer role pill is Read-only (never Admin) & cannot mutate cloud backup
+        p.login("askida", "user")
+        status, _, body = p.request("GET", "/list/web/")
+        check('<span class="nx-user-role">Admin</span>' not in body,
+              "suspended customer is never labeled Admin in sidebar footer")
+        p.reset_log()
+        p.request("POST", "/list/cloud-backup/", {"token": TOKEN, "save_settings": "1", "provider": "gdrive"})
+        p.request("GET", "/list/cloud-backup/?sync_now=1&token=" + TOKEN)
+        p.request("GET", "/list/cloud-backup/?restore_file=askida.2026-12-15.tar&token=" + TOKEN)
+        check(not p.called("v-backup-cloud-sync"),
+              "suspended (read-only) customer cannot save/sync/restore cloud backup",
+              f"calls={p.called('v-backup-cloud-sync')}")
     finally:
         p.close()
 

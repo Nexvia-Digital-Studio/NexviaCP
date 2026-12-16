@@ -17,6 +17,9 @@
 					<i class="fas fa-circle-plus icon-green"></i><?= tohtml( _("Add Mail Domain")) ?>
 				</a>
 			<?php } ?>
+			<a href="/list/nexmail/" class="button button-secondary" title="<?= tohtml(__tr("Create a code to add mailboxes to the Nexmail app", "Posta kutularını Nexmail uygulamasına eklemek için kod oluştur")) ?>">
+				<i class="fas fa-mobile-screen-button icon-blue"></i><?= tohtml(__tr("Nexmail Code", "Nexmail Kodu")) ?>
+			</a>
 		</div>
 		<div class="toolbar-right">
 			<div class="toolbar-sorting">
@@ -48,9 +51,9 @@
 							<option value=""><?= tohtml( _("Apply to selected")) ?></option>
 							<?php if ($_SESSION["userContext"] === "admin") { ?>
 								<option value="rebuild"><?= tohtml( _("Rebuild All")) ?></option>
+								<option value="suspend"><?= tohtml( _("Suspend")) ?></option>
+								<option value="unsuspend"><?= tohtml( _("Unsuspend")) ?></option>
 							<?php } ?>
-							<option value="suspend"><?= tohtml( _("Suspend")) ?></option>
-							<option value="unsuspend"><?= tohtml( _("Unsuspend")) ?></option>
 							<option value="delete"><?= tohtml( _("Delete")) ?></option>
 						</select>
 						<button type="submit" class="toolbar-input-submit" title="<?= tohtml( _("Apply to selected")) ?>">
@@ -217,7 +220,7 @@
 							<li class="units-table-row-action shortcut-l" data-key-action="href">
 								<a
 									class="units-table-row-action-link"
-									href="?<?= tohtml(http_build_query(["domain" => $key, "dns" => '1', "token" => $_SESSION["token"]])) ?>"
+									href="?<?= tohtml(http_build_query(["domain" => $key, "user" => ($value["_owner"] ?? ""), "dns" => '1', "token" => $_SESSION["token"]])) ?>"
 									title="<?= tohtml( _("DNS Records")) ?>"
 								>
 									<i class="fas fa-book-atlas icon-blue"></i>
@@ -278,25 +281,27 @@
 							<li class="units-table-row-action shortcut-l" data-key-action="href">
 								<a
 									class="units-table-row-action-link"
-									href="?<?= tohtml(http_build_query(["domain" => $key, "dns" => '1', "token" => $_SESSION["token"]])) ?>"
+									href="?<?= tohtml(http_build_query(["domain" => $key, "user" => ($value["_owner"] ?? ""), "dns" => '1', "token" => $_SESSION["token"]])) ?>"
 									title="<?= tohtml( _("DNS Records")) ?>"
 								>
 									<i class="fas fa-book-atlas icon-blue"></i>
 									<span class="u-hide-desktop"><?= tohtml( _("DNS Records")) ?></span>
 								</a>
 							</li>
-							<li class="units-table-row-action shortcut-s" data-key-action="js">
-								<a
-									class="units-table-row-action-link data-controls js-confirm-action"
-									href="/<?= tohtml($spnd_action) ?>/mail/?<?= tohtml(http_build_query(["domain" => $key, "user" => ($value["_owner"] ?? ""), "token" => $_SESSION["token"]])) ?>"
-									title="<?= tohtml($spnd_action_title) ?>"
-									data-confirm-title="<?= tohtml($spnd_action_title) ?>"
-									data-confirm-message="<?= tohtml(sprintf($spnd_confirmation, $key)) ?>"
-								>
-									<i class="fas <?= tohtml($spnd_icon) ?> <?= tohtml($spnd_icon_class) ?>"></i>
-									<span class="u-hide-desktop"><?= tohtml($spnd_action_title) ?></span>
-								</a>
-							</li>
+							<?php if (($_SESSION["userContext"] ?? "") === "admin") { ?>
+								<li class="units-table-row-action shortcut-s" data-key-action="js">
+									<a
+										class="units-table-row-action-link data-controls js-confirm-action"
+										href="/<?= tohtml($spnd_action) ?>/mail/?<?= tohtml(http_build_query(["domain" => $key, "user" => ($value["_owner"] ?? ""), "token" => $_SESSION["token"]])) ?>"
+										title="<?= tohtml($spnd_action_title) ?>"
+										data-confirm-title="<?= tohtml($spnd_action_title) ?>"
+										data-confirm-message="<?= tohtml(sprintf($spnd_confirmation, $key)) ?>"
+									>
+										<i class="fas <?= tohtml($spnd_icon) ?> <?= tohtml($spnd_icon_class) ?>"></i>
+										<span class="u-hide-desktop"><?= tohtml($spnd_action_title) ?></span>
+									</a>
+								</li>
+							<?php } ?>
 							<li class="units-table-row-action shortcut-delete" data-key-action="js">
 								<a
 									class="units-table-row-action-link data-controls js-confirm-action"

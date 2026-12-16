@@ -8,18 +8,40 @@ include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 
 $is_tr = (($_SESSION['language'] ?? '') === 'tr' || ($_SESSION['LANGUAGE'] ?? '') === 'tr');
 
-// Fetch user's web domains
-exec(HESTIA_CMD . "v-list-web-domains " . $user . " json", $domains_output, $return_var);
-$user_domains = json_decode(implode("", $domains_output), true) ?: [];
+// Fetch web domains:
+// - Admin overview (not impersonating): all users' web domains with owner mapping
+// - Customer or impersonated user: strictly their own web domains
+if (is_admin_overview()) {
+	$user_domains = list_records_for_all_users("v-list-web-domains");
+} else {
+	exec(HESTIA_CMD . "v-list-web-domains " . $user . " json", $domains_output, $return_var);
+	$user_domains = json_decode(implode("", $domains_output), true) ?: [];
+}
 
 // Get list of domain names
 $domain_names = array_keys($user_domains);
 $active_domain = $_GET["domain"] ?? ($domain_names[0] ?? "");
 
-// If user requested a domain they do not own (and not admin), redirect
-if ($_SESSION["userContext"] !== "admin" && !empty($active_domain) && !isset($user_domains[$active_domain])) {
+// Enforce ownership / existence: non-admins (and impersonating sessions) may
+// ONLY access domains in $user_domains; in admin overview resolve the owner.
+if (!empty($active_domain) && !isset($user_domains[$active_domain])) {
+	if (isset($_GET["ajax"]) || isset($_GET["stream"])) {
+		header("Content-Type: application/json; charset=utf-8");
+		http_response_code(403);
+		echo json_encode([
+			"status" => "error",
+			"message" => $is_tr ? "Bu domain için yetkiniz yok." : "Access denied for this domain.",
+			"lines" => [],
+		]);
+		exit();
+	}
 	header("Location: /list/web/");
 	exit();
+}
+
+$log_owner_user = $user;
+if (is_admin_overview() && !empty($active_domain) && !empty($user_domains[$active_domain]["_owner"])) {
+	$log_owner_user = quoteshellarg($user_domains[$active_domain]["_owner"]);
 }
 
 $log_type = $_GET["type"] ?? "access";
@@ -46,7 +68,7 @@ if (isset($_GET["ajax"]) || isset($_GET["stream"])) {
 		exit();
 	}
 
-	$v_user = $user;
+	$v_user = $log_owner_user;
 	$v_domain = quoteshellarg($active_domain);
 	$v_type = quoteshellarg($log_type);
 	$v_lines = quoteshellarg($lines);
@@ -69,15 +91,16 @@ if (isset($_GET["ajax"]) || isset($_GET["stream"])) {
 // 2. Download Raw Log Action
 if (isset($_GET["download"])) {
 	if (verify_csrf($_GET) && !empty($active_domain)) {
-		$v_user = $user;
+		$v_user = $log_owner_user;
 		$v_domain = quoteshellarg($active_domain);
 		$v_type = quoteshellarg($log_type);
 		$v_lines = quoteshellarg(2000);
 
 		exec(HESTIA_CMD . "v-stream-domain-logs " . $v_user . " " . $v_domain . " " . $v_type . " " . $v_lines . " no text", $raw_lines, $ret_val);
 
+		$safe_fname = preg_replace('/[^a-zA-Z0-9._-]/', '_', $active_domain);
 		header("Content-Type: text/plain; charset=utf-8");
-		header("Content-Disposition: attachment; filename=\"" . $active_domain . "_" . $log_type . "_log_" . date("Ymd_His") . ".txt\"");
+		header("Content-Disposition: attachment; filename=\"" . $safe_fname . "_" . $log_type . "_log_" . date("Ymd_His") . ".txt\"");
 		echo implode("\n", $raw_lines);
 		exit();
 	}
@@ -86,7 +109,7 @@ if (isset($_GET["download"])) {
 // 3. Initial Log Fetch for Page Render
 $initial_logs = [];
 if (!empty($active_domain)) {
-	$v_user = $user;
+	$v_user = $log_owner_user;
 	$v_domain = quoteshellarg($active_domain);
 	$v_type = quoteshellarg($log_type);
 	$v_lines = quoteshellarg($lines);

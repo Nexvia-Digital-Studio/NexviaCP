@@ -46,12 +46,6 @@ if ($_SESSION["userContext"] === "admin") {
 		case "delete":
 			$cmd = "v-delete-web-domain";
 			break;
-		case "suspend":
-			$cmd = "v-suspend-web-domain";
-			break;
-		case "unsuspend":
-			$cmd = "v-unsuspend-web-domain";
-			break;
 		case "purge":
 			$cmd = "v-purge-nginx-cache";
 			break;

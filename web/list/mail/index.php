@@ -11,14 +11,13 @@ if (($_SESSION["userContext"] ?? "") === "admin" && !empty($_GET["user"])) {
 	$user = quoteshellarg($_GET["user"]);
 }
 
-
 // Data & Render page
 if (empty($_GET["domain"])) {
 	if (is_admin_overview()) {
 		$data = list_records_for_all_users("v-list-mail-domains");
 	} else {
 		exec(HESTIA_CMD . "v-list-mail-domains $user json", $output, $return_var);
-		$data = json_decode(implode("", $output), true);
+		$data = json_decode(implode("", $output), true) ?: [];
 	}
 	if ($_SESSION["userSortOrder"] == "name") {
 		ksort($data);
@@ -34,11 +33,11 @@ if (empty($_GET["domain"])) {
 		$output,
 		$return_var,
 	);
-	$data = json_decode(implode("", $output), true);
+	$data = json_decode(implode("", $output), true) ?: [];
 	$data = array_reverse($data, true);
 	unset($output);
 	exec(HESTIA_CMD . "v-list-user-ips " . $user . " json", $output, $return_var);
-	$ips = json_decode(implode("", $output), true);
+	$ips = json_decode(implode("", $output), true) ?: [];
 	$ips = array_reverse($ips, true);
 	unset($output);
 	exec(
@@ -51,7 +50,7 @@ if (empty($_GET["domain"])) {
 		$output,
 		$return_var,
 	);
-	$dkim = json_decode(implode("", $output), true);
+	$dkim = json_decode(implode("", $output), true) ?: [];
 	$dkim = array_reverse($dkim, true);
 	unset($output);
 
@@ -67,7 +66,7 @@ if (empty($_GET["domain"])) {
 		$output,
 		$return_var,
 	);
-	$data = json_decode(implode("", $output), true);
+	$data = json_decode(implode("", $output), true) ?: [];
 	if ($_SESSION["userSortOrder"] == "name") {
 		ksort($data);
 	} else {

@@ -6,6 +6,15 @@ include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 // Check token
 verify_csrf($_GET);
 
+if (($_SESSION["userContext"] ?? "") !== "admin") {
+	header("Location: /list/cron/");
+	exit();
+}
+
+if (!empty($_GET["user"])) {
+	$user = quoteshellarg($_GET["user"]);
+}
+
 if (!empty($_GET["job"])) {
 	$v_job = quoteshellarg($_GET["job"]);
 	exec(HESTIA_CMD . "v-suspend-cron-job " . $user . " " . $v_job, $output, $return_var);
