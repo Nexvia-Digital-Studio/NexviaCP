@@ -1,0 +1,33 @@
+#!/bin/bash
+# info: nightly full backup + Google Drive/cloud sync
+# options: NONE
+#
+# Sirayla: docker-apps ayarlari -> tum kullanici yedekleri -> bulut senkronizasyonu.
+# Sunucuda 1 yedek; Drive'da 7 gunluk + 4 haftalik + 1 aylik (v-backup-cloud-sync RETENTION_MODE=gfs).
+# Zamanlama: nexvia-nightly-backup.timer (her gun 03:00 Europe/Istanbul).
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source "$HESTIA/func/main.sh"
+
+LOCK="/var/run/nexvia-nightly-backup.lock"
+exec 9> "$LOCK" || exit 1
+if ! flock -n 9; then
+	echo "$(date '+%F %T') Onceki gece yedegi hala calisiyor, atlandi."
+	exit 0
+fi
+
+echo "$(date '+%F %T') Gece yedegi basladi"
+
+"$BIN/v-backup-docker-apps" || echo "$(date '+%F %T') UYARI: docker-apps yedegi basarisiz"
+"$BIN/v-backup-users" || echo "$(date '+%F %T') UYARI: kullanici yedeklerinden biri basarisiz"
+# Sunucuda kriz aninda kullanilacak tek bir (en yeni) docker-apps yedegi kalsin.
+# Kullanici yedekleri Hestia BACKUPS=1 ile zaten tek tutulur.
+ls -t "${BACKUP:-/backup}"/docker-apps-configs.*.tar.gz 2> /dev/null | tail -n +2 | xargs -r rm -f --
+
+"$BIN/v-backup-cloud-sync" all sync || echo "$(date '+%F %T') UYARI: bulut senkronizasyonu basarisiz"
+
+echo "$(date '+%F %T') Gece yedegi bitti"
+exit 0

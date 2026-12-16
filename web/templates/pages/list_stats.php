@@ -88,12 +88,11 @@
 							<div class="nx-stat-bar-fill <?= $bw_pct > 85 ? 'is-danger' : 'is-blue' ?>" style="width: <?= $bw_pct ?>%;"></div>
 						</div>
 						<?php } ?>
+						<?php if ($_SESSION["userContext"] === "admin" || ($_SESSION["userContext"] === "user" && ($data[$key]["IP_OWNED"] ?? "0") != "0")) { ?>
 						<ul class="stats-item-summary-list u-mb10">
 							<li class="stats-item-summary-list-item">
 								<span>
-									<?php if ($_SESSION["userContext"] === "admin" || ($_SESSION["userContext"] === "user" && $data[$key]["IP_OWNED"] != "0")) { ?>
-										<?= tohtml( _("IP Addresses")) ?>:
-									<?php } ?>
+									<?= tohtml( _("IP Addresses")) ?>:
 								</span>
 								<span>
 									<span class="u-text-bold"><?= tohtml($data[$key]["IP_OWNED"]) ?></span>
@@ -101,6 +100,7 @@
 								</span>
 							</li>
 						</ul>
+						<?php } ?>
 						<h3 class="stats-item-summary-title">
 							<span class="u-text-bold">
 								<i class="fas fa-hard-drive icon-green icon-large u-mr5" title="Disk"></i>

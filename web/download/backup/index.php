@@ -7,6 +7,10 @@ include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 // Check token
 verify_csrf($_GET);
 
+if (($_SESSION["userContext"] ?? "") === "admin" && !empty($_GET["user"])) {
+	$user = quoteshellarg($_GET["user"]);
+}
+
 $backup = basename($_GET["backup"] ?? "");
 if (empty($backup)) {
 	header("Location: /list/backup/");

@@ -12,6 +12,14 @@ if (empty($_SESSION["DNS_SYSTEM"]) || $_SESSION["DNS_SYSTEM"] === "no") {
 	exit();
 }
 
+if (($_SESSION["userContext"] ?? "") === "admin" && !empty($_GET["user"])) {
+	$user = quoteshellarg($_GET["user"]);
+	$user_plain = htmlentities($_GET["user"]);
+} elseif (($_SESSION["userContext"] ?? "") === "admin" && !empty($_POST["v_user"])) {
+	$user = quoteshellarg($_POST["v_user"]);
+	$user_plain = htmlentities($_POST["v_user"]);
+}
+
 // List ip addresses
 exec(HESTIA_CMD . "v-list-user-ips " . $user . " json", $output, $return_var);
 $v_ips = json_decode(implode("", $output), true);

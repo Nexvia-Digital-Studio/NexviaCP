@@ -7,6 +7,14 @@ $TAB = "MAIL";
 // Main include
 include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 
+if (($_SESSION["userContext"] ?? "") === "admin" && !empty($_GET["user"])) {
+	$user = quoteshellarg($_GET["user"]);
+	$user_plain = htmlentities($_GET["user"]);
+} elseif (($_SESSION["userContext"] ?? "") === "admin" && !empty($_POST["v_user"])) {
+	$user = quoteshellarg($_POST["v_user"]);
+	$user_plain = htmlentities($_POST["v_user"]);
+}
+
 exec(HESTIA_CMD . "v-list-sys-webmail json", $output, $return_var);
 $webmail_clients = json_decode(implode("", $output), true);
 unset($output);
@@ -487,7 +495,9 @@ if (!empty($_POST["ok_acc"])) {
 		$hostname = get_hostname();
 		$from = !empty($_SESSION["NEXVIA_WELCOME_FROM"])
 			? $_SESSION["NEXVIA_WELCOME_FROM"]
-			: (!empty($_SESSION["FROM_EMAIL"]) ? $_SESSION["FROM_EMAIL"] : "noreply@" . $hostname);
+			: (!empty($_SESSION["FROM_EMAIL"])
+				? $_SESSION["FROM_EMAIL"]
+				: "noreply@" . $hostname);
 		$from_name = !empty($_SESSION["FROM_NAME"])
 			? $_SESSION["FROM_NAME"]
 			: $_SESSION["APP_NAME"];

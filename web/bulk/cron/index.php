@@ -78,8 +78,20 @@ if ($_SESSION["userContext"] === "admin") {
 }
 
 foreach ($job as $value) {
-	$value = quoteshellarg($value);
-	exec(HESTIA_CMD . $cmd . " " . $user . " " . $value . " no", $output, $return_var);
+	$target_user = $user;
+	$target_job = (string) $value;
+	if (is_admin_overview() && strpos($target_job, ":") !== false) {
+		[$owner_part, $job_part] = explode(":", $target_job, 2);
+		if ($owner_part !== "" && $job_part !== "") {
+			$target_user = quoteshellarg($owner_part);
+			$target_job = $job_part;
+		}
+	}
+	exec(
+		HESTIA_CMD . $cmd . " " . $target_user . " " . quoteshellarg($target_job) . " no",
+		$output,
+		$return_var,
+	);
 	$restart = "yes";
 }
 

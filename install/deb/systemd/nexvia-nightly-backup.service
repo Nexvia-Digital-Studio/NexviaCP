@@ -1,0 +1,11 @@
+[Unit]
+Description=NEXVIA gece yedegi (kullanici yedekleri + bulut senkronizasyonu)
+After=network-online.target mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/hestia/bin/v-backup-nightly
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=12h
