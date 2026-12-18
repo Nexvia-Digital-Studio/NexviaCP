@@ -103,6 +103,40 @@ demo_git() {
 	return $rc
 }
 
+# Turn git clone stderr (file $1) into a one-line, token-free reason for
+# the panel. $2 is owner/repo, used in the hints.
+demo_clone_error_reason() {
+	local errfile="$1" repo="$2" raw last hint=""
+	raw=$(sed -E 's/(github_pat_|gh[pousr]_)[A-Za-z0-9_]+/***/g; s#https://[^@/ ]+@#https://#g' \
+		"$errfile" 2>/dev/null | tr -d '\r')
+	last=$(grep -E '^(fatal|error):' <<<"$raw" | tail -n 1 | cut -c1-200)
+	[ -n "$last" ] || last=$(grep -v '^\s*$' <<<"$raw" | grep -v '^Cloning into' | tail -n 1 | cut -c1-200)
+	if [ -z "$GITHUB_TOKEN" ] && grep -qiE 'not found|could not read Username|Authentication failed|terminal prompts disabled' <<<"$raw"; then
+		hint="no GITHUB_TOKEN is configured and ${repo} is private or does not exist — set one in Server > GitHub"
+	elif grep -qiE 'Repository not found|could not read Username|terminal prompts disabled|returned error: 404' <<<"$raw"; then
+		hint="repository not found or the GitHub token cannot access it — add ${repo} to the token's repository access (fine-grained PAT: Repository access + Contents: Read) or check the name"
+	elif grep -qiE 'Authentication failed|Invalid username or (password|token)|returned error: 401' <<<"$raw"; then
+		hint="GitHub rejected the token (expired or revoked) — create a new token and save it in Server > GitHub"
+	elif grep -qiE 'returned error: 403|SAML|SSO' <<<"$raw"; then
+		hint="access denied (403) — the organization may require approving or SSO-authorizing the token for ${repo}"
+	elif grep -qiE 'No space left' <<<"$raw"; then
+		hint="no space left on the server disk"
+	elif demo_clone_is_network_error "$errfile"; then
+		hint="network error talking to github.com (retried 3 times)"
+	fi
+	if [ -n "$hint" ]; then
+		[ -n "$last" ] && hint="${hint} [git: ${last}]"
+		echo "$hint"
+	else
+		echo "${last:-unknown git error}"
+	fi
+}
+
+# True when git clone stderr (file $1) looks like a transient network error.
+demo_clone_is_network_error() {
+	grep -qiE 'Could not resolve host|Failed to connect|timed out|Connection refused|Connection reset|RPC failed|early EOF|unexpected disconnect|HTTP/2 stream|SSL_ERROR|GnuTLS|returned error: 5[0-9][0-9]' "$1" 2>/dev/null
+}
+
 # Publish the clone (.src[/subdir]) into the served tree, then normalize
 # permissions: dirs 755 / files 644 owned by the pool user (nginx reads
 # statics, PHP may write inside its own tree). .src is locked to 700 so

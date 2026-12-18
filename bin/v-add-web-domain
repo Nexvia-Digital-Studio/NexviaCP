@@ -126,7 +126,7 @@ done
 deploy_secret=$(generate_password 'a-z0-9' 64)
 if [ -z "$deploy_secret" ]; then
 	# Fallback if generate_password returns empty
-	deploy_secret=$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+	deploy_secret=$(openssl rand -hex 32 2> /dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 fi
 deploy_php="$HOMEDIR/$user/web/$domain/public_html/deploy.php"
 deploy_sh="$HOMEDIR/$user/web/$domain/deploy.sh"
@@ -269,7 +269,7 @@ if [ "$stats_default" = "no" ] || [ "$stats_default" = "none" ]; then
 fi
 
 # Calculate default 1-year expiry
-expiry_date=$(date -d "+1 year" +%F 2>/dev/null || date -v+1y +%F 2>/dev/null)
+expiry_date=$(date -d "+1 year" +%F 2> /dev/null || date -v+1y +%F 2> /dev/null)
 expiry_type="1y"
 
 # Adding domain in web.conf
@@ -281,6 +281,16 @@ echo "DOMAIN='$domain' IP='$ip' IP6='' CUSTOM_DOCROOT='' ALIAS='$ALIAS' TPL='$WE
  SUSPENDED='no' TIME='$time' DATE='$date'" >> $USER_DATA/web.conf
 
 syshealth_repair_web_config
+
+# Default domain WAF shield: every newly added web domain starts with at least BLOCK mode
+if [ -x "$BIN/v-add-web-domain-waf" ]; then
+	default_waf=$(printf '%s' "${DEFAULT_WEB_WAF_MODE:-block}" | tr '[:upper:]' '[:lower:]')
+	if ! [[ "$default_waf" =~ ^(block|aggressive)$ ]]; then
+		default_waf="block"
+	fi
+	"$BIN/v-add-web-domain-waf" "$user" "$domain" "$default_waf" "no" > /dev/null 2>&1 \
+		|| $BIN/v-log-action "$user" "Warning" "Web" "Default WAF ($default_waf) could not be applied to $domain."
+fi
 
 # Restarting web server
 $BIN/v-restart-web "$restart"
@@ -299,12 +309,12 @@ if [ "$DNS_API_PROVIDER" = "cloudflare" ] && [ "${CF_AUTO_ZONE:-yes}" != "no" ];
 	if [ "${CF_AUTO_LE:-yes}" != "no" ] && [ -x "$BIN/v-process-auto-le-queue" ]; then
 		auto_le_q="$HESTIA/data/queue/auto-le.queue"
 		mkdir -p "$HESTIA/data/queue"
-		if ! grep -q "^${user}|${domain}|" "$auto_le_q" 2>/dev/null; then
+		if ! grep -q "^${user}|${domain}|" "$auto_le_q" 2> /dev/null; then
 			printf '%s|%s|%s|0\n' "$user" "$domain" "$(date +%s)" >> "$auto_le_q"
-			chmod 640 "$auto_le_q" 2>/dev/null || true
+			chmod 640 "$auto_le_q" 2> /dev/null || true
 			$BIN/v-log-action "$user" "Info" "SSL" "Queued automatic Let's Encrypt certificate for $domain (waiting for active Cloudflare zone)."
 		fi
-		"$BIN/v-process-auto-le-queue" >/dev/null 2>&1 &
+		"$BIN/v-process-auto-le-queue" > /dev/null 2>&1 &
 	fi
 fi
 
@@ -312,7 +322,7 @@ fi
 if [ "${SYS_NOTIFY_ON_WEB_DOMAIN:-yes}" != "no" ] && [ "${SYS_NOTIFY_ENABLED:-yes}" != "no" ]; then
 	notif_msg="Yeni bir web sitesi sisteme bağlandı.\n\nDomain: $domain\nKullanıcı: $user\nIP: $ip"
 	notif_extra=$(jq -nc --arg d "$domain" --arg u "$user" --arg ip "$ip" '{"service":"Web Domain","status":"DOMAIN_ADDED","domain":$d,"user":$u,"ip":$ip}')
-	$BIN/v-send-sys-notification "Yeni Web Domain Eklendi: $domain" "$notif_msg" "INFO" "" "web_domain" "$notif_extra" >/dev/null 2>&1 &
+	$BIN/v-send-sys-notification "Yeni Web Domain Eklendi: $domain" "$notif_msg" "INFO" "" "web_domain" "$notif_extra" > /dev/null 2>&1 &
 fi
 
 # Logging
