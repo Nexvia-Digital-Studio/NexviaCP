@@ -45,7 +45,7 @@ v-analyze-repo /var/www/my-project main
 The analysis engine audits repositories for common deployment mistakes and security issues:
 
 | Risk Alert | Level | Description & Resolution |
-|---|---|---|
+| --- | --- | --- |
 | **Real `.env` in Repository** | `error` | Actual secrets found in `.env`. Warns to remove sensitive tokens and retain only `.env.example`. |
 | **Committed Artifacts** | `warn` | `node_modules/`, `vendor/`, or `dist/` committed in git. Recommends adding them to `.gitignore`. |
 | **Root SQL Dumps** | `warn` | Raw database dumps (`database.sql`, `dump.sql`) in the repository root. Recommends moving to `schema.sql` or excluding sensitive data. |
@@ -59,7 +59,7 @@ The analysis engine audits repositories for common deployment mistakes and secur
 
 NexviaCP uses an intelligent detection engine that scans manifests, configuration files, and directory signatures to classify project runtimes automatically.
 
-```
+```text
 Repository Source
        │
        ├── docker-compose.yml / compose.yml ──► [Docker Compose Apps](/docs/nexvia/docker-apps)
@@ -98,7 +98,7 @@ Repository Source
 NexviaCP detects and prioritizes package managers based on repository lockfiles. If a lockfile is found, the package manager uses frozen lockfile installation to guarantee deterministic, reproducible builds:
 
 | Package Manager | Lockfile / Manifest | Install / Build Command |
-|---|---|---|
+| --- | --- | --- |
 | **Bun** | `bun.lockb`, `bun.lock` | `bun install --frozen-lockfile` |
 | **pnpm** | `pnpm-lock.yaml` | `pnpm install --frozen-lockfile` *(fallback: `pnpm install`)* |
 | **Yarn** | `yarn.lock` | `yarn install --frozen-lockfile` *(or `yarn install --immutable`)* |
@@ -135,7 +135,7 @@ NexviaCP features zero-config database provisioning and ORM migration discovery.
 
 ### Supported ORMs & Migration Pipelines
 
-```
+```text
                     ┌── Prisma (schema.prisma) ────► prisma generate && prisma migrate deploy
                     ├── Drizzle (drizzle.config.*) ─► drizzle-kit migrate
 Database Discovery ─┼── Laravel (artisan migrate) ──► php artisan migrate --force && db:seed
@@ -265,4 +265,3 @@ Creates (or tears down) an isolated preview environment such as `pr-12.example.c
 - **Credential Protection**: Personal Access Tokens (PATs) are supplied via an ephemeral `GIT_ASKPASS` helper and are never written to disk or visible in process lists (`/proc`).
 - **HMAC-SHA256 Webhook Verification**: Inbound GitHub webhooks are verified using per-domain secrets (`GIT_DEPLOY_SECRET`).
 - **Process Isolation**: Node.js and .NET backends run as dedicated per-domain systemd units with kernel cgroup resource controls (see [App runtimes](/docs/nexvia/app-runtimes) and [Resource governance](/docs/nexvia/resource-governance)).
-

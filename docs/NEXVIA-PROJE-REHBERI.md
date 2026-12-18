@@ -17,7 +17,7 @@ NexviaCP'de bir projeyi yayına almanın **iki kanalı** vardır. Repoyu hazırl
 hangi kanalı kullanacağınıza karar verin, çünkü klasör yapısı kuralları buna göre değişir.
 
 | | **Kanal 1: Git Deploy** (tek süreçli uygulamalar) | **Kanal 2: Docker Compose App** (çoklu servisli) |
-|---|---|---|
+| --- | --- | --- |
 | **Komut** | `v-deploy-github-repo` / paneldeki "GitHub'dan Site Kur" modalı | `v-add-docker-app` / panelde `/add/docker/` |
 | **Ne çalışır** | Kod, sunucuda doğal olarak çalışır: PHP→php-fpm, Node→systemd süreci, .NET→Kestrel, React→statik dosya | Compose dosyasının başlattığı HER şey: birden çok container, istediğiniz dil/sürüm |
 | **Dil desteği** | PHP, Laravel, React/Vite (statik), Node.js, .NET (Python vb. yok) | Sınırsız — image olan her şey (Go, Java, Python, Redis, Kafka...) |
@@ -70,7 +70,7 @@ Bu bölüm PHP/Node/.NET/React/Docker fark etmeksizin her repo için geçerlidir
 
 ### 1.1 Repoda BULUNMASI GEREKENLER (altın checklist)
 
-```
+```text
 proje/
 ├── README.md              # ne olduğu, nasıl kurulduğu, giriş noktası
 ├── .gitignore             # üretilen/gerçek dosyalar dışarıda kalsın
@@ -98,7 +98,7 @@ Bunların her biri canlıda yaşanmış sorunlara dayanır; maddeler niye tehlik
 da açıklar:
 
 | ❌ Dosya/Dizin | Neden olmamalı |
-|---|---|
+| --- | --- |
 | **Gerçek `.env`** (değerli hali) | Şifreler, API anahtarları GitHub'a sızar. Sadece `.env.example` girsin. Panel kurulumda `.env`'i kendisi oluşturur/yönetir; deploy güncellemeleri mevcut `.env`'i **asla ezmez**. |
 | **`vendor/`, `node_modules/`** | Kurulum bunları sunucuda kendisi üretir (`composer install`, `npm install`). Commit'lenmiş hâli depoyu şişirir, platform farkları yüzünden çalışmaz, güncelleme pull'larını yavaşlatır. |
 | **`dist/`, `build/` çıktıları** (React/Vite) | Deploy sırasında sunucuda `npm run build` çalıştırılır. Commit'lenen eski `dist`, sunucudaki derlemeden farklı bir site yayınlarsa saatlerce arıza ararsınız. |
@@ -137,7 +137,7 @@ kurulum ortamı sizin bilgisayarınız değil.
 
 DB kullanan bir proje için yapmanız gereken tek şey şemayı doğru yere koymak:
 
-```
+```text
 proje/
 ├── schema.sql        ← kök (önerilen)
 │   veya build/schema.sql
@@ -213,7 +213,7 @@ tek komutla `previous`'a dönmek. Bu döngü hızlandığında "canlıya çıkma
 
 ### 2.2 Önerilen klasör yapısı — sade PHP
 
-```
+```text
 proje/
 ├── index.php               # TEK giriş noktası; tüm istekler buraya akmalı
 ├── src/  veya  app/        # sınıflar, iş mantığı
@@ -226,7 +226,7 @@ proje/
 
 ### 2.3 Önerilen klasör yapısı — Laravel
 
-```
+```text
 proje/
 ├── artisan
 ├── public/                 # Laravel'in gerçek web kökü
@@ -276,7 +276,7 @@ proje/
 
 ### 3.2 Önerilen klasör yapısı
 
-```
+```text
 proje/
 ├── package.json            # "build": "vite build" (ya da react-scripts build)
 ├── package-lock.json       # commit'te olsun (node_modules DEĞİL)
@@ -348,7 +348,7 @@ app.listen(port, () => console.log(`:${port} dinleniyor`));
 
 ### 4.3 Önerilen klasör yapısı
 
-```
+```text
 proje/
 ├── server.js               # giriş (ya da app.js / index.js)
 ├── src/  veya  routes/     # iş mantığı
@@ -402,7 +402,7 @@ proje/
 
 ### 5.2 Önerilen klasör yapısı
 
-```
+```text
 proje/
 ├── Uygulama.csproj          # TEK proje kökte = en sorunsuz algılama
 ├── Program.cs
@@ -448,7 +448,7 @@ dili/teknojiyi serbestçe seçersiniz (Go, Java, Python, Redis, MinIO...).
 
 ### 6.1 Nasıl çalışır? (kurulumdan yayına akış)
 
-```
+```text
 GitHub repo (docker-compose.yml)
         │   v-add-docker-app uygulama REPO [DAL] [COMPOSE_FILE] [FORCE] [DEPLOY_CMD]
         ▼
@@ -472,7 +472,7 @@ Deploy arka planda, kilitli (aynı anda tek deploy) ve durum makinelidir:
 
 ### 6.2 Repo yapısı: compose kökte, her şey net
 
-```
+```text
 proje/
 ├── docker-compose.yml      # KÖKTE (başka yerdeyse kurulumda COMPOSE_FILE argümanı verin)
 ├── .env.example            # compose değişkenlerinin şablonu (değer yok, anahtar var)
@@ -559,14 +559,14 @@ portlarını 127.0.0.1'e bağlayan bir override dosyası** üretir. Bunun anlam�
 Port davranışları tablosu:
 
 | Durum | Davranış |
-|---|---|
+| --- | --- |
 | Port zaten `127.0.0.1`'e bağlı ve boşta değil (sizinki çalışıyor) | **Aynı numara korunur** (örn. `127.0.0.1:5002:5000` yerinde kalır) |
 | Port 0.0.0.0'a ya da başka adrese bağlı | Override ile 127.0.0.1'e çevrilir; numara korunur |
 | Port serbest | Paylaşılan uygulama aralığından (**9100–9999**) çakışmasız atama |
 | Güncelleme deploy'ı | (servis, container-portu) → host-portu eşlemesi **kararlı tutulur**; her seferinde yeni port şaşmaz |
 
 **Preflight (ön denetim) reddi:** compose dosyanızda şu tehlikeli desenlerden biri varsa
-kurulum ** reddedilir** ve ancak `FORCE=yes` ile geçersiz kılınabilir:
+kurulum **reddedilir** ve ancak `FORCE=yes` ile geçersiz kılınabilir:
 
 - `privileged: true` (container'a root yetkileri)
 - Docker socket bağlama (`/var/run/docker.sock`) — container host'u ele geçirebilir
@@ -587,14 +587,14 @@ hiçbiri gerekmez.
 ### 6.5 İmaj kaynakları
 
 | Kaynak | Davranış |
-|---|---|
+| --- | --- |
 | **Build** (`build:`) | Sunucuda derlenir (`up -d --build`). En basit yol — Dockerfile'ınız düzgünse hiç registry uğraşı yok. |
 | **Docker Hub / public registry** | Doğrudan çekilir. |
 | **GHCR private image** | Panelin GitHub token'ı ile otomatik login yapılır. **Token'da `packages:read` yetkisi olmalı**; "401/denied" alırsanız eksik olan budur. |
 
 ### 6.6 Servisleri domain ile yayınlama
 
-```
+```text
 v-add-docker-app-domain uygulama DOMAIN SERVIS[:CONTAINER_PORT] [KULLANICI]
 v-add-docker-app-domain mercan api.mercan.com api          # api servisinin EXPOSE/port'u
 v-add-docker-app-domain mercan panel.mercan.com web:8080    # farklı konteyner portu belirtilebilir
@@ -668,7 +668,7 @@ Bir deploy bozulursa ilk bakılacak yer `deploy.log` (compose'un ham çıktısı
 ## 🧰 7. Panelde İşinizi Kolaylaştıran Diğer Araçlar (özet)
 
 | Araç | Ne yapar |
-|---|---|
+| --- | --- |
 | **GitHub'dan Site Kur modalı** | Organizasyon repoları listelenir; son seçenekle **herhangi bir açık kaynak GitHub reposunun linki** girilerek (`github.com/x/y`, `/tree/dal` destekli) kurulur. Token yoksa bile public repo kurulur. |
 | **🔄 GitHub'dan Güncelle** | Satır butonu: pull + bağımlılık + derleme akışını tekrar yürütür. |
 | **Webhook otomatiği** | Push → site kendini günceller (HMAC doğrulamalı alıcı). |
@@ -777,7 +777,7 @@ v-add-demo-site admin Nexvia-Digital-Studio/gokhan-menajerlik main gokhan-menaje
 **Demo reposu nasıl hazırlanır (önemli — burada yazanlar şart):**
 
 | Kural | Doğru | Yanlış | Sebep |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Yollar göreli olmalı | `css/main.css`, `./sayfa2.html`, `../img/x.png` | `/css/main.css`, `https://panel.../...` | Demo bir **alt dizinde** yaşar (`/onlymutfak-a1b2…/`); mutlak yol panel köküne düşer, asset 404 verir |
 | Giriş dosyası kökte | `index.html` veya `index.php` repoda kökte | sadece `home.html` | nginx kök index arar; yoksa uyarı döner |
 | Site klasördeyse alt klasör belirt | panelde "Alt klasör" alanına `web`, `dist`… | repoyu yeniden düzenlemek | yayınlama o klasörden yapılır, repo el değmemiş kalır |
@@ -819,7 +819,7 @@ sitesi) bu akışla yayınlanır — `--build="npm ci && npm run build" --dist=d
 ## 🚑 8. Sık Karşılaşılan Sorunlar — Teşhis ve Çözüm
 
 | Belirti | Sebep | Çözüm |
-|---|---|---|
+| --- | --- | --- |
 | **502 Bad Gateway** (Node/.NET) | App, verilen `PORT`/`ASPNETCORE_URLS` portunu dinlemiyor; sabit port dinliyor | `process.env.PORT` / UseUrls kaldırma (4.2, 5.3) |
 | Laravel ana sayfa 404/boş | Docroot repo kökü, giriş `public/` altında | Kök `index.php` yönlendiricisi (2.3) |
 | SPA'da derin link 404 | Sunucu rota dosyasını bilmiyor | `public/index.php` fallback shim (3.3b) |

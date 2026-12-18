@@ -29,7 +29,7 @@
 - [x] **28. Admin Müşteri Kimlik & Erişim Kartı** — `/list/user/` üzerinden kullanıcının panel, web, mail, DB bilgilerini tek pencerede görme, panel/mail şifresini anında sıfırlama ve müşteriye tek tıkla kopyalanabilir özet üretme.
 - [x] **29. Genel Panel UI/UX Modernizasyonu** — Tüm sayfalar, butonlar, animasyonlar, RRD/istatistik/kaynak ekranları, toast geri bildirimleri ve `⌘K` hızlı komut paleti.
 
-## 🎉 Kalan Açık TODO Yok — Tüm Maddeler Tamamlandı!
+## 🎉 Kalan Açık TODO Yok — Tüm Maddeler Tamamlandı
 
 ## Geçmiş bug kayıtları / dersler
 

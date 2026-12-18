@@ -16,6 +16,7 @@
 			"!**/.vitepress/cache",
 			"!**/test/test_helper",
 			"!**/email/examples/*.html",
+			"!**/func/internal/autopilot-notification.html",
 			"!**/*.bats",
 			"!**/*.min.css",
 			"!**/*.min.js"
