@@ -10,6 +10,8 @@ domain=$2
 source /etc/hestiacp/hestia.conf
 # shellcheck source=/usr/local/hestia/func/main.sh
 source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/git-auth.sh
+source $HESTIA/func/git-auth.sh
 # load config file
 source_conf "$HESTIA/conf/hestia.conf"
 
@@ -41,7 +43,7 @@ cd "$docroot" || exit 1
 
 # Remember the deployed commit: caches are purged below only when the pull
 # actually moves HEAD, so "Already up to date." webhooks stay free.
-old_head=$(su - "$user" -s /bin/bash -c "cd '$docroot' && git rev-parse HEAD" 2>/dev/null)
+old_head=$(su - "$user" -s /bin/bash -c "cd '$docroot' && git rev-parse HEAD" 2> /dev/null)
 
 # Fetch, then fast-forward. A bare `git pull` both aborts on a dirty tree and
 # can create surprise merge commits — and apps dirty their tree in normal
@@ -58,19 +60,40 @@ git_as_user() {
 	su - "$user" -s /bin/bash -c "cd '$docroot' && git $1"
 }
 
-if ! git_out=$(git_as_user "fetch origin --prune" 2>&1); then
-	echo "[!] ERROR: git fetch failed for $domain — aborting update."
-	echo "$git_out"
-	check_result "$E_CONNECT" "git fetch failed :: $domain"
+branch=$(git_as_user "rev-parse --abbrev-ref HEAD" 2> /dev/null | head -1)
+if [ -z "$branch" ] || [ "$branch" = "HEAD" ]; then
+	branch=$(git_as_user "symbolic-ref -q --short HEAD" 2> /dev/null | head -1)
+fi
+# Server-token sites: repo and flag come from the root-owned domain config,
+# never from the customer-writable .git/config.
+USER_DATA="$HESTIA/data/users/$user"
+if [ "$(get_object_value 'web' 'DOMAIN' "$domain" '$GIT_SERVER_AUTH')" = "yes" ]; then
+	repo_url=$(get_object_value 'web' 'DOMAIN' "$domain" '$GIT_REPO')
+	branch=$(get_object_value 'web' 'DOMAIN' "$domain" '$GIT_BRANCH')
+	branch=${branch:-main}
+	is_org_repo_url "$repo_url" && [[ "$branch" =~ ^[A-Za-z0-9._/-]+$ ]] \
+		|| check_result "$E_INVALID" "invalid server-auth git config :: $domain"
+	if ! bundle=$(make_org_bundle "$user" "$domain" "$repo_url" "$branch" 2>&1); then
+		echo "[!] ERROR: git fetch failed for $domain — aborting update."
+		echo "$bundle"
+		check_result "$E_CONNECT" "git fetch failed :: $domain"
+	fi
+	trap 'rm -f "$bundle"' EXIT
+	if ! git_out=$(git_as_user "fetch '$bundle' '+refs/heads/$branch:refs/remotes/origin/$branch'" 2>&1); then
+		echo "$git_out"
+		check_result "$E_CONNECT" "git fetch failed :: $domain"
+	fi
+else
+	if ! git_out=$(git_as_user "fetch origin --prune" 2>&1); then
+		echo "[!] ERROR: git fetch failed for $domain — aborting update."
+		echo "$git_out"
+		check_result "$E_CONNECT" "git fetch failed :: $domain"
+	fi
 fi
 
-branch=$(git_as_user "rev-parse --abbrev-ref HEAD" 2>/dev/null | head -1)
-if [ -z "$branch" ] || [ "$branch" = "HEAD" ]; then
-	branch=$(git_as_user "symbolic-ref -q --short HEAD" 2>/dev/null | head -1)
-fi
 if [ -z "$branch" ] || [ "$branch" = "HEAD" ]; then
 	# Detached HEAD: there is no branch to fast-forward or reset safely.
-	if git_as_user "merge --ff-only FETCH_HEAD" >/dev/null 2>&1; then
+	if git_as_user "merge --ff-only FETCH_HEAD" > /dev/null 2>&1; then
 		echo "[*] Detached HEAD fast-forwarded to FETCH_HEAD."
 		branch=""
 	else
@@ -80,40 +103,40 @@ if [ -z "$branch" ] || [ "$branch" = "HEAD" ]; then
 fi
 
 if [ -n "$branch" ]; then
-	if git_as_user "merge --ff-only origin/$branch" >/dev/null 2>&1; then
+	if git_as_user "merge --ff-only origin/$branch" > /dev/null 2>&1; then
 		:
 	else
-		dirty_paths=$(git_as_user "status --porcelain" 2>/dev/null | grep -v '^??' | head -25)
-		dirty_count=$(git_as_user "status --porcelain" 2>/dev/null | grep -vc '^??')
-		local_ahead=$(git_as_user "rev-list --count origin/$branch..$branch" 2>/dev/null || echo 0)
+		dirty_paths=$(git_as_user "status --porcelain" 2> /dev/null | grep -v '^??' | head -25)
+		dirty_count=$(git_as_user "status --porcelain" 2> /dev/null | grep -vc '^??')
+		local_ahead=$(git_as_user "rev-list --count origin/$branch..$branch" 2> /dev/null || echo 0)
 		if [ -n "$dirty_paths" ]; then
 			echo "[!] Working tree has $dirty_count locally modified tracked file(s) — listing up to 25:"
 			echo "$dirty_paths"
 		fi
-		if [ "${local_ahead:-0}" -gt 0 ] 2>/dev/null; then
+		if [ "${local_ahead:-0}" -gt 0 ] 2> /dev/null; then
 			echo "[!] Local branch is $local_ahead commit(s) ahead of origin/$branch — those commits will be detached (recoverable via reflog)."
 		fi
-		if ! git_as_user "reset --hard origin/$branch" >/dev/null 2>&1; then
+		if ! git_as_user "reset --hard origin/$branch" > /dev/null 2>&1; then
 			echo "[!] ERROR: git reset --hard failed for $domain — aborting update."
 			check_result "$E_CONNECT" "git reset --hard failed :: $domain"
 		fi
 		echo "[+] Recovered with hard reset to origin/$branch (untracked runtime files preserved)."
-		$BIN/v-add-user-notification "$user" "GitHub Sync" "'$domain' için deploy, yerel değişiklikler ($dirty_count takipli dosya${local_ahead:+, $local_ahead yerel commit}) yüzünden fast-forward edilemedi ve origin/$branch ile eşitlendi. Takipsiz dosyalar (yeni yüklenenler) korundu; üzerine yazılanlar sunucu günlüğünde listelendi." 2>/dev/null || true
+		$BIN/v-add-user-notification "$user" "GitHub Sync" "'$domain' için deploy, yerel değişiklikler ($dirty_count takipli dosya${local_ahead:+, $local_ahead yerel commit}) yüzünden fast-forward edilemedi ve origin/$branch ile eşitlendi. Takipsiz dosyalar (yeni yüklenenler) korundu; üzerine yazılanlar sunucu günlüğünde listelendi." 2> /dev/null || true
 	fi
 fi
 
 # Build if necessary
-if [ -f "$docroot/composer.json" ] && command -v composer &>/dev/null; then
+if [ -f "$docroot/composer.json" ] && command -v composer &> /dev/null; then
 	echo "[*] Running composer install..."
 	su - "$user" -s /bin/bash -c "cd '$docroot' && composer install --no-dev -o" 2>&1 || true
 fi
 
-if [ -f "$docroot/package.json" ] && command -v npm &>/dev/null; then
+if [ -f "$docroot/package.json" ] && command -v npm &> /dev/null; then
 	echo "[*] Running npm build..."
 	su - "$user" -s /bin/bash -c "cd '$docroot' && (npm run build 2>/dev/null || npm install --production)" 2>&1 || true
 fi
 
-if ls "$docroot"/*.csproj &>/dev/null && command -v dotnet &>/dev/null; then
+if ls "$docroot"/*.csproj &> /dev/null && command -v dotnet &> /dev/null; then
 	echo "[*] Re-building .NET project..."
 	su - "$user" -s /bin/bash -c "cd '$docroot' && dotnet publish -c Release -o '$docroot/publish'" 2>&1 || true
 fi
@@ -121,8 +144,8 @@ fi
 # Permissions Hardening. Ownership is fixed with -h/-P (never follow a
 # symlink the repo or the customer planted); modes are set as the owner.
 chown -R -h -P "$user:$user" "$docroot"
-user_exec find "$docroot" -type d -exec chmod 755 {} + 2>/dev/null || true
-user_exec find "$docroot" -type f -exec chmod 644 {} + 2>/dev/null || true
+user_exec find "$docroot" -type d -exec chmod 755 {} + 2> /dev/null || true
+user_exec find "$docroot" -type f -exec chmod 644 {} + 2> /dev/null || true
 # Secret-bearing files must NOT stay world-readable after the blanket 644:
 # - .env and scanner backups (.env.bak-*) carry DB credentials / APP_KEY
 # - deploy.php embeds the per-domain HMAC deploy secret
@@ -140,14 +163,14 @@ fi
 
 # Restart isolated app service if configured
 unit_name="hestia-app-${user}-${domain}"
-if systemctl is-active --quiet "$unit_name" 2>/dev/null; then
+if systemctl is-active --quiet "$unit_name" 2> /dev/null; then
 	echo "[*] Restarting application service: $unit_name..."
-	systemctl restart "$unit_name" 2>/dev/null || true
+	systemctl restart "$unit_name" 2> /dev/null || true
 fi
 
 # Purge CDN/application caches when the deploy actually changed the tree, so
 # visitors (and plain F5 refreshes) always see the new commit immediately.
-new_head=$(su - "$user" -s /bin/bash -c "cd '$docroot' && git rev-parse HEAD" 2>/dev/null)
+new_head=$(su - "$user" -s /bin/bash -c "cd '$docroot' && git rev-parse HEAD" 2> /dev/null)
 if [ -n "$old_head" ] && [ "$old_head" != "$new_head" ]; then
 	echo "[*] New commit deployed ($old_head -> $new_head) — purging caches..."
 	$BIN/v-purge-web-domain-cache "$user" "$domain" || true
