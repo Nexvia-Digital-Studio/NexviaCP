@@ -1,0 +1,190 @@
+#!/bin/bash
+# info: Nexmail mobil uygulamasi icin kopyala-yapistir baglanti kodu yonetimi
+# options: USER ACTION [ARGS...]
+#
+# ACTION:
+#   list                         Kullanicinin secebilecegi posta kutularini JSON listeler
+#                                (admin: sunucudaki tum posta kutulari)
+#   create EMAILS [TTL] [USES]   EMAILS virgulle ayrilmis; TTL dakika (5-10080), USES 1-10
+#   revoke EMAIL                 Nexmail uygulama sifresini iptal eder
+#
+# Kullanicinin gercek posta sifresi okunmaz/degistirilmez. Nexmail koprusu her posta kutusu
+# icin ayri bir uygulama sifresi uretir (dovecot ikinci passdb), kod yalnizca bu sifreleri
+# tek seferlik olarak uygulamaya baglar.
+#
+# example: v-nexmail-provision admin create info@example.com,satis@example.com 1440 1
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+user=$1
+action=$2
+
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+source_conf "$HESTIA/conf/hestia.conf"
+
+NEXMAIL_ENV=/etc/nexmail/env
+
+nexmail_env() {
+	grep -E "^$1=" "$NEXMAIL_ENV" 2> /dev/null | tail -n1 | cut -d= -f2- | tr -d '\r'
+}
+
+bridge_call() {
+	# bridge_call METHOD PATH [JSON]
+	local secret port
+	secret=$(nexmail_env PROVISION_SECRET)
+	port=$(nexmail_env PORT)
+	port=${port:-4100}
+	if [ -z "$secret" ]; then
+		echo "Error: Nexmail provision secret is not configured ($NEXMAIL_ENV)"
+		exit "$E_NOTEXIST"
+	fi
+	if [ -n "$3" ]; then
+		printf '%s' "$3" | curl -sS --max-time 30 -X "$1" \
+			-H "X-Nexmail-Provision-Secret: $secret" \
+			-H 'Content-Type: application/json' \
+			--data-binary @- \
+			-w '\n%{http_code}' "http://127.0.0.1:$port$2"
+	else
+		curl -sS --max-time 30 -X "$1" \
+			-H "X-Nexmail-Provision-Secret: $secret" \
+			-w '\n%{http_code}' "http://127.0.0.1:$port$2"
+	fi
+}
+
+conf_value() {
+	# conf_value "LINE" KEY
+	printf '%s' "$1" | grep -o "$2='[^']*'" | head -n1 | cut -d"'" -f2
+}
+
+# Kullanicinin (admin ise herkesin) posta kutularini "email<TAB>owner<TAB>domain<TAB>account<TAB>suspended" basar
+list_mailboxes() {
+	local users u domain_line domain d_susp acc_line account a_susp
+	if [ "$user" = "${ROOT_USER:-admin}" ]; then
+		users=$(find "$HESTIA/data/users" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+	else
+		users=$user
+	fi
+	for u in $users; do
+		[ -f "$HESTIA/data/users/$u/mail.conf" ] || continue
+		while IFS= read -r domain_line; do
+			domain=$(conf_value "$domain_line" DOMAIN)
+			[ -n "$domain" ] || continue
+			d_susp=$(conf_value "$domain_line" SUSPENDED)
+			[ -f "$HESTIA/data/users/$u/mail/$domain.conf" ] || continue
+			while IFS= read -r acc_line; do
+				account=$(conf_value "$acc_line" ACCOUNT)
+				[ -n "$account" ] || continue
+				a_susp=$(conf_value "$acc_line" SUSPENDED)
+				if [ "$d_susp" = "yes" ] || [ "$a_susp" = "yes" ]; then a_susp=yes; else a_susp=no; fi
+				printf '%s@%s\t%s\t%s\t%s\t%s\n' "$account" "$domain" "$u" "$domain" "$account" "$a_susp"
+			done < "$HESTIA/data/users/$u/mail/$domain.conf"
+		done < "$HESTIA/data/users/$u/mail.conf"
+	done
+}
+
+#----------------------------------------------------------#
+#                    Validation                            #
+#----------------------------------------------------------#
+
+check_args '2' "$#" 'USER ACTION [ARGS...]'
+is_format_valid 'user'
+is_object_valid 'user' 'USER' "$user"
+is_object_unsuspended 'user' 'USER' "$user"
+
+if ! command -v jq > /dev/null 2>&1; then
+	echo "Error: jq is required"
+	exit "$E_NOTEXIST"
+fi
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+case "$action" in
+	list)
+		linked='[]'
+		resp=$(bridge_call GET /internal/v1/provision/credentials 2> /dev/null)
+		if [ "$(printf '%s' "$resp" | tail -n1)" = "200" ]; then
+			linked=$(printf '%s' "$resp" | sed '$d' | jq -c '[.credentials[].email]' 2> /dev/null || echo '[]')
+		fi
+		list_mailboxes | jq -R -s -c --argjson linked "$linked" '
+			split("\n") | map(select(length > 0) | split("\t")) |
+			map({email: .[0], owner: .[1], domain: .[2], account: .[3], suspended: (.[4] == "yes"),
+				linked: (.[0] as $e | $linked | index($e) != null)})'
+		;;
+
+	create)
+		emails=$3
+		ttl=${4:-1440}
+		uses=${5:-1}
+		if [ -z "$emails" ]; then
+			echo "Error: no mailbox selected"
+			exit "$E_ARGS"
+		fi
+		[[ "$ttl" =~ ^[0-9]+$ ]] && [ "$ttl" -ge 5 ] && [ "$ttl" -le 10080 ] || ttl=1440
+		[[ "$uses" =~ ^[0-9]+$ ]] && [ "$uses" -ge 1 ] && [ "$uses" -le 10 ] || uses=1
+
+		allowed=$(list_mailboxes)
+		selected=''
+		IFS=',' read -r -a requested <<< "$emails"
+		if [ "${#requested[@]}" -gt 50 ]; then
+			echo "Error: at most 50 mailboxes per code"
+			exit "$E_ARGS"
+		fi
+		for e in "${requested[@]}"; do
+			e=$(printf '%s' "$e" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+			[ -n "$e" ] || continue
+			row=$(printf '%s\n' "$allowed" | awk -F'\t' -v e="$e" 'tolower($1) == e { print; exit }')
+			if [ -z "$row" ]; then
+				echo "Error: mailbox $e does not exist or is not owned by $user"
+				exit "$E_FORBIDEN"
+			fi
+			if [ "$(printf '%s' "$row" | cut -f5)" = "yes" ]; then
+				echo "Error: mailbox $e is suspended"
+				exit "$E_SUSPENDED"
+			fi
+			selected="$selected$e"$'\n'
+		done
+
+		payload=$(printf '%s' "$selected" | jq -R -s -c --arg by "$user" --argjson ttl "$ttl" --argjson uses "$uses" '
+			{accounts: (split("\n") | map(select(length > 0) | {email: .})), createdBy: $by, ttlMinutes: $ttl, maxUses: $uses}')
+		resp=$(bridge_call POST /internal/v1/provision/codes "$payload")
+		status=$(printf '%s' "$resp" | tail -n1)
+		body=$(printf '%s' "$resp" | sed '$d')
+		if [ "$status" != "200" ]; then
+			echo "Error: Nexmail bridge refused the request ($status): $(printf '%s' "$body" | jq -r '.error.message // .' 2> /dev/null)"
+			exit "$E_CONNECT"
+		fi
+		printf '%s\n' "$body"
+		log_event "$OK" "$ARGUMENTS"
+		;;
+
+	revoke)
+		email=$(printf '%s' "$3" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+		row=$(list_mailboxes | awk -F'\t' -v e="$email" 'tolower($1) == e { print; exit }')
+		if [ -z "$email" ] || [ -z "$row" ]; then
+			echo "Error: mailbox $email does not exist or is not owned by $user"
+			exit "$E_FORBIDEN"
+		fi
+		payload=$(jq -n -c --arg e "$email" '{email: $e}')
+		resp=$(bridge_call POST /internal/v1/provision/revoke "$payload")
+		if [ "$(printf '%s' "$resp" | tail -n1)" != "200" ]; then
+			echo "Error: Nexmail bridge refused the revoke request"
+			exit "$E_CONNECT"
+		fi
+		printf '%s\n' "$resp" | sed '$d'
+		log_event "$OK" "$ARGUMENTS"
+		;;
+
+	*)
+		echo "Error: unknown action '$action' (list|create|revoke)"
+		exit "$E_ARGS"
+		;;
+esac
+
+exit 0

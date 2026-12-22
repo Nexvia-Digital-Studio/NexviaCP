@@ -1,0 +1,3 @@
+# Check authenticated outbound mail every minute. The worker serializes overlapping runs.
+SHELL=/bin/bash
+* * * * * root set -o pipefail; /usr/bin/timeout 55 /usr/local/sbin/nexvia-mail-abuse 2>&1 | /usr/bin/logger -t nexvia-mail-abuse

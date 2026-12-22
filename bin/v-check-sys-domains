@@ -1,0 +1,358 @@
+#!/bin/bash
+# info: check public DNS, WHOIS hold status, and HTTP(S) reachability for all active web domains
+# options: [FORMAT] [--no-notify]
+#
+# example: v-check-sys-domains json
+# example: v-check-sys-domains shell --no-notify
+#
+# Inspects every non-suspended web domain in $HESTIA/data/users/*/web.conf:
+#   1. Public DNS resolution (A/AAAA)
+#   2. WHOIS registrar hold/expiry lookup when DNS fails (e.g. clientHold, serverHold)
+#   3. Live HTTPS/HTTP reachability (detects connection errors, SSL failures, 5xx / CF 52x)
+# Dispatches CRITICAL alerts via v-send-sys-notification on outage and SUCCESS on recovery.
+
+export LC_ALL=C
+
+# Includes
+[ -f /etc/hestiacp/hestia.conf ] && source /etc/hestiacp/hestia.conf
+[ -z "$HESTIA" ] && HESTIA="/usr/local/hestia"
+if [ ! -d "$HESTIA" ] && [ -d "$(cd "$(dirname "$0")/.." && pwd)" ]; then
+	HESTIA="$(cd "$(dirname "$0")/.." && pwd)"
+fi
+[ -f "$HESTIA/func/main.sh" ] && source "$HESTIA/func/main.sh"
+[ -f "$HESTIA/conf/hestia.conf" ] && source_conf "$HESTIA/conf/hestia.conf"
+
+format="json"
+no_notify="0"
+for arg in "$@"; do
+	case "$arg" in
+		json | shell) format="$arg" ;;
+		--no-notify) no_notify="1" ;;
+	esac
+done
+
+DATA_DIR="$HESTIA/data/health"
+REPORT_JSON="$DATA_DIR/domains-report.json"
+STATE_JSON="$DATA_DIR/domains-state.json"
+
+python3 - "$HESTIA" "$DATA_DIR" "$REPORT_JSON" "$STATE_JSON" "$format" "$no_notify" << 'PYEOF'
+import concurrent.futures
+import glob
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+hestia, data_dir, report_file, state_file, out_format, no_notify_flag = sys.argv[1:7]
+no_notify = no_notify_flag == "1"
+
+COOLDOWN_SECONDS = 21600  # 6 hours between repeated alerts for the same reason
+FAIL_THRESHOLD_DEFAULT = 2  # consecutive failures before alerting transient DNS/HTTP issues
+DOMAIN_RE = re.compile(r"DOMAIN='([^']+)'")
+SUSPENDED_RE = re.compile(r"SUSPENDED='([^']+)'")
+WHOIS_STATUS_RE = re.compile(r"^\s*Domain Status:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+WHOIS_REGISTRAR_RE = re.compile(r"^\s*Registrar:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+WHOIS_EXPIRY_RE = re.compile(r"^\s*(?:Registrar Registration Expiration Date|Registry Expiry Date):\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+
+
+def load_active_domains():
+    domains = []
+    seen = set()
+    for conf_path in sorted(glob.glob(os.path.join(hestia, "data", "users", "*", "web.conf"))):
+        user = os.path.basename(os.path.dirname(conf_path))
+        try:
+            with open(conf_path, "r", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    dm = DOMAIN_RE.search(line)
+                    if not dm:
+                        continue
+                    domain = dm.group(1).strip().lower()
+                    sm = SUSPENDED_RE.search(line)
+                    if sm and sm.group(1).strip().lower() == "yes":
+                        continue
+                    if domain and domain not in seen:
+                        seen.add(domain)
+                        domains.append((user, domain))
+        except OSError:
+            continue
+    return domains
+
+
+def resolve_dns(domain):
+    """Query public resolvers directly so local /etc/hosts or stale local cache cannot mask outages."""
+    ip_re = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
+    for resolver in ("1.1.1.1", "8.8.8.8"):
+        try:
+            proc = subprocess.run(
+                ["dig", "+short", "+time=3", "+tries=1", f"@{resolver}", domain, "A"],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            if proc.returncode == 0:
+                ips = sorted({
+                    line.strip()
+                    for line in (proc.stdout or "").splitlines()
+                    if ip_re.match(line.strip())
+                })
+                if ips:
+                    return ips
+        except Exception:
+            continue
+    return []
+
+
+def lookup_whois_issue(domain):
+    try:
+        proc = subprocess.run(
+            ["whois", domain],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        out = proc.stdout or ""
+    except Exception:
+        return {}
+
+    statuses = []
+    for m in WHOIS_STATUS_RE.finditer(out):
+        val = m.group(1).strip().split()[0]
+        if val and val not in statuses:
+            statuses.append(val)
+
+    reg_m = WHOIS_REGISTRAR_RE.search(out)
+    exp_m = WHOIS_EXPIRY_RE.search(out)
+    return {
+        "statuses": statuses,
+        "registrar": reg_m.group(1).strip() if reg_m else "",
+        "expires_at": exp_m.group(1).strip() if exp_m else "",
+    }
+
+
+def check_http(domain, ips):
+    target_ip = ips[0] if ips else ""
+    last_err = "Yanıt alınamadı"
+    for scheme in ("https", "http"):
+        port = 443 if scheme == "https" else 80
+        url = f"{scheme}://{domain}/"
+        cmd = [
+            "curl", "-sS", "-o", "/dev/null",
+            "-w", "%{http_code}\t%{errormsg}",
+            "--max-time", "8", "--connect-timeout", "5",
+            "-L", "--max-redirs", "3",
+            "-A", "NexviaCP-DomainMonitor/1.0",
+        ]
+        if target_ip:
+            cmd.extend(["--resolve", f"{domain}:{port}:{target_ip}"])
+        cmd.append(url)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=12, check=False)
+            parts = (proc.stdout or "").split("\t", 1)
+            code_str = parts[0].strip() if parts else "000"
+            err_msg = parts[1].strip() if len(parts) > 1 else (proc.stderr or "").strip()
+            code = int(code_str) if code_str.isdigit() else 0
+            if 100 <= code < 500:
+                return True, code, scheme, ""
+            if code >= 500:
+                return False, code, scheme, f"HTTP {code} sunucu hatası"
+            if scheme == "https" and proc.returncode in (35, 60, 51):
+                # Retry plain HTTP if TLS handshake failed, but remember TLS error if HTTP also fails
+                last_err = f"SSL/TLS hatası (curl {proc.returncode}): {err_msg or 'sertifika/el sıkışma başarısız'}"
+            else:
+                last_err = f"Bağlantı hatası (curl {proc.returncode}): {err_msg or 'yanıt alınamadı'}"
+        except subprocess.TimeoutExpired:
+            last_err = "Zaman aşımı (8 sn içinde yanıt yok)"
+        except Exception as exc:
+            last_err = f"Kontrol hatası: {exc}"
+    return False, 0, "https", last_err
+
+
+def inspect_domain(item):
+    user, domain = item
+    ips = resolve_dns(domain)
+    if not ips:
+        whois_info = lookup_whois_issue(domain)
+        statuses = whois_info.get("statuses", [])
+        hold_flags = [s for s in statuses if s.lower() in ("clienthold", "serverhold", "redemptionperiod", "pendingdelete", "inactive")]
+        if hold_flags:
+            reason = f"Domain askıya alınmış ({', '.join(hold_flags)}) — DNS çözümlenemiyor"
+            immediate = True
+        else:
+            reason = "DNS çözümlenemiyor (A/AAAA kaydı yok veya NS yanıt vermiyor)"
+            immediate = False
+        return {
+            "user": user,
+            "domain": domain,
+            "status": "down",
+            "category": "dns",
+            "reason": reason,
+            "ips": [],
+            "http_code": 0,
+            "whois": whois_info,
+            "immediate_alert": immediate,
+        }
+
+    ok, code, scheme, err = check_http(domain, ips)
+    if not ok:
+        return {
+            "user": user,
+            "domain": domain,
+            "status": "down",
+            "category": "http",
+            "reason": err,
+            "ips": ips,
+            "http_code": code,
+            "whois": {},
+            "immediate_alert": False,
+        }
+
+    return {
+        "user": user,
+        "domain": domain,
+        "status": "up",
+        "category": "ok",
+        "reason": f"HTTP {code} ({scheme})",
+        "ips": ips,
+        "http_code": code,
+        "whois": {},
+        "immediate_alert": False,
+    }
+
+
+def send_notification(subject, message, level):
+    if no_notify:
+        return False
+    notify_bin = os.path.join(hestia, "bin", "v-send-sys-notification")
+    if not os.path.isfile(notify_bin):
+        return False
+    try:
+        proc = subprocess.run(
+            [notify_bin, subject, message, level, "", "domain_monitor"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def main():
+    os.makedirs(data_dir, mode=0o750, exist_ok=True)
+    active = load_active_domains()
+    results = []
+    if active:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(inspect_domain, active))
+
+    try:
+        with open(state_file, "r", encoding="utf-8") as fh:
+            state = json.load(fh)
+            if not isinstance(state, dict):
+                state = {}
+    except Exception:
+        state = {}
+
+    now_ts = int(time.time())
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    alerts_sent = 0
+    recoveries_sent = 0
+    active_set = {r["domain"] for r in results}
+
+    # Prune deleted/suspended domains from state
+    for stale in [k for k in state if k not in active_set]:
+        del state[stale]
+
+    for r in results:
+        dom = r["domain"]
+        prev = state.get(dom, {})
+        if r["status"] == "down":
+            fails = int(prev.get("consecutive_failures", 0)) + 1
+            was_alerted = bool(prev.get("alerted", False))
+            last_notified = int(prev.get("last_notified_at", 0))
+            last_reason = prev.get("last_reason", "")
+            threshold = 1 if r.get("immediate_alert") else FAIL_THRESHOLD_DEFAULT
+
+            should_notify = (
+                fails >= threshold
+                and (not was_alerted or (now_ts - last_notified) >= COOLDOWN_SECONDS or last_reason != r["reason"])
+            )
+            if should_notify:
+                whois_lines = []
+                w = r.get("whois") or {}
+                if w.get("registrar"):
+                    whois_lines.append(f"Registrar: {w['registrar']}")
+                if w.get("statuses"):
+                    whois_lines.append(f"WHOIS Durumu: {', '.join(w['statuses'])}")
+                if w.get("expires_at"):
+                    whois_lines.append(f"Bitiş Tarihi: {w['expires_at']}")
+                whois_block = ("\n" + "\n".join(whois_lines)) if whois_lines else ""
+
+                subj = f"[NexviaCP] Domain Yayında Değil: {dom}"
+                msg = (
+                    f"{dom} (kullanıcı: {r['user']}) şu anda erişilemiyor.\n"
+                    f"Tespit edilen sorun: {r['reason']}{whois_block}\n"
+                    f"Kontrol zamanı (UTC): {now_iso}"
+                )
+                if send_notification(subj, msg, "CRITICAL"):
+                    alerts_sent += 1
+                    last_notified = now_ts
+                    was_alerted = True
+
+            state[dom] = {
+                "status": "down",
+                "consecutive_failures": fails,
+                "alerted": was_alerted,
+                "last_notified_at": last_notified,
+                "last_reason": r["reason"],
+                "updated_at": now_iso,
+            }
+        else:
+            if prev.get("alerted"):
+                subj = f"[NexviaCP] Domain Tekrar Yayında: {dom}"
+                msg = (
+                    f"{dom} (kullanıcı: {r['user']}) tekrar erişilebilir durumda.\n"
+                    f"Yanıt: {r['reason']}\n"
+                    f"Kontrol zamanı (UTC): {now_iso}"
+                )
+                if send_notification(subj, msg, "SUCCESS"):
+                    recoveries_sent += 1
+            state[dom] = {
+                "status": "up",
+                "consecutive_failures": 0,
+                "alerted": False,
+                "last_notified_at": int(prev.get("last_notified_at", 0)),
+                "last_reason": "",
+                "updated_at": now_iso,
+            }
+
+    down_list = [r for r in results if r["status"] == "down"]
+    report = {
+        "checked_at": now_iso,
+        "total": len(results),
+        "up_count": len(results) - len(down_list),
+        "down_count": len(down_list),
+        "alerts_sent": alerts_sent,
+        "recoveries_sent": recoveries_sent,
+        "down_domains": [
+            {"domain": r["domain"], "user": r["user"], "category": r["category"], "reason": r["reason"]}
+            for r in down_list
+        ],
+    }
+
+    for path, payload in ((state_file, state), (report_file, report)):
+        tmp = f"{path}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, path)
+
+    if out_format == "json":
+        print(json.dumps(report, ensure_ascii=False))
+    else:
+        print(f"Checked {report['total']} domains: {report['up_count']} up, {report['down_count']} down")
+        for d in report["down_domains"]:
+            print(f"  [DOWN] {d['domain']} ({d['user']}): {d['reason']}")
+
+
+if __name__ == "__main__":
+    main()
+PYEOF

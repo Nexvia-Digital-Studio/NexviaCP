@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Detect outbound abuse using authenticated Exim submissions and remote replies."""
+
+import argparse
+from collections import defaultdict
+from datetime import datetime, timedelta
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import tempfile
+
+
+STATE = Path("/var/lib/nexvia-mail-abuse/state.json")
+HOLDS = Path("/etc/exim4/nexvia-mail-holds")
+LOGS = (Path("/var/log/exim4/mainlog.1"), Path("/var/log/exim4/mainlog"))
+WINDOW = timedelta(minutes=15)
+HOLD_SECONDS = 30 * 60
+ADDRESS = r"[a-z0-9_!#$%&'*+/=?^.{|}~+-]+@[a-z0-9.-]+\.[a-z0-9-]+"
+AUTH = re.compile(
+    rf" P=e?smtps?a(?: (?:X|CV|SNI)=\S+)* A=dovecot_(?:login|plain):({ADDRESS})$", re.I,
+)
+ENTRY = re.compile(r"^(.{19}) ([a-zA-Z0-9]+-[a-zA-Z0-9]+-[a-zA-Z0-9]+) (<=|=>|->|\*\*|==) (.+)$")
+REMOTE = re.compile(r"\bT=(?:remote_smtp|smtp_relay_smtp)(?:[:\s]|$)")
+POLICY = re.compile(
+    r"\bSMTP error from remote mail server\b.*?\b55[0-9][ -]5\.7\.\d+\b"
+    r".*\b(?:unsolicited|spam(?:my)?|abusive traffic)\b", re.I,
+)
+
+
+def recent_lines(path, cutoff):
+    """Read backwards so scanning the hot window stays cheap during login floods."""
+    if not path.exists():
+        return
+    with path.open("rb") as log:
+        position = log.seek(0, os.SEEK_END)
+        fragment = b""
+        while position:
+            size = min(position, 65536)
+            position -= size
+            log.seek(position)
+            lines = (log.read(size) + fragment).split(b"\n")
+            fragment = lines.pop(0) if position else b""
+            for raw in reversed(lines):
+                if re.match(rb"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", raw) and raw[:19] < cutoff:
+                    return
+                yield raw.decode("utf-8", "replace")
+
+
+def read_activity(lines):
+    accounts = {}
+    deliveries = []
+    for line in lines:
+        match = ENTRY.match(line)
+        if not match:
+            continue
+        _, message_id, direction, detail = match.groups()
+        if direction == "<=":
+            prefix, separator, size = detail.partition(" S=")
+            authenticated = AUTH.search(prefix) if separator and re.match(r"\d+(?=\s|$)", size) else None
+            if authenticated:
+                accounts[message_id] = authenticated[1].lower()
+        elif REMOTE.search(detail):
+            recipient = re.match(ADDRESS + r"(?=\s|$)", detail, re.I)
+            if recipient:
+                deliveries.append((message_id, recipient[0].lower(), direction == "**" and bool(POLICY.search(detail))))
+
+    targets = defaultdict(set)
+    rejects = defaultdict(set)
+    for message_id, recipient, policy_reject in deliveries:
+        account = accounts.get(message_id)
+        if not account:
+            continue
+        targets[account].add(recipient)
+        if policy_reject:
+            rejects[account].add((message_id, recipient))
+    return targets, rejects
+
+
+def decision(targets, rejects):
+    rejected = len({recipient for _, recipient in rejects})
+    messages = len({message for message, _ in rejects})
+    volume = len(targets)
+    if volume >= 25 and rejected >= 5 and messages >= 5 and rejected * 4 >= volume:
+        return "hold", volume, rejected
+    if volume >= 20 or rejected >= 3:
+        return "alert", volume, rejected
+    return "", volume, rejected
+
+
+def atomic_write(path, content, mode):
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w") as file:
+            os.fchmod(file.fileno(), mode)
+            file.write(content)
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def publish_holds(holds):
+    value = "".join(f"{account}: {expiry}\n" for account, expiry in sorted(holds.items()))
+    if not HOLDS.exists() or HOLDS.read_text() != value:
+        atomic_write(HOLDS, value, 0o644)
+
+
+def notify(event):
+    account, action, volume, rejected = event
+    subject = "[NexviaCP] Dis posta gecici durduruldu" if action == "hold" else "[NexviaCP] Dis posta uyarisi"
+    impact = (
+        "Bu hesabın dış SMTP gönderimi 30 dakika süreyle geçici olarak durduruldu. "
+        "Panelde başka hesaplara işlem uygulanmadı." if action == "hold" else
+        "Hesabın gönderimi açık. Etkinliği ve meşru toplu gönderim olup olmadığını kontrol edin."
+    )
+    body = (
+        f"Hesap: {account}\nSon 15 dakikada farklı dış alıcı: {volume}\n"
+        f"Spam gerekçesiyle kalıcı SMTP ret yanıtı veren farklı alıcı: {rejected}\n{impact}\n"
+    )
+    monitor = runpy.run_path("/usr/local/sbin/nexvia-mail-monitor")
+    return monitor["send_mail"](monitor["load_config"](), subject, body)
+
+
+def save_state(state):
+    atomic_write(STATE, json.dumps(state) + "\n", 0o600)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--status", action="store_true")
+    action.add_argument("--release", metavar="ACCOUNT")
+    action.add_argument("--hold", metavar="ACCOUNT")
+    args = parser.parse_args()
+    account_arg = args.release or args.hold
+    if account_arg and not re.fullmatch(ADDRESS, account_arg, re.I):
+        parser.error("Invalid SMTP account")
+    now = datetime.now()
+    epoch = int(now.timestamp())
+    STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (STATE.parent / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.loads(STATE.read_text()) if STATE.exists() else {}
+        holds = {account: expiry for account, expiry in state.get("holds", {}).items() if expiry > epoch}
+        suppressed = {account: expiry for account, expiry in state.get("suppressed", {}).items() if expiry > epoch}
+        warned = {account: expiry for account, expiry in state.get("warned", {}).items() if expiry > epoch}
+        pending = state.get("pending", {})
+        if args.status:
+            print(json.dumps({"holds": holds, "pending_alerts": sorted(pending)}, ensure_ascii=False))
+            return
+        if args.hold:
+            holds[args.hold.lower()] = epoch + HOLD_SECONDS
+        elif args.release:
+            holds.pop(args.release.lower(), None)
+            pending.pop(args.release.lower(), None)
+            suppressed[args.release.lower()] = epoch + int(WINDOW.total_seconds())
+        else:
+            cutoff = (now - WINDOW).isoformat(sep=" ", timespec="seconds").encode()
+            targets, rejects = read_activity(line for path in LOGS for line in recent_lines(path, cutoff))
+            for account, audience in sorted(targets.items()):
+                result, volume, rejected = decision(audience, rejects[account])
+                if account in holds or account in suppressed:
+                    continue
+                if result == "hold":
+                    holds[account] = epoch + HOLD_SECONDS
+                    pending[account] = [account, result, volume, rejected]
+                    print(f"hold {account} targets={volume} spam_rejects={rejected}", flush=True)
+                elif result == "alert" and account not in warned:
+                    warned[account] = epoch + HOLD_SECONDS
+                    pending.setdefault(account, [account, result, volume, rejected])
+                    print(f"alert {account} targets={volume} spam_rejects={rejected}", flush=True)
+        state = {"holds": holds, "warned": warned, "pending": pending, "suppressed": suppressed}
+        publish_holds(holds)
+        save_state(state)
+        if account_arg:
+            print(f"{'Held' if args.hold else 'Released'} {account_arg.lower()}")
+            return
+        for account, event in list(pending.items()):
+            try:
+                if notify(event):
+                    pending.pop(account)
+                    save_state(state)
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"Could not deliver alert for {account}: {exc}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -106,6 +106,11 @@ def run_cycle(cycle: str = "normal", dry_run: bool = False) -> Dict[str, Any]:
                     res_args.append("--dry-run")
                 ran.append(_run_sub_engine("v-tune-sys-resources", res_args, timeout=90, dry_run=dry_run))
 
+            dom_args = ["json"]
+            if dry_run or get_module_mode("healing", pol) == "observe":
+                dom_args.append("--no-notify")
+            ran.append(_run_sub_engine("v-check-sys-domains", dom_args, timeout=90, dry_run=dry_run))
+
         # Deep cycle (hourly / daily): Anomaly collect (completed prev hour) + detect, SSL/CVE checks
         if cycle == "deep":
             if get_module_mode("anomalies", pol) != "off":
