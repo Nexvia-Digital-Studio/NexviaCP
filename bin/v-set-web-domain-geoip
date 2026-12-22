@@ -65,6 +65,16 @@ if [ "$ips" = "none" ] || [ "$ips" = "NONE" ] || [ "$ips" = "off" ]; then
 	ips=""
 fi
 
+# Both lists end up inside the nginx configuration
+countries=$(echo "$countries" | sed 's/,,*/,/g; s/^,//; s/,$//')
+ips=$(echo "$ips" | sed 's/,,*/,/g; s/^,//; s/,$//')
+if [ -n "$countries" ] && ! [[ "$countries" =~ ^[A-Z]{2}(,[A-Z]{2})*$ ]]; then
+	check_result "$E_INVALID" "invalid country list :: $countries (expected TR,DE,...)"
+fi
+if [ -n "$ips" ] && ! [[ "$ips" =~ ^[0-9A-Fa-f:./]+(,[0-9A-Fa-f:./]+)*$ ]]; then
+	check_result "$E_INVALID" "invalid IP list :: $ips"
+fi
+
 # If mode is allow/deny but both countries and IPs are empty, default to off
 if [ "$action" != "off" ] && [ -z "$countries" ] && [ -z "$ips" ]; then
 	action="off"

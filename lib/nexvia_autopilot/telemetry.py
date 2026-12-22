@@ -13,7 +13,7 @@ import os
 import re
 import subprocess
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -153,8 +153,11 @@ def tail_file_incremental(
                     # Drop partial leading line if we jumped into middle of file
                     if not prev or prev.get("inode") != inode or prev.get("offset", 0) != start:
                         fh.readline()
+                begin = fh.tell()
                 chunk = fh.read(max_read_bytes)
-                new_offset = fh.tell()
+                # nginx may be in the middle of a line: leave it for the next call
+                chunk = chunk[:chunk.rfind(b"\n") + 1]
+                new_offset = begin + len(chunk)
             if chunk:
                 lines = chunk.decode("utf-8", errors="replace").splitlines()
         except OSError:
@@ -181,8 +184,10 @@ def read_recent_log_events(
     upper = now + 10.0  # tiny clock-skew tolerance
 
     try:
-        size = log_path.stat().st_size
-        start = max(0, size - max_tail_bytes)
+        info = log_path.stat()
+        if info.st_mtime < cutoff:
+            return []  # nothing was written inside the window
+        start = max(0, info.st_size - max_tail_bytes)
         with log_path.open("rb") as fh:
             fh.seek(start)
             if start > 0:

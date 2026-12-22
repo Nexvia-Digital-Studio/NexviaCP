@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 #===========================================================================#
 # NexviaCP Docker Compose application helpers (admin-only feature)          #
 #                                                                           #
@@ -55,17 +56,17 @@ docker_app_set() {
 	local app="$1" key="$2" value="$3"
 	local conf="$DOCKER_APPS_DIR/$app/app.conf"
 	value=${value//\'/\'\\\'\'}
-	if grep -q "^${key}=" "$conf" 2>/dev/null; then
+	if grep -q "^${key}=" "$conf" 2> /dev/null; then
 		sed -i "s|^${key}=.*|${key}='${value}'|" "$conf"
 	else
-		printf "%s='%s'\n" "$key" "$value" >>"$conf"
+		printf "%s='%s'\n" "$key" "$value" >> "$conf"
 	fi
 }
 
 # Remove a key line from an app.conf.
 docker_app_unset() {
 	local app="$1" key="$2"
-	sed -i "\|^${key}=|d" "$DOCKER_APPS_DIR/$app/app.conf" 2>/dev/null
+	sed -i "\|^${key}=|d" "$DOCKER_APPS_DIR/$app/app.conf" 2> /dev/null
 }
 
 # Allocate the first free loopback port in the shared app range 9100-9999.
@@ -80,13 +81,13 @@ docker_app_alloc_port() {
 		if [ -n "$1" ] && [[ "$extra" == *" $candidate "* ]]; then
 			continue # claimed earlier in this run
 		fi
-		if ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":${candidate}$"; then
+		if ss -ltn 2> /dev/null | awk '{print $4}' | grep -q ":${candidate}$"; then
 			continue # in use by a listening socket
 		fi
-		if grep -rq "APP_BACKEND_PORT='${candidate}'" "$HESTIA/data/users/" 2>/dev/null; then
+		if grep -rq "APP_BACKEND_PORT='${candidate}'" "$HESTIA/data/users/" 2> /dev/null; then
 			continue # claimed by a web domain backend
 		fi
-		if grep -rqE "MAPPINGS='[^']*\b${candidate}\b'" "$DOCKER_APPS_DIR" 2>/dev/null; then
+		if grep -rqE "^MAPPINGS='[^']*:${candidate}[ ']" "$DOCKER_APPS_DIR" 2> /dev/null; then
 			continue # claimed by another docker app
 		fi
 		echo "$candidate"
@@ -98,7 +99,7 @@ docker_app_alloc_port() {
 # Is a specific port claimed by any docker app mapping? (used when releasing)
 docker_app_port_in_use() {
 	local port="$1"
-	grep -rqE "MAPPINGS='[^']*\b${port}\b'" "$DOCKER_APPS_DIR" 2>/dev/null
+	grep -rqE "^MAPPINGS='[^']*:${port}[ ']" "$DOCKER_APPS_DIR" 2> /dev/null
 }
 
 # Is a port available for THIS app to claim right now? Checks live sockets,
@@ -106,16 +107,16 @@ docker_app_port_in_use() {
 # during regeneration it still holds the previous mappings).
 docker_app_port_free_for_app() {
 	local app="$1" port="$2" conf
-	if ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":${port}$"; then
+	if ss -ltn 2> /dev/null | awk '{print $4}' | grep -q ":${port}$"; then
 		return 1
 	fi
-	if grep -rq "APP_BACKEND_PORT='${port}'" "$HESTIA/data/users/" 2>/dev/null; then
+	if grep -rq "APP_BACKEND_PORT='${port}'" "$HESTIA/data/users/" 2> /dev/null; then
 		return 1
 	fi
 	for conf in "$DOCKER_APPS_DIR"/*/app.conf; do
 		[ -f "$conf" ] || continue
 		[ "$conf" = "$DOCKER_APPS_DIR/$app/app.conf" ] && continue
-		if grep -qE "MAPPINGS='[^']*\b${port}\b'" "$conf" 2>/dev/null; then
+		if grep -qE "^MAPPINGS='[^']*:${port}[ ']" "$conf" 2> /dev/null; then
 			return 1
 		fi
 	done
@@ -132,7 +133,7 @@ docker_app_compose() {
 	local app_dir="$DOCKER_APPS_DIR/$app"
 	local repo_dir="$app_dir/repo"
 	local conf_compose
-	conf_compose=$(grep -m1 '^COMPOSE_FILE=' "$app_dir/app.conf" 2>/dev/null | cut -d"'" -f2)
+	conf_compose=$(grep -m1 '^COMPOSE_FILE=' "$app_dir/app.conf" 2> /dev/null | cut -d"'" -f2)
 	[ -n "$conf_compose" ] || conf_compose="docker-compose.yml"
 	local nice_cmd=""
 	[ -n "$NEXVIA_NICE" ] && nice_cmd=$(docker_app_nice_prefix)
@@ -155,10 +156,10 @@ docker_app_inventory() {
 	local app_dir="$DOCKER_APPS_DIR/$app"
 	local repo_dir="$app_dir/repo"
 	local conf_compose
-	conf_compose=$(grep -m1 '^COMPOSE_FILE=' "$app_dir/app.conf" 2>/dev/null | cut -d"'" -f2)
+	conf_compose=$(grep -m1 '^COMPOSE_FILE=' "$app_dir/app.conf" 2> /dev/null | cut -d"'" -f2)
 	[ -n "$conf_compose" ] || conf_compose="docker-compose.yml"
 	[ -f "$repo_dir/$conf_compose" ] || conf_compose="compose.yml"
-	python3 - "$repo_dir" "$conf_compose" "$app_dir/.env" <<'PYEOF'
+	python3 - "$repo_dir" "$conf_compose" "$app_dir/.env" << 'PYEOF'
 import json, subprocess, sys, os
 try:
     import yaml
@@ -235,7 +236,7 @@ docker_app_regenerate_override() {
 	local current_svc="" wrote_services=0
 
 	inventory=$(docker_app_inventory "$app") || return 1
-	existing=$(grep -m1 '^MAPPINGS=' "$app_dir/app.conf" 2>/dev/null | cut -d"'" -f2)
+	existing=$(grep -m1 '^MAPPINGS=' "$app_dir/app.conf" 2> /dev/null | cut -d"'" -f2)
 	new_mappings=""
 	used_ports=""
 
@@ -270,7 +271,7 @@ docker_app_regenerate_override() {
 		done
 		if [ -z "$port" ]; then
 			case "$host_ip" in
-				127.0.0.1|localhost|::1)
+				127.0.0.1 | localhost | ::1)
 					case " $used_ports " in
 						*" $published "*) : ;;
 						*)
@@ -326,16 +327,16 @@ docker_app_preflight() {
 	local f
 	for f in "$compose_file" docker-compose.override.yml compose.override.yml; do
 		[ -f "$repo_dir/$f" ] || continue
-		if grep -qiE 'privileged:[[:space:]]*true' "$repo_dir/$f" 2>/dev/null; then
+		if grep -qiE 'privileged:[[:space:]]*true' "$repo_dir/$f" 2> /dev/null; then
 			echo "WARNING: $f contains 'privileged: true' containers"
 		fi
-		if grep -q '/var/run/docker\.sock' "$repo_dir/$f" 2>/dev/null; then
+		if grep -q '/var/run/docker\.sock' "$repo_dir/$f" 2> /dev/null; then
 			echo "WARNING: $f mounts /var/run/docker.sock (host root equivalent)"
 		fi
-		if grep -qiE 'network_mode:[[:space:]]*host' "$repo_dir/$f" 2>/dev/null; then
+		if grep -qiE 'network_mode:[[:space:]]*host' "$repo_dir/$f" 2> /dev/null; then
 			echo "WARNING: $f uses network_mode: host (bypasses port isolation)"
 		fi
-		if grep -qiE '^[[:space:]]*pid:[[:space:]]*host' "$repo_dir/$f" 2>/dev/null; then
+		if grep -qiE '^[[:space:]]*pid:[[:space:]]*host' "$repo_dir/$f" 2> /dev/null; then
 			echo "WARNING: $f uses pid: host (sees all host processes)"
 		fi
 	done
@@ -350,12 +351,12 @@ docker_app_ensure_log_rotation() {
 		return 0
 	fi
 	local running
-	running=$(docker ps -q 2>/dev/null | head -1)
+	running=$(docker ps -q 2> /dev/null | head -1)
 	if [ -n "$running" ]; then
 		echo "NOTE: /etc/docker/daemon.json missing; not enabling log rotation while containers run"
 		return 0
 	fi
-	cat > /etc/docker/daemon.json <<'EOF'
+	cat > /etc/docker/daemon.json << 'EOF'
 {
 	"log-driver": "json-file",
 	"log-opts": { "max-size": "10m", "max-file": "3" }
@@ -371,7 +372,7 @@ docker_app_deploy_async() {
 	local app_dir="$DOCKER_APPS_DIR/$app"
 	docker_app_set "$app" STATE "deploying"
 	nohup /bin/bash "$HESTIA/func/docker-app-deploy-worker.sh" "$app" \
-		>>"$app_dir/deploy.log" 2>&1 &
+		>> "$app_dir/deploy.log" 2>&1 &
 }
 
 # Authenticated git fetch helper. Never puts the token on a command line:
@@ -388,14 +389,14 @@ docker_app_git() {
 	local rc=0
 	if [ -n "$askpass" ]; then
 		NEXVIA_GIT_TOKEN="$GITHUB_TOKEN" GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 \
-			git -c credential.helper= clone --depth 1 -b "$branch" "$repo_url" "$dest" 2>/dev/null \
+			git -c credential.helper= clone --depth 1 -b "$branch" "$repo_url" "$dest" 2> /dev/null \
 			|| NEXVIA_GIT_TOKEN="$GITHUB_TOKEN" GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 \
-				git -c credential.helper= clone --depth 1 "$repo_url" "$dest" 2>/dev/null \
+				git -c credential.helper= clone --depth 1 "$repo_url" "$dest" 2> /dev/null \
 			|| rc=1
 		rm -f "$askpass"
 	else
-		GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 -b "$branch" "$repo_url" "$dest" 2>/dev/null \
-			|| GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 "$repo_url" "$dest" 2>/dev/null \
+		GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 -b "$branch" "$repo_url" "$dest" 2> /dev/null \
+			|| GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 "$repo_url" "$dest" 2> /dev/null \
 			|| rc=1
 	fi
 	return $rc
@@ -408,7 +409,7 @@ docker_app_git_update() {
 	local repo_dir="$1" branch="$2"
 	local askpass=""
 	if [ -n "$GITHUB_TOKEN" ] && grep -q 'https://github.com/' \
-		"$repo_dir/.git/config" 2>/dev/null; then
+		"$repo_dir/.git/config" 2> /dev/null; then
 		askpass=$(mktemp /tmp/nexvia-askpass.XXXXXX)
 		printf '#!/bin/sh\nprintf "%%s\\n" "$NEXVIA_GIT_TOKEN"\n' > "$askpass"
 		chmod 700 "$askpass"
@@ -416,15 +417,15 @@ docker_app_git_update() {
 	local rc=0
 	if [ -n "$askpass" ]; then
 		NEXVIA_GIT_TOKEN="$GITHUB_TOKEN" GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 \
-			git -C "$repo_dir" fetch --depth 1 origin "$branch" 2>/dev/null \
+			git -C "$repo_dir" fetch --depth 1 origin "$branch" 2> /dev/null \
 			&& NEXVIA_GIT_TOKEN="$GITHUB_TOKEN" GIT_ASKPASS="$askpass" \
 				GIT_TERMINAL_PROMPT=0 \
-				git -C "$repo_dir" reset --hard FETCH_HEAD 2>/dev/null \
+				git -C "$repo_dir" reset --hard FETCH_HEAD 2> /dev/null \
 			|| rc=1
 		rm -f "$askpass"
 	else
-		GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" fetch --depth 1 origin "$branch" 2>/dev/null \
-			&& GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" reset --hard FETCH_HEAD 2>/dev/null \
+		GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" fetch --depth 1 origin "$branch" 2> /dev/null \
+			&& GIT_TERMINAL_PROMPT=0 git -C "$repo_dir" reset --hard FETCH_HEAD 2> /dev/null \
 			|| rc=1
 	fi
 	return $rc
@@ -441,9 +442,9 @@ docker_app_status() {
 	local app="$1"
 	local app_dir="$DOCKER_APPS_DIR/$app"
 	local conf_compose
-	conf_compose=$(grep -m1 '^COMPOSE_FILE=' "$app_dir/app.conf" 2>/dev/null | cut -d"'" -f2)
+	conf_compose=$(grep -m1 '^COMPOSE_FILE=' "$app_dir/app.conf" 2> /dev/null | cut -d"'" -f2)
 	[ -n "$conf_compose" ] || conf_compose="docker-compose.yml"
-	python3 - "$app" "$app_dir" "$conf_compose" <<'PYEOF'
+	python3 - "$app" "$app_dir" "$conf_compose" << 'PYEOF'
 import json, os, subprocess, sys
 
 app, app_dir, compose_file = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -580,7 +581,7 @@ docker_apps_status() {
 # nice -> CPU scheduling, ionice idle-class -> disk scheduling.
 docker_app_nice_prefix() {
 	local prefix="nice -n 19"
-	if command -v ionice >/dev/null 2>&1; then
+	if command -v ionice > /dev/null 2>&1; then
 		prefix="$prefix ionice -c3"
 	fi
 	echo "$prefix"
@@ -591,7 +592,7 @@ docker_app_nice_prefix() {
 # Hold the lock for the build phase only, not the whole deploy.
 docker_app_global_build_lock() {
 	local lock="$DOCKER_APPS_DIR/.build.lock"
-	exec 8>"$lock"
+	exec 8> "$lock"
 	flock 8
 }
 
@@ -602,8 +603,8 @@ docker_app_global_build_lock() {
 # builds and cached images still work.
 docker_app_pull_nice() {
 	local app="$1"
-	NEXVIA_NICE=1 docker_app_compose "$app" pull --ignore-pull-failures >/dev/null 2>&1 \
-		|| NEXVIA_NICE=1 docker_app_compose "$app" pull >/dev/null 2>&1 \
+	NEXVIA_NICE=1 docker_app_compose "$app" pull --ignore-pull-failures > /dev/null 2>&1 \
+		|| NEXVIA_NICE=1 docker_app_compose "$app" pull > /dev/null 2>&1 \
 		|| true
 }
 
@@ -617,7 +618,7 @@ docker_app_pull_nice() {
 #   {"stateless": ["web","api"], "stateful": ["db"]}
 docker_app_classify_services() {
 	local app="$1"
-	docker_app_compose "$app" config --format json 2>/dev/null | python3 -c '
+	docker_app_compose "$app" config --format json 2> /dev/null | python3 -c '
 import json, re, sys
 
 cfg = json.load(sys.stdin)
@@ -655,7 +656,7 @@ docker_app_recreate_plan() {
 	local app="$1"
 	if docker compose up --help 2>&1 | grep -q -- '--dry-run'; then
 		local services
-		services=$(docker_app_compose "$app" config --services 2>/dev/null)
+		services=$(docker_app_compose "$app" config --services 2> /dev/null)
 		[ -n "$services" ] || return 1
 		# dry-run mocks its output on STDERR — merge it into the pipe.
 		docker_app_compose "$app" up -d --dry-run 2>&1 | SERVICES="$services" \
@@ -678,7 +679,7 @@ print("\n".join(changed))
 	else
 		# No dry-run support: conservatively report every service (compose's
 		# own up -d is a no-op for unchanged ones anyway).
-		docker_app_compose "$app" config --services 2>/dev/null
+		docker_app_compose "$app" config --services 2> /dev/null
 	fi
 }
 
@@ -691,9 +692,9 @@ docker_app_stale_green_services() {
 	local app_dir="$DOCKER_APPS_DIR/$app"
 	local repo_dir="$app_dir/repo"
 	local conf_compose
-	conf_compose=$(grep -m1 '^COMPOSE_FILE=' "$app_dir/app.conf" 2>/dev/null | cut -d"'" -f2)
+	conf_compose=$(grep -m1 '^COMPOSE_FILE=' "$app_dir/app.conf" 2> /dev/null | cut -d"'" -f2)
 	[ -n "$conf_compose" ] || conf_compose="docker-compose.yml"
-	python3 - "$repo_dir" "$conf_compose" "$app_dir/.env" "$app" <<'PYEOF'
+	python3 - "$repo_dir" "$conf_compose" "$app_dir/.env" "$app" << 'PYEOF'
 import json, os, subprocess, sys
 
 repo, compose_file, env_file, app = sys.argv[1:5]
@@ -756,11 +757,11 @@ docker_app_green_run() {
 	local app_dir="$DOCKER_APPS_DIR/$app"
 	local repo_dir="$app_dir/repo"
 	local conf_compose
-	conf_compose=$(grep -m1 '^COMPOSE_FILE=' "$app_dir/app.conf" 2>/dev/null | cut -d"'" -f2)
+	conf_compose=$(grep -m1 '^COMPOSE_FILE=' "$app_dir/app.conf" 2> /dev/null | cut -d"'" -f2)
 	[ -n "$conf_compose" ] || conf_compose="docker-compose.yml"
 	python3 - "$repo_dir" "$conf_compose" "$app_dir/.env" \
-		"$app" "$svc" "$port" "$name" <<'PYEOF'
-import json, os, subprocess, sys
+		"$app" "$svc" "$port" "$name" << 'PYEOF'
+import json, os, shlex, subprocess, sys
 
 repo, compose_file, env_file, app, svc, port, name = sys.argv[1:8]
 
@@ -777,7 +778,9 @@ if r.returncode != 0:
     sys.stderr.write(r.stderr)
     sys.exit(1)
 try:
-    cfg = json.loads(r.stdout)
+    # "docker compose config" escapes every "$" as "$$" for a later compose run;
+    # docker run would hand the doubled sign to the container (broken passwords).
+    cfg = json.loads(r.stdout.replace("$$", "$"))
 except ValueError:
     sys.stderr.write("cannot parse 'docker compose config' output\n")
     sys.exit(1)
@@ -839,29 +842,87 @@ elif isinstance(networks, list):
     net_keys = list(networks)
 for key in net_keys:
     real = (top_nets.get(key) or {}).get("name") or key
-    args += ["--network", real]
+    # The alias keeps http://<service>/ working for the other containers once
+    # the compose-managed container (which had it implicitly) is retired.
+    args += ["--network", f"name={real},alias={svc}"]
+
+# Limits and isolation of the service: without them the copy that takes over
+# could use all memory of the server, or miss a host name it depends on.
+def option(flag, value):
+    if value not in (None, "", False):
+        args.extend([flag, str(value)])
+
+def options(flag, values):
+    if isinstance(values, dict):
+        values = [f"{k}={v}" for k, v in values.items()]
+    for value in [values] if isinstance(values, str) else values or []:
+        args.extend([flag, str(value)])
+
+resources = (service.get("deploy") or {}).get("resources") or {}
+limits, reserved = resources.get("limits") or {}, resources.get("reservations") or {}
+option("--memory", service.get("mem_limit") or limits.get("memory"))
+option("--memory-reservation", service.get("mem_reservation") or reserved.get("memory"))
+option("--memory-swap", service.get("memswap_limit"))
+option("--cpus", service.get("cpus") or limits.get("cpus"))
+option("--cpu-shares", service.get("cpu_shares"))
+option("--cpuset-cpus", service.get("cpuset"))
+option("--pids-limit", service.get("pids_limit") or limits.get("pids"))
+option("--shm-size", service.get("shm_size"))
+option("--hostname", service.get("hostname"))
+option("--stop-signal", service.get("stop_signal"))
+for flag in ("privileged", "read_only", "init"):
+    if service.get(flag):
+        args.append("--" + flag.replace("_", "-"))
+# compose prints "host=ip" lines, older releases a map
+hosts = service.get("extra_hosts") or []
+if isinstance(hosts, dict):
+    hosts = [f"{h}={ip}" for h, ips in hosts.items() for ip in (ips if isinstance(ips, list) else [ips])]
+options("--add-host", [h.replace("=", ":", 1) for h in hosts])
+options("--cap-add", service.get("cap_add"))
+options("--cap-drop", service.get("cap_drop"))
+options("--security-opt", service.get("security_opt"))
+options("--group-add", service.get("group_add"))
+options("--dns", service.get("dns"))
+options("--sysctl", service.get("sysctls"))
+options("--tmpfs", service.get("tmpfs"))
+for key, limit in (service.get("ulimits") or {}).items():
+    if isinstance(limit, dict):
+        limit = f"{limit.get('soft')}:{limit.get('hard')}"
+    option("--ulimit", f"{key}={limit}")
+for device in service.get("devices") or []:
+    if isinstance(device, dict):
+        device = ":".join(filter(None, (device.get("source"), device.get("target"), device.get("permissions"))))
+    option("--device", device)
+logging = service.get("logging") or {}
+option("--log-driver", logging.get("driver"))
+options("--log-opt", logging.get("options"))
 
 if service.get("user"):
     args += ["--user", str(service["user"])]
 if service.get("working_dir"):
     args += ["-w", service["working_dir"]]
+# docker run takes one word as entrypoint, the rest goes before the command
+ep_rest = []
 if service.get("entrypoint"):
     ep = service["entrypoint"]
-    args += ["--entrypoint", ep[0] if isinstance(ep, list) else ep]
+    if isinstance(ep, str):
+        ep = shlex.split(ep)
+    args += ["--entrypoint", ep[0]]
+    ep_rest = ep[1:]
 
 hc = service.get("healthcheck") or {}
-if hc:
+if hc.get("disable") or hc.get("test") in ("NONE", ["NONE"]):
+    args += ["--no-healthcheck"]
+elif hc:
     test_cmd = hc.get("test") or []
     if isinstance(test_cmd, list):
         # compose CMD-SHELL/CMD önekini düşür: `docker run --health-cmd`
         # komutu zaten sh -c ile çalıştırır; önek kalırsa healthcheck
         # "CMD-SHELL: not found" ile daima başarısız olur.
+        exec_form = bool(test_cmd) and test_cmd[0] == "CMD"
         if test_cmd and test_cmd[0] in ("CMD-SHELL", "CMD"):
             test_cmd = test_cmd[1:]
-        test_cmd = " ".join(str(p) for p in test_cmd)
-    # docker compose config kacisi: CMD-SHELL icindeki '\$\$' konteyner
-    # kabugunda PID'e acilir (compose up bunu kendisi cozer, docker run cozmez).
-    test_cmd = test_cmd.replace("$" + "$", "$")
+        test_cmd = (shlex.join if exec_form else " ".join)(str(p) for p in test_cmd)
     if test_cmd:
         args += ["--health-cmd", test_cmd]
     if hc.get("interval"):
@@ -874,6 +935,7 @@ if hc:
         args += ["--health-start-period", str(hc["start_period"])]
 
 args.append(service.get("image") or f"nexvia-{app}-{svc}")
+args += ep_rest
 cmd = service.get("command")
 if isinstance(cmd, list):
     args += cmd
@@ -893,15 +955,15 @@ docker_app_green_rm() {
 	local app="$1" svc="$2"
 	local filter_args=(--filter "label=nexvia.app=$app" --filter "label=nexvia.green=1")
 	[ -n "$svc" ] && filter_args+=(--filter "label=nexvia.svc=$svc")
-	docker ps -aq "${filter_args[@]}" 2>/dev/null \
-		| xargs -r docker rm -f >/dev/null 2>&1
+	docker ps -aq "${filter_args[@]}" 2> /dev/null \
+		| xargs -r docker rm -f > /dev/null 2>&1
 }
 
 # List green containers (names only) — empty when none are running.
 docker_app_green_list() {
 	local app="$1"
 	docker ps --format '{{.Names}}' \
-		--filter "label=nexvia.app=$app" --filter "label=nexvia.green=1" 2>/dev/null
+		--filter "label=nexvia.app=$app" --filter "label=nexvia.green=1" 2> /dev/null
 }
 
 # Wait until every given green container answers. TCP-probes its loopback
@@ -917,9 +979,9 @@ docker_app_service_publishes_port() {
 	local app_dir="$DOCKER_APPS_DIR/$app"
 	local repo_dir="$app_dir/repo"
 	local conf_compose
-	conf_compose=$(grep -m1 '^COMPOSE_FILE=' "$app_dir/app.conf" 2>/dev/null | cut -d"'" -f2)
+	conf_compose=$(grep -m1 '^COMPOSE_FILE=' "$app_dir/app.conf" 2> /dev/null | cut -d"'" -f2)
 	[ -n "$conf_compose" ] || conf_compose="docker-compose.yml"
-	python3 - "$repo_dir" "$conf_compose" "$app_dir/.env" "$svc" <<'PYEOF'
+	python3 - "$repo_dir" "$conf_compose" "$app_dir/.env" "$svc" << 'PYEOF'
 import json, os, subprocess, sys
 
 repo, compose_file, env_file, svc = sys.argv[1:5]
@@ -948,20 +1010,20 @@ docker_app_wait_green() {
 		name="${entry%%:*}"
 		port="${entry##*:}"
 		for i in $(seq 1 45); do
-			if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+			if (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null; then
 				break
 			fi
 			sleep 2
 		done
-		if ! (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+		if ! (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null; then
 			echo "[nexvia] green container $name did not open port $port" >&2
 			return 1
 		fi
 		# Optional docker healthcheck: wait for healthy (max 120s — agir acilan
 		# imajlar: migrate+seed+boot 60-90sn surebilir)
-		if [ "$(docker inspect -f '{{if .Config.Healthcheck}}1{{end}}' "$name" 2>/dev/null)" = "1" ]; then
+		if [ "$(docker inspect -f '{{if .Config.Healthcheck}}1{{end}}' "$name" 2> /dev/null)" = "1" ]; then
 			for i in $(seq 1 60); do
-				healthy=$(docker inspect -f '{{.State.Health.Status}}' "$name" 2>/dev/null)
+				healthy=$(docker inspect -f '{{.State.Health.Status}}' "$name" 2> /dev/null)
 				[ "$healthy" = "healthy" ] && break
 				[ "$healthy" = "unhealthy" ] && {
 					echo "[nexvia] green container $name reports unhealthy" >&2
@@ -983,6 +1045,7 @@ docker_app_wait_green() {
 # domain linked to SERVICE. Rewrites web.conf APP_BACKEND_PORT, the rendered
 # nginx conf files, app.conf MAPPINGS/DOMAINS and finishes with a single
 # graceful reload — established connections survive, new ones hit green.
+# Returns 1 when nginx rejected the configuration and still serves the old port.
 docker_app_switch_domains() {
 	local app="$1" svc="$2" new_port="$3"
 	local app_dir="$DOCKER_APPS_DIR/$app"
@@ -990,7 +1053,7 @@ docker_app_switch_domains() {
 
 	# MAPPINGS: svc:target:old -> svc:target:new
 	local mappings new_mappings=""
-	mappings=$(grep -m1 '^MAPPINGS=' "$app_dir/app.conf" 2>/dev/null | cut -d"'" -f2)
+	mappings=$(grep -m1 '^MAPPINGS=' "$app_dir/app.conf" 2> /dev/null | cut -d"'" -f2)
 	for entry in $mappings; do
 		rest="${entry#*:}"
 		if [ "${entry%%:*}" = "$svc" ] && [ "${rest##*:}" != "$new_port" ]; then
@@ -1003,7 +1066,7 @@ docker_app_switch_domains() {
 	# Linked domains: user@domain:svc:old -> new, web.conf + nginx confs
 	local new_domains=""
 	local domains_line
-	domains_line=$(grep -m1 '^DOMAINS=' "$app_dir/app.conf" 2>/dev/null | cut -d"'" -f2)
+	domains_line=$(grep -m1 '^DOMAINS=' "$app_dir/app.conf" 2> /dev/null | cut -d"'" -f2)
 	for entry in $domains_line; do
 		user="${entry%%@*}"
 		rest="${entry#*@}"
@@ -1014,7 +1077,7 @@ docker_app_switch_domains() {
 		if [ "$link_svc" = "$svc" ] && [ "$link_port" != "$new_port" ]; then
 			link_port="$new_port"
 			USER_DATA="$HESTIA/data/users/$user" update_object_value 'web' 'DOMAIN' \
-				"$domain" '$APP_BACKEND_PORT' "$new_port" 2>/dev/null
+				"$domain" '$APP_BACKEND_PORT' "$new_port" 2> /dev/null
 			for conf_file in \
 				"$HOMEDIR/$user/conf/web/$domain/nginx.conf" \
 				"$HOMEDIR/$user/conf/web/$domain/nginx.ssl.conf"; do
@@ -1028,11 +1091,12 @@ docker_app_switch_domains() {
 	[ -n "$new_domains" ] && docker_app_set "$app" DOMAINS "${new_domains% }"
 
 	if [ "$changed" -eq 1 ]; then
-		if nginx -t >/dev/null 2>&1; then
+		if nginx -t > /dev/null 2>&1; then
 			nginx -s reload \
 				&& echo "[nexvia] nginx reloaded — $svc now served from :$new_port"
 		else
 			echo "[nexvia] WARNING: nginx config test failed after port switch — NOT reloaded"
+			return 1
 		fi
 	fi
 }

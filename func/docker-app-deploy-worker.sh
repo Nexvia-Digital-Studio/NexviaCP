@@ -42,7 +42,7 @@ repo_dir="$app_dir/repo"
 }
 
 # Serialize deploys per app.
-exec 9>>"$app_dir/.lock"
+exec 9>> "$app_dir/.lock"
 flock 9
 
 echo ""
@@ -64,7 +64,7 @@ fi
 ghcr_token="${GHCR_TOKEN:-$GITHUB_TOKEN}"
 if [ -n "$ghcr_token" ]; then
 	printf '%s' "$ghcr_token" | docker login ghcr.io \
-		-u "${GHCR_USER:-${GITHUB_ORG:-github}}" --password-stdin >/dev/null 2>&1 \
+		-u "${GHCR_USER:-${GITHUB_ORG:-github}}" --password-stdin > /dev/null 2>&1 \
 		|| echo "[nexvia] ghcr.io login failed (continuing; public images only)"
 fi
 
@@ -81,7 +81,7 @@ deploy_fail() {
 	$BIN/v-log-action "system" "Error" "Docker" "Docker app deployment failed (App: $app)."
 	$BIN/v-add-user-notification admin "Docker Deploy" \
 		"'${app}' dağıtımı BAŞARISIZ. Ayrıntılar: $app_dir/deploy.log — canlı sürüm çalışmaya devam ediyor (değişiklik uygulanmadı)." \
-		2>/dev/null || true
+		2> /dev/null || true
 }
 
 deploy_ok() {
@@ -89,7 +89,7 @@ deploy_ok() {
 	docker_app_set "$app" UPDATE_TIME "$(date +%s)"
 	# Reclaim build cache left behind by replaced images (project-scoped).
 	docker image prune -f \
-		--filter "label=com.docker.compose.project=nexvia-$app" >/dev/null 2>&1
+		--filter "label=com.docker.compose.project=nexvia-$app" > /dev/null 2>&1
 	echo "[nexvia] deploy OK — state=running"
 	$BIN/v-log-action "system" "Info" "Docker" "Docker app deployed (App: $app)."
 }
@@ -97,12 +97,12 @@ deploy_ok() {
 deploy_rc=0
 if [ -n "$DEPLOY_CMD" ]; then
 	echo "[nexvia] running custom deploy command: $DEPLOY_CMD"
-	if ( cd "$repo_dir" && bash -c "$DEPLOY_CMD" ); then
+	if (cd "$repo_dir" && bash -c "$DEPLOY_CMD"); then
 		deploy_ok
 	else
 		deploy_fail
 	fi
-elif [ -z "$(docker_app_compose "$app" ps -q 2>/dev/null)" ] \
+elif [ -z "$(docker_app_compose "$app" ps -q 2> /dev/null)" ] \
 	&& [ -z "$(docker_app_green_list "$app")" ]; then
 	# Nothing is running at all (first deploy / after full stop): plain up.
 	# When only green containers exist (e.g. after a reboot) the blue-green
@@ -143,14 +143,14 @@ else
 	# bu durumda "Create" der ve recreate planinin disinda kalir; olmadiginda
 	# "nothing to recreate" denip uygulama kapali kalirdi.
 	missing=""
-	running_services="$(docker_app_compose "$app" ps --status running --services 2>/dev/null | tr '\n' ' ' || true)"
+	running_services="$(docker_app_compose "$app" ps --status running --services 2> /dev/null | tr '\n' ' ' || true)"
 	green_services=""
 	for g in $(docker_app_green_list "$app"); do
 		gsvc="${g#nexvia-${app}-}"
 		gsvc="${gsvc%-g*}"
 		green_services="$green_services $gsvc"
 	done
-	for svc in $(printf '%s\n' "$classify" | python3 -c 'import json,sys; c=json.load(sys.stdin); print(" ".join(c.get("stateless",[])+c.get("stateful",[])))' 2>/dev/null); do
+	for svc in $(printf '%s\n' "$classify" | python3 -c 'import json,sys; c=json.load(sys.stdin); print(" ".join(c.get("stateless",[])+c.get("stateful",[])))' 2> /dev/null); do
 		case " $running_services $green_services " in
 			*" $svc "*) ;;
 			*) missing="$missing $svc" ;;
@@ -158,7 +158,8 @@ else
 	done
 	[ -n "$missing" ] && echo "[nexvia] self-heal: eksik servisler:$missing"
 	plan=$(printf '%s\n%s\n' "$plan" "$missing" | awk 'NF && !seen[$0]++')
-	eval "$(python3 - "$plan" "$classify" <<'PYEOF'
+	eval "$(
+		python3 - "$plan" "$classify" << 'PYEOF'
 import json, shlex, sys
 
 plan = set(filter(None, sys.argv[1].split()))
@@ -169,7 +170,7 @@ except ValueError:
 print("stateless_plan=" + shlex.quote(" ".join(s for s in c["stateless"] if s in plan)))
 print("stateful_plan=" + shlex.quote(" ".join(s for s in c["stateful"] if s in plan)))
 PYEOF
-)"
+	)"
 
 	if [ -z "$stateless_plan" ] && [ -z "$stateful_plan" ]; then
 		echo "[nexvia] nothing to recreate — stack already up to date"
@@ -219,16 +220,16 @@ PYEOF
 		port=$(docker_app_alloc_port "$used_ports") || {
 			echo "[nexvia] no free loopback port for green $svc" >&2
 			for g in $green_names; do
-				docker rm -f "$g" >/dev/null 2>&1 || true
+				docker rm -f "$g" > /dev/null 2>&1 || true
 			done
 			deploy_fail
 			exit 1
 		}
 		used_ports="${used_ports:+$used_ports }${port}"
 		gname="nexvia-${app}-${svc}-g${gen}"
-		docker rm -f "$gname" >/dev/null 2>&1 || true
+		docker rm -f "$gname" > /dev/null 2>&1 || true
 		echo "[nexvia] starting green $svc on 127.0.0.1:$port..."
-		if docker_app_green_run "$app" "$svc" "$port" "$gname" >>"$app_dir/green.log" 2>&1; then
+		if docker_app_green_run "$app" "$svc" "$port" "$gname" >> "$app_dir/green.log" 2>&1; then
 			green_specs="${green_specs}${gname}:${port} "
 			green_names="${green_names}${gname} "
 		else
@@ -241,25 +242,32 @@ PYEOF
 		#    the live stack has not been touched at all.
 		if ! docker_app_wait_green "$green_specs"; then
 			for gname in $green_names; do
-				docker rm -f "$gname" >/dev/null 2>&1 || true
+				docker rm -f "$gname" > /dev/null 2>&1 || true
 			done
 			deploy_fail
 			exit 1
 		fi
 
 		# 6) Flip nginx to the green ports (graceful reload).
+		switch_ok=1
 		for entry in $green_specs; do
 			gname="${entry%%:*}"
 			port="${entry##*:}"
 			svc="${gname#nexvia-${app}-}"
 			svc="${svc%-g*}"
-			docker_app_switch_domains "$app" "$svc" "$port"
+			docker_app_switch_domains "$app" "$svc" "$port" || switch_ok=0
 		done
+		# nginx still serves the old ports: retiring them would take the site down
+		if [ "$switch_ok" -eq 0 ]; then
+			echo "[nexvia] old containers kept; fix 'nginx -t', reload nginx and deploy again"
+			deploy_fail
+			exit 1
+		fi
 
 		# 7) Give nginx a moment, then retire the old containers.
 		sleep 3
 		for svc in $green_plan; do
-			docker_app_compose "$app" rm -sf "$svc" >/dev/null 2>&1 || true
+			docker_app_compose "$app" rm -sf "$svc" > /dev/null 2>&1 || true
 		done
 		# Previous green generation — but ONLY of the services this deploy
 		# replaced. Greens of untouched services are still the LIVE
@@ -269,7 +277,7 @@ PYEOF
 			gsvc="${gname#nexvia-${app}-}"
 			gsvc="${gsvc%-g*}"
 			case " $green_plan " in
-				*" $gsvc "*) docker rm -f "$gname" >/dev/null 2>&1 || true ;;
+				*" $gsvc "*) docker rm -f "$gname" > /dev/null 2>&1 || true ;;
 			esac
 		done
 	fi

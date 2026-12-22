@@ -699,6 +699,23 @@ case "$action" in
 		existing_json="$tmp_sync_dir/existing.json"
 		rclone --config "$rconf" lsjson -R --files-only "$rroot" --contimeout 20s --timeout 60s 2> /dev/null > "$existing_json" || echo "[]" > "$existing_json"
 
+		existing_paths="$tmp_sync_dir/existing.txt"
+		jq -r '.[] | select(.Size > 0) | .Path' "$existing_json" > "$existing_paths" 2> /dev/null
+
+		# Local archives the retention below would delete again right after the upload
+		expired_paths="$tmp_sync_dir/expired.txt"
+		for bfile in "${local_files[@]}"; do
+			remote_name=$(basename "$bfile")
+			rel_target="$(get_backup_rel_dir "$remote_name")/$remote_name"
+			[ "$ENCRYPTION_ENABLED" = "yes" ] && rel_target="$rel_target.aes"
+			printf '%s\t%s\n' "$rel_target" "$(date -r "$bfile" '+%F')"
+		done > "$tmp_sync_dir/local.txt"
+		: > "$expired_paths"
+		if [[ "$RETENTION_COUNT" =~ ^[0-9]+$ ]] && [ "$RETENTION_COUNT" -ge 1 ]; then
+			python3 "$HESTIA/lib/nexvia-backup-retention.py" "$existing_json" "$RETENTION_COUNT" \
+				"$RETENTION_MODE" "$USER_SCOPE" "$user" "$tmp_sync_dir/local.txt" > "$expired_paths"
+		fi
+
 		synced_count=0
 		skipped_count=0
 		failed_count=0
@@ -721,23 +738,13 @@ case "$action" in
 			fi
 
 			# Skip if exact relative path already exists on cloud with size > 0
-			already_exists=$(
-				python3 - "$existing_json" "$rel_target" << 'PYEOF'
-import json, sys
-try:
-    items = json.load(open(sys.argv[1]))
-except Exception:
-    items = []
-target = sys.argv[2]
-for it in items:
-    if it.get("Path") == target and int(it.get("Size", 0)) > 0:
-        print("yes")
-        sys.exit(0)
-print("no")
-PYEOF
-			)
-			if [ "$already_exists" = "yes" ]; then
+			if grep -qxF -- "$rel_target" "$existing_paths"; then
 				echo "[=] Already in cloud, skipping: $rel_target"
+				skipped_count=$((skipped_count + 1))
+				continue
+			fi
+			if grep -qxF -- "$rel_target" "$expired_paths"; then
+				echo "[=] Outside the cloud retention, not uploaded: $rel_target"
 				skipped_count=$((skipped_count + 1))
 				continue
 			fi
@@ -794,80 +801,8 @@ PYEOF
 			post_json="$tmp_sync_dir/post.json"
 			if rclone --config "$rconf" lsjson -R --files-only "$rroot" --contimeout 20s --timeout 60s 2> /dev/null > "$post_json"; then
 				prune_list=$(
-					python3 - "$post_json" "$RETENTION_COUNT" "$USER_SCOPE" "$user" "$RETENTION_MODE" << 'PYEOF'
-import collections, datetime, json, os, re, sys
-try:
-    items = json.load(open(sys.argv[1]))
-except Exception:
-    sys.exit(0)
-keep = int(sys.argv[2])
-scope = sys.argv[3]
-scope_user = sys.argv[4]
-mode = sys.argv[5] if len(sys.argv) > 5 else "gfs"
-today = datetime.date.today()
-
-def backup_date(name, modtime):
-    m = re.search(r"\.(\d{4})-(\d{2})-(\d{2})_\d{2}-\d{2}-\d{2}\.", name)
-    try:
-        if m:
-            return datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        return datetime.date.fromisoformat((modtime or "")[:10])
-    except Exception:
-        return None
-
-def gfs_keep(rows):
-    """Dede-baba-evlat: 7 gunluk + 4 haftalik + 1 aylik. rows: (modtime, name, path), yeni -> eski."""
-    dated = []
-    for mt, name, path in rows:
-        d = backup_date(name, mt)
-        if d is None:
-            return {r[2] for r in rows}  # tarih okunamadi: hicbir seyi silme
-        dated.append((d, name, path))
-    # (tarih, ad) ile yeni -> eski
-    dated.sort(key=lambda r: (r[0], r[1]), reverse=True)
-    keep_paths = {dated[0][2]}  # en yeni her zaman kalir
-    seen_days = set()
-    weekly = {}
-    month_first = {}
-    for d, name, path in dated:
-        age = (today - d).days
-        if 0 <= age <= 6 and d not in seen_days:
-            seen_days.add(d)
-            keep_paths.add(path)
-        if 7 <= age <= 34:
-            slot = (age - 7) // 7  # 0..3 => 1..4 hafta once
-            weekly.setdefault(slot, path)  # liste yeni->eski: pencerenin en yenisi
-    for d, name, path in dated:
-        key = (d.year, d.month)
-        month_first[key] = (d, name, path)  # eski -> yeni gezilmedigi icin en eskiyi al
-    keep_paths.update(weekly.values())
-    cur = (today.year, today.month)
-    if cur in month_first:
-        # bu ayin ilk yedegi = tek aylik yedek
-        first = min((x for x in dated if (x[0].year, x[0].month) == cur), key=lambda r: (r[0], r[1]))
-        keep_paths.add(first[2])
-    return keep_paths
-by_owner = collections.defaultdict(list)
-for it in items:
-    path = it.get("Path") or ""
-    name = it.get("Name") or os.path.basename(path)
-    if not (name.endswith(".tar") or name.endswith(".tar.aes") or name.endswith(".tar.enc") or name.endswith(".tar.gz") or name.endswith(".tar.gz.aes")):
-        continue
-    if scope == "user" and not name.startswith(scope_user + "."):
-        continue
-    owner = "docker-apps-configs" if name.startswith("docker-apps-configs.") else name.split(".", 1)[0]
-    by_owner[owner].append((it.get("ModTime") or "", name, path))
-for owner, rows in by_owner.items():
-    rows.sort(key=lambda r: (r[0], r[1]), reverse=True)
-    if mode == "gfs":
-        keepers = gfs_keep(rows)
-        for _, _, old_path in rows:
-            if old_path not in keepers:
-                print(old_path)
-    else:
-        for _, _, old_path in rows[keep:]:
-            print(old_path)
-PYEOF
+					python3 "$HESTIA/lib/nexvia-backup-retention.py" "$post_json" "$RETENTION_COUNT" \
+						"$RETENTION_MODE" "$USER_SCOPE" "$user"
 				)
 				if [ -n "$prune_list" ]; then
 					while IFS= read -r old_rel; do
@@ -992,7 +927,7 @@ PYEOF
 		fi
 		target_base=$(basename "$target_path")
 		if [ "$USER_SCOPE" = "user" ] && [[ "$target_base" != "${user}."* ]]; then
-			check_result "$E_FORBIDDEN" "Backup file does not belong to user '$user'"
+			check_result "$E_FORBIDEN" "Backup file does not belong to user '$user'"
 		fi
 		if ! [[ "$target_base" =~ \.(tar|tar\.aes|tar\.enc|tar\.gz|tar\.gz\.aes)$ ]]; then
 			check_result "$E_INVALID" "Unsupported backup archive extension"
@@ -1074,6 +1009,7 @@ PYEOF
 			--arg gdrive_sa_email "$sa_email" \
 			--arg enc_enabled "${ENCRYPTION_ENABLED:-yes}" \
 			--arg retention "${RETENTION_COUNT:-14}" \
+			--arg retention_mode "${RETENTION_MODE:-gfs}" \
 			--arg auto_sync "${AUTO_SYNC:-daily}" \
 			--arg status "${STATUS:-unconfigured}" \
 			--arg last_sync "${LAST_SYNC:-}" \
@@ -1089,7 +1025,7 @@ PYEOF
 				FORCE_PATH_STYLE:$force_path_style, GDRIVE_AUTH_MODE:$gdrive_auth_mode,
 				GDRIVE_ROOT_FOLDER_ID:$gdrive_root_folder_id, GDRIVE_TEAM_DRIVE:$gdrive_team_drive,
 				GDRIVE_SA_EMAIL:$gdrive_sa_email, ENCRYPTION_ENABLED:$enc_enabled,
-				RETENTION_COUNT:$retention, AUTO_SYNC:$auto_sync, STATUS:$status,
+				RETENTION_COUNT:$retention, RETENTION_MODE:$retention_mode, AUTO_SYNC:$auto_sync, STATUS:$status,
 				LAST_SYNC:$last_sync, RCLONE_VERSION:$rclone_ver,
 				SECRET_SET:$secret_set, ENC_SET:$enc_set, SA_SET:$sa_set, TOKEN_SET:$token_set
 			}'
@@ -1107,10 +1043,14 @@ PYEOF
 		chmod 600 "$parsed_env"
 		trap 'rm -f "$cfg_file" "$parsed_env" 2>/dev/null || true' EXIT
 
-		python3 - "$cfg_file" "$parsed_env" "$SA_FILE" "$TOKEN_FILE" "$USER_SCOPE" "$SECRET_KEY" "$ENCRYPTION_KEY" "$LAST_SYNC" << 'PYEOF'
+		# (the stored keys go through the environment: argv is visible to every user)
+		PREV_SECRET="$SECRET_KEY" PREV_ENC="$ENCRYPTION_KEY" PREV_RETENTION_MODE="$RETENTION_MODE" \
+			python3 - "$cfg_file" "$parsed_env" "$SA_FILE" "$TOKEN_FILE" "$USER_SCOPE" "$LAST_SYNC" << 'PYEOF'
 import json, os, re, shlex, sys
 
-cfg_path, env_out, sa_path, tok_path, scope, prev_secret, prev_enc, prev_last_sync = sys.argv[1:9]
+cfg_path, env_out, sa_path, tok_path, scope, prev_last_sync = sys.argv[1:7]
+prev_secret = os.environ.get("PREV_SECRET", "")
+prev_enc = os.environ.get("PREV_ENC", "")
 raw = open(cfg_path, "r", encoding="utf-8").read().strip()
 
 # Support both JSON (new) and legacy KEY=VALUE format
@@ -1148,7 +1088,7 @@ gdrive_token_json = s("GDRIVE_TOKEN_JSON")
 enc_enabled = "yes" if s("ENCRYPTION_ENABLED", "yes").lower() in ("yes", "1", "true", "on") else "no"
 enc_key = s("ENCRYPTION_KEY") or prev_enc
 retention = s("RETENTION_COUNT", "14")
-retention_mode = s("RETENTION_MODE", "gfs").lower()
+retention_mode = s("RETENTION_MODE", os.environ.get("PREV_RETENTION_MODE") or "gfs").lower()
 if retention_mode not in ("gfs", "count"):
     retention_mode = "gfs"
 auto_sync = s("AUTO_SYNC", "daily").lower()

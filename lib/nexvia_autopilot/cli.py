@@ -7,7 +7,6 @@ import json
 import subprocess
 import sys
 import syslog
-from pathlib import Path
 from typing import Any, Dict, List
 
 from .analytics import build_analytics
@@ -23,8 +22,6 @@ from .executor import (
 )
 from .jobs import JOB_GROUPS, list_jobs, run_job, start_job
 from .policy import (
-    MODULE_META,
-    VALID_MODES,
     file_lock,
     get_hestia_dir,
     get_module_mode,
@@ -36,9 +33,6 @@ from .policy import (
 from .store import (
     clear_attack_lock,
     is_under_attack,
-    list_actions,
-    list_approvals,
-    list_incidents,
     reset_circuit_breaker,
     resolve_incident,
 )

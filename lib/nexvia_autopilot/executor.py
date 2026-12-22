@@ -151,9 +151,16 @@ def _restore_quarantined_file(payload: Dict[str, Any], dry_run: bool = False) ->
     if not quarantine_path.exists():
         return 1, f"Quarantined file not found: {quarantine_path}"
 
-    original_path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(quarantine_path, 0o644)
-    shutil.copy2(quarantine_path, original_path)
+    # Written with the customer's own privileges: the file stays theirs, and a folder
+    # replaced by a symlink meanwhile cannot lead a root process to a system file.
+    with quarantine_path.open("rb") as source:
+        res = subprocess.run(
+            ["runuser", "-u", user, "--", "sh", "-c",
+             'umask 022; mkdir -p -- "$(dirname -- "$1")" && cat > "$1"', "sh", str(original_path)],
+            stdin=source, capture_output=True, text=True, timeout=60, check=False,
+        )
+    if res.returncode != 0:
+        return 1, f"Could not restore {original_path}: {res.stderr.strip()[:200]}"
     quarantine_path.unlink(missing_ok=True)
     return 0, f"Restored {original_path} from quarantine"
 

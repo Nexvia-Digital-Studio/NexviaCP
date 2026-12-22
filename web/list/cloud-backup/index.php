@@ -78,6 +78,7 @@ $cloud_settings = [
 	"ENCRYPTION_ENABLED" => "yes",
 	"ENCRYPTION_KEY" => "",
 	"RETENTION_COUNT" => "14",
+	"RETENTION_MODE" => "gfs",
 	"AUTO_SYNC" => "daily",
 	"STATUS" => "unconfigured",
 	"LAST_SYNC" => "",
@@ -143,6 +144,7 @@ if (!empty($_POST["save_settings"])) {
 					: "no",
 			"ENCRYPTION_KEY" => trim((string) ($_POST["encryption_key"] ?? "")),
 			"RETENTION_COUNT" => (string) $retention_count,
+			"RETENTION_MODE" => ($_POST["retention_mode"] ?? "gfs") === "count" ? "count" : "gfs",
 			"AUTO_SYNC" => preg_replace(
 				"/[^a-zA-Z0-9_-]/",
 				"",

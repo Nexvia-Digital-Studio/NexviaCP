@@ -135,11 +135,11 @@ elif [ "$WEB_SYSTEM" != "nginx" ] && [ "$PROXY_SYSTEM" != "nginx" ]; then
 	record_step "nginx_cache_flush" "skipped" 0 "nginx is not the web/proxy server (WEB_SYSTEM='$WEB_SYSTEM' PROXY_SYSTEM='$PROXY_SYSTEM')"
 else
 	# Same cache locations v-purge-nginx-cache / v-purge-web-domain-cache operate on;
-	# per-domain subdirectories are wiped depth-first so the cache roots survive.
+	# directories stay: nginx workers cannot recreate them under a root-owned path.
 	for cache_dir in /var/cache/nginx/micro /var/cache/nginx/fastcgi /var/cache/nginx/proxy; do
 		if [ -d "$cache_dir" ]; then
 			dir_kb=$(du -sk "$cache_dir" 2> /dev/null | awk '{print $1}')
-			find "$cache_dir" -mindepth 1 -delete 2> /dev/null
+			find "$cache_dir" -mindepth 1 ! -type d -delete 2> /dev/null
 			cache_dirs_flushed=$((cache_dirs_flushed + 1))
 			cache_bytes_kb=$((cache_bytes_kb + ${dir_kb:-0}))
 		fi
@@ -272,7 +272,8 @@ else
 			record_step "security_updates" "ok" "$step_s" "no pending security updates"
 		else
 			# shellcheck disable=SC2086 # $sec_pkgs is a word-split list of apt package names
-			apt_out=$(DEBIAN_FRONTEND=noninteractive apt-get -y install $sec_pkgs 2>&1)
+			apt_out=$(DEBIAN_FRONTEND=noninteractive apt-get -y --only-upgrade \
+				-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install $sec_pkgs 2>&1)
 			apt_rc=$?
 			step_s=$(($(date +%s) - step_t0))
 			sec_list=$(printf '%s' "$sec_pkgs" | tr '\n' ' ' | cut -c1-200)

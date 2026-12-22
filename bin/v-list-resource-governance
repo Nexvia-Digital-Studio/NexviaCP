@@ -51,6 +51,7 @@ summary = {
     "BOOSTED_COUNT": 0,
     "THROTTLED_COUNT": 0,
     "VIP_COUNT": 0,
+    "UNKNOWN_COUNT": 0,
     "AUTO_MANAGED_COUNT": 0,
     "TOTAL_RAM_MANAGED_MB": 0,
     "ESTIMATED_SAVED_RAM_MB": 0
@@ -94,7 +95,7 @@ for sfile in state_files:
     except Exception:
         pass
 
-# If no state files were found, list domains from HESTIA user data
+# Not measured yet: list the domains, without values that nobody measured
 if not domains:
     for u_dir in glob.glob(os.path.join(homedir, "*")):
         u = os.path.basename(u_dir)
@@ -104,20 +105,10 @@ if not domains:
                 domains[d] = {
                     "DOMAIN": d,
                     "USER": u,
-                    "PRIORITY": 0,
-                    "STATUS": "idle",
-                    "MEMORY_USAGE_MB": 12,
-                    "MEMORY_HIGH": "64M",
-                    "MEMORY_MAX": "256M",
-                    "CPU_QUOTA": "25%",
-                    "IO_WEIGHT": 50,
-                    "REQ_COUNT_10M": 0,
-                    "PSI_PRESSURE": 0,
-                    "LAST_TUNED": "Just now"
+                    "STATUS": "unknown"
                 }
                 summary["TOTAL_DOMAINS"] += 1
-                summary["IDLE_COUNT"] += 1
-                summary["AUTO_MANAGED_COUNT"] += 1
+                summary["UNKNOWN_COUNT"] += 1
 
 result = {
     "summary": summary,

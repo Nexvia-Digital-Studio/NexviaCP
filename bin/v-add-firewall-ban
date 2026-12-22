@@ -57,6 +57,22 @@ if grep -qxF "$ipv4_cidr" "$excludes" "$HESTIA/data/security/global_whitelist.co
 	exit "$E_FORBIDEN"
 fi
 
+# Sites behind Cloudflare share its edge addresses, so one ban there blocks every visitor.
+proxy_conf="/etc/nginx/conf.d/cloudflare.inc"
+if [ -r "$proxy_conf" ] && python3 -I - "$ipv4_cidr" "$proxy_conf" << 'PY' 2> /dev/null; then
+import ipaddress, re, sys
+try:
+    target = ipaddress.ip_network(sys.argv[1], strict=False)
+    ranges = re.findall(r"^\s*set_real_ip_from\s+([^;\s]+);", open(sys.argv[2]).read(), re.M)
+    nets = [ipaddress.ip_network(r, strict=False) for r in ranges]
+    sys.exit(0 if any(n.version == target.version and n.overlaps(target) for n in nets) else 1)
+except (OSError, ValueError):
+    sys.exit(1)
+PY
+	echo "This address belongs to the trusted proxy (Cloudflare)."
+	exit "$E_FORBIDEN"
+fi
+
 conf="$HESTIA/data/firewall/banlist.conf"
 exec 9> "$HESTIA/data/firewall/.banlist.lock"
 flock -x 9 || exit 1

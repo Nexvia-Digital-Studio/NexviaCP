@@ -434,6 +434,24 @@ function verify_csrf($method, $return = false) {
 	}
 }
 
+// Success messages contain links and code tags of our own (htmlify_trans).
+// Everything is escaped first, then only these exact forms are turned back.
+function escape_message_html(string $message): string {
+	$text = htmlentities($message, ENT_QUOTES, "UTF-8", false);
+	$text = str_replace(["&lt;code&gt;", "&lt;/code&gt;"], ["<code>", "</code>"], $text);
+	return preg_replace_callback(
+		"~&lt;a href=&quot;((?:/(?!/)|https?://)(?:(?!&quot;|&lt;|&gt;).)*)&quot;( target=&quot;_blank&quot;)?&gt;((?:(?!&lt;/?a\b).)*)&lt;/a&gt;~s",
+		static fn(array $m): string => '<a href="' .
+			$m[1] .
+			'"' .
+			($m[2] !== "" ? ' target="_blank" rel="noopener"' : "") .
+			">" .
+			$m[3] .
+			"</a>",
+		$text,
+	);
+}
+
 function show_alert_message($data) {
 	$msgIcon = "";
 	$msgText = "";
@@ -444,7 +462,7 @@ function show_alert_message($data) {
 		$msgClass = "inline-alert-danger";
 	} elseif (!empty($data["ok_msg"])) {
 		$msgIcon = "fa-circle-check";
-		$msgText = htmlentities($data["ok_msg"], ENT_QUOTES, "UTF-8");
+		$msgText = escape_message_html($data["ok_msg"]);
 		$msgClass = "inline-alert-success";
 	}
 

@@ -94,7 +94,7 @@ fi
 #                       Action                             #
 #----------------------------------------------------------#
 
-python3 - "$HESTIA" "$pattern" "$user" "$domain" "$log_type" "$limit" "$format" "$WEB_SYSTEM" "$PROXY_SYSTEM" <<'PYEOF'
+python3 - "$HESTIA" "$pattern" "$user" "$domain" "$log_type" "$limit" "$format" "$WEB_SYSTEM" "$PROXY_SYSTEM" << 'PYEOF'
 import json
 import os
 import re
@@ -146,7 +146,7 @@ def grep_matches(path):
     """Return (line_number, text) pairs matched with fixed-string grep."""
     try:
         proc = subprocess.run(
-            ["grep", "-F", "-n", "-a", "-e", pattern, "--", path],
+            ["grep", "-F", "-n", "-a", "-m", str(limit + 1), "-e", pattern, "--", path],
             capture_output=True,
         )
     except OSError:

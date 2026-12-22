@@ -25,21 +25,25 @@ source_conf "$HESTIA/conf/hestia.conf"
 # JSON list function
 json_list() {
 	objects=0
-	for u in $(ls $HESTIA/data/users/ 2>/dev/null); do
+	for u in "$HESTIA"/data/users/*/; do
+		u=$(basename "$u")
 		[ -f "$HESTIA/data/users/$u/web.conf" ] || continue
 		objects=$((objects + $(grep -c "^DOMAIN=" "$HESTIA/data/users/$u/web.conf")))
 	done
 	echo "{"
 	i=1
-	for u in $(ls $HESTIA/data/users/ 2>/dev/null); do
+	for u in "$HESTIA"/data/users/*/; do
+		u=$(basename "$u")
 		[ -f "$HESTIA/data/users/$u/web.conf" ] || continue
 		while read str; do
+			# Not every record has these keys: do not inherit the previous domain's
+			GIT_REPO='' GIT_BRANCH=''
 			parse_object_kv_list "$str"
 			docroot_dir="$HOMEDIR/$u/web/$DOMAIN/public_html"
 			if [ -z "$GIT_REPO" ] && [ -d "$docroot_dir/.git" ]; then
-				GIT_REPO=$(su - "$u" -s /bin/bash -c "git -C '$docroot_dir' config --get remote.origin.url 2>/dev/null" || git -C "$docroot_dir" config --get remote.origin.url 2>/dev/null)
-				GIT_REPO=$(printf '%s' "$GIT_REPO" | sed -E 's#(://)[^/@]+@#\1#')
-				GIT_BRANCH=$(su - "$u" -s /bin/bash -c "git -C '$docroot_dir' rev-parse --abbrev-ref HEAD 2>/dev/null" || git -C "$docroot_dir" rev-parse --abbrev-ref HEAD 2>/dev/null)
+				GIT_REPO=$(runuser -u "$u" -- git -C "$docroot_dir" config --get remote.origin.url 2> /dev/null)
+				GIT_REPO=$(printf '%s' "$GIT_REPO" | sed -E 's#(://)[^/@]+@#\1#' | tr -d '"\\\000-\037')
+				GIT_BRANCH=$(runuser -u "$u" -- git -C "$docroot_dir" rev-parse --abbrev-ref HEAD 2> /dev/null | tr -d '"\\\000-\037')
 				[ -z "$GIT_BRANCH" ] || [ "$GIT_BRANCH" = "HEAD" ] && GIT_BRANCH="main"
 			fi
 			echo "	\"$DOMAIN\": {"
@@ -72,7 +76,8 @@ json_list() {
 # Shell list function
 shell_list() {
 	echo "DOMAIN   OWNER   IP   SSL   BACKEND   SUSPENDED"
-	for u in $(ls $HESTIA/data/users/ 2>/dev/null); do
+	for u in "$HESTIA"/data/users/*/; do
+		u=$(basename "$u")
 		[ -f "$HESTIA/data/users/$u/web.conf" ] || continue
 		while read str; do
 			parse_object_kv_list "$str"
@@ -83,7 +88,8 @@ shell_list() {
 
 # Plain list function
 plain_list() {
-	for u in $(ls $HESTIA/data/users/ 2>/dev/null); do
+	for u in "$HESTIA"/data/users/*/; do
+		u=$(basename "$u")
 		[ -f "$HESTIA/data/users/$u/web.conf" ] || continue
 		while read str; do
 			parse_object_kv_list "$str"

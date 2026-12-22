@@ -6,6 +6,11 @@ function __u_tr($en, $tr) {
 }
 $nx_data = $nexvia_info["nexvia"] ?? [];
 $up_data = $nexvia_info["upstream_hestia"] ?? [];
+$nx_state = $nx_data["up_to_date"] ?? "unknown";
+$nx_badge = [
+	"yes" => ["badge-info", "fa-circle-check icon-green", __u_tr("Up to date", "Güncel")],
+	"no" => ["badge-warning", "fa-circle-arrow-up", __u_tr("Update available", "Güncelleme var")],
+][$nx_state] ?? ["badge-secondary", "fa-circle-question", __u_tr("Could not be checked", "Denetlenemedi")];
 ?>
 
 <!-- Begin toolbar -->
@@ -48,22 +53,26 @@ $up_data = $nexvia_info["upstream_hestia"] ?? [];
 						<span class="badge badge-primary" style="font-size:11px; padding:3px 8px;">
 							<i class="fas fa-code-branch"></i> v<?= tohtml(defined("NEXVIA_VERSION") ? NEXVIA_VERSION : "2.2.0") ?>
 						</span>
-						<span class="badge badge-info" style="font-size:11px; padding:3px 8px;">
-							<i class="fas fa-circle-check icon-green"></i> Canlı Sürüm
+						<span class="badge <?= $nx_badge[0] ?>" style="font-size:11px; padding:3px 8px;">
+							<i class="fas <?= $nx_badge[1] ?>"></i> <?= tohtml($nx_badge[2]) ?>
 						</span>
 					</div>
 				</div>
 				
 				<div class="u-mb15" style="background: rgba(0,0,0,0.03); border: 1px solid var(--border-color, #e2e8f0); border-radius: 6px; padding: 12px;">
 					<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+						<span style="font-size:11px; font-weight:bold; color:var(--color-text-muted);"><?= tohtml(__u_tr("INSTALLED COMMIT:", "KURULU COMMIT:")) ?></span>
+						<code style="font-size:12px; font-weight:bold;"><?= tohtml(($nx_data["installed_sha"] ?? "") ?: "-") ?></code>
+					</div>
+					<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
 						<span style="font-size:11px; font-weight:bold; color:var(--color-text-muted);">SON COMMIT:</span>
-						<code style="font-size:12px; font-weight:bold; color: var(--icon-color-blue, #0284c7);"><?= tohtml($nx_data["latest_sha"] ?? "main") ?></code>
+						<code style="font-size:12px; font-weight:bold; color: var(--icon-color-blue, #0284c7);"><?= tohtml(($nx_data["latest_sha"] ?? "") ?: "-") ?></code>
 					</div>
 					<div style="font-size: 0.88rem; font-weight: 500; line-height: 1.4; color: var(--color-text); word-break: break-word;">
-						<?= nl2br(tohtml($nx_data["latest_message"] ?? "NexviaCP Custom Core")) ?>
+						<?= nl2br(tohtml($nx_data["latest_message"] ?? "")) ?>
 					</div>
 					<div style="margin-top: 8px; font-size: 11px; color: var(--color-text-muted); display:flex; justify-content:space-between;">
-						<span><i class="fas fa-user-circle"></i> <?= tohtml($nx_data["author"] ?? "Nexvia") ?></span>
+						<span><i class="fas fa-user-circle"></i> <?= tohtml($nx_data["author"] ?? "") ?></span>
 						<span><i class="fas fa-clock"></i> <?= tohtml($nx_data["latest_date"] ?? "") ?></span>
 					</div>
 				</div>
@@ -93,7 +102,7 @@ $up_data = $nexvia_info["upstream_hestia"] ?? [];
 						</div>
 					</div>
 					<span class="badge badge-secondary" style="font-size:11px; padding:3px 8px;">
-						<?= tohtml($up_data["latest_version"] ?? "v1.10.4") ?>
+						<?= tohtml(($up_data["latest_version"] ?? "") ?: "-") ?>
 					</span>
 				</div>
 				
@@ -170,15 +179,15 @@ $up_data = $nexvia_info["upstream_hestia"] ?? [];
 		
 		<div style="background:rgba(0,0,0,0.2); padding:15px; border-radius:6px; border:1px solid var(--border-color, #334155); margin-bottom:15px;">
 			<div style="font-size:12px; margin-bottom:8px;">
-				<strong>Commit Hash:</strong> <code><?= tohtml($nx_data["full_sha"] ?? $nx_data["latest_sha"] ?? "main") ?></code>
+				<strong>Commit Hash:</strong> <code><?= tohtml(($nx_data["full_sha"] ?? "") ?: "-") ?></code>
 			</div>
 			<div style="font-size:12px; margin-bottom:8px;">
-				<strong><?= tohtml(__tr("Author:", "Yazar:")) ?></strong> <?= tohtml($nx_data["author"] ?? "Nexvia Digital Studio") ?> &bull; <strong><?= tohtml(__tr("Date:", "Tarih:")) ?></strong> <?= tohtml($nx_data["latest_date"] ?? "") ?>
+				<strong><?= tohtml(__tr("Author:", "Yazar:")) ?></strong> <?= tohtml($nx_data["author"] ?? "") ?> &bull; <strong><?= tohtml(__tr("Date:", "Tarih:")) ?></strong> <?= tohtml($nx_data["latest_date"] ?? "") ?>
 			</div>
 			<hr style="border:none; border-top:1px solid var(--border-color, #334155); margin:10px 0;">
 			<div style="font-size:13px; font-weight:bold; margin-bottom:6px;"><?= tohtml(__tr("Commit Message:", "Commit Açıklaması:")) ?></div>
 			<div style="white-space:pre-wrap; font-family:monospace; font-size:12px; line-height:1.5; color:var(--color-text);">
-				<?= tohtml($nx_data["latest_message"] ?? "NexviaCP Core Updates") ?>
+				<?= tohtml($nx_data["latest_message"] ?? "") ?>
 			</div>
 		</div>
 

@@ -118,11 +118,22 @@ $log_files = [];
 if (is_dir($nginx_domains_log_dir)) {
 	$log_files = glob("{$nginx_domains_log_dir}/*.error.log") ?: [];
 	$access_logs = glob("{$nginx_domains_log_dir}/*.log") ?: [];
-	$log_files = array_merge($log_files, $access_logs);
+	// "*.log" matches the error logs again
+	$log_files = array_unique(array_merge($log_files, $access_logs));
+	if ($target_user !== "all" && !empty($target_user)) {
+		$log_files = array_filter(
+			$log_files,
+			fn($f) => isset($domains_list[preg_replace('/(\.error)?\.log$/', "", basename($f))]),
+		);
+	}
 }
 
 // Fallback to main nginx logs if domains log dir is empty or doesn't exist
-if (empty($log_files) && file_exists("/var/log/nginx/error.log")) {
+if (
+	empty($log_files) &&
+	($target_user === "all" || empty($target_user)) &&
+	file_exists("/var/log/nginx/error.log")
+) {
 	$log_files[] = "/var/log/nginx/error.log";
 }
 
@@ -268,5 +279,12 @@ $output = [
 	"banned_ips" => $banned_ips,
 ];
 
-echo json_encode($output, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+// log lines are cut at a byte limit and may hold raw attack bytes
+echo json_encode(
+	$output,
+	JSON_UNESCAPED_SLASHES |
+		JSON_PRETTY_PRINT |
+		JSON_UNESCAPED_UNICODE |
+		JSON_INVALID_UTF8_SUBSTITUTE,
+);
 exit(0);

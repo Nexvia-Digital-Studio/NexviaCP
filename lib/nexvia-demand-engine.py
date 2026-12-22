@@ -46,7 +46,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 STATIC_EXT = {
     "css", "js", "mjs", "map", "png", "jpg", "jpeg", "gif", "svg", "svgz",

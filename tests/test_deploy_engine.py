@@ -1,10 +1,16 @@
 """Input rules of the customer deploy engine (lib/nexvia_deploy.py)."""
+import hashlib
+import hmac
+import io
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.parse
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
@@ -91,6 +97,39 @@ class Environment(unittest.TestCase):
         self.assertTrue(engine.is_cloudflare(["104.16.1.1", "2606:4700::1"]))
         self.assertFalse(engine.is_cloudflare(["104.16.1.1", "8.8.8.8"]))
         self.assertFalse(engine.is_cloudflare([]))
+
+
+class Output(unittest.TestCase):
+    def copy(self, data, limit):
+        log = io.BytesIO()
+        tail = engine.copy_output(io.BufferedReader(io.BytesIO(data)), log, limit)
+        return log.getvalue(), tail
+
+    def test_short_output_is_kept_as_is(self):
+        self.assertEqual(self.copy(b"a\nPORT=9100\n", 100), (b"a\nPORT=9100\n", "a\nPORT=9100\n"))
+        self.assertEqual(self.copy(b"0123456789", 4)[0], b"0123456789")
+
+    def test_endless_output_is_cut_but_the_end_stays(self):
+        log, tail = self.copy(b"x" * 5_000_000 + b"\nENOSPC\n", 1000)
+        self.assertLess(len(log), 1000 + engine.LOG_TAIL + 10)
+        self.assertTrue(log.endswith(b"ENOSPC\n") and tail.endswith("ENOSPC\n"))
+
+
+class Webhook(unittest.TestCase):
+    def test_both_content_types_of_github(self):
+        body = json.dumps({"ref": "refs/heads/main"})
+        for raw in (body.encode(), b"payload=" + urllib.parse.quote_plus(body).encode()):
+            with tempfile.TemporaryDirectory() as tmp:
+                site = mock.Mock(state=tmp, conf={"REPO": "r", "BRANCH": "main"})
+                site.web = {"GIT_DEPLOY_SECRET": "s", "SUSPENDED": "no"}.get
+                good = "sha256=" + hmac.new(b"s", raw, hashlib.sha256).hexdigest()
+                with mock.patch.object(engine, "find_owner", return_value="a"), \
+                        mock.patch.object(engine, "Site", return_value=site), \
+                        mock.patch.object(engine, "cmd_schedule") as schedule:
+                    for signature, calls in (("sha256=0", 0), (good, 1)):
+                        with mock.patch.object(engine.sys, "stdin", mock.Mock(buffer=io.BytesIO(raw))):
+                            engine.cmd_webhook("a.com", signature, "delivery-1")
+                        self.assertEqual(schedule.call_count, calls)
 
 
 class ShellLibraries(unittest.TestCase):

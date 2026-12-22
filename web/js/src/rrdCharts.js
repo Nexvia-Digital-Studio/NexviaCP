@@ -95,44 +95,47 @@ function formatLabel(date, period) {
 }
 
 function formatValue(value, unit, service) {
-	if (value === null || value === undefined || isNaN(value)) return '0';
+	if (value === null || value === undefined || Number.isNaN(Number(value))) return '0';
 
 	const absVal = Math.abs(value);
 
 	// Memory: values are already in MB from RRD (via free -m)
 	if (unit === 'MB' || service === 'mem') {
 		if (absVal >= 1024) {
-			return (value / 1024).toFixed(1) + ' GB';
+			return `${(value / 1024).toFixed(1)} GB`;
 		}
-		return value.toFixed(0) + ' MB';
+		return `${value.toFixed(0)} MB`;
 	}
 
 	// Network: values are in bytes/sec from RRD
-	if (unit === 'KB/s' || (service && service.startsWith('net_'))) {
+	if (unit === 'KB/s' || service?.startsWith('net_')) {
 		if (absVal >= 1073741824) {
-			return (value / 1073741824).toFixed(2) + ' GB/s';
+			return `${(value / 1073741824).toFixed(2)} GB/s`;
 		} else if (absVal >= 1048576) {
-			return (value / 1048576).toFixed(1) + ' MB/s';
+			return `${(value / 1048576).toFixed(1)} MB/s`;
 		} else if (absVal >= 1024) {
-			return (value / 1024).toFixed(1) + ' KB/s';
+			return `${(value / 1024).toFixed(1)} KB/s`;
 		}
-		return value.toFixed(0) + ' B/s';
+		return `${value.toFixed(0)} B/s`;
 	}
 
 	// Database queries: add /s suffix
-	if (unit === 'Sorgu/sn' || (service && (service.startsWith('mysql_') || service.startsWith('pgsql_')))) {
+	if (
+		unit === 'Sorgu/sn' ||
+		(service && (service.startsWith('mysql_') || service.startsWith('pgsql_')))
+	) {
 		if (absVal >= 1000000) {
-			return (value / 1000000).toFixed(1) + 'M/s';
+			return `${(value / 1000000).toFixed(1)}M/s`;
 		} else if (absVal >= 1000) {
-			return (value / 1000).toFixed(1) + 'K/s';
+			return `${(value / 1000).toFixed(1)}K/s`;
 		}
-		return value.toFixed(0) + '/s';
+		return `${value.toFixed(0)}/s`;
 	}
 
 	if (absVal >= 1000000) {
-		return (value / 1000000).toFixed(1) + 'M';
+		return `${(value / 1000000).toFixed(1)}M`;
 	} else if (absVal >= 10000) {
-		return (value / 1000).toFixed(1) + 'K';
+		return `${(value / 1000).toFixed(1)}K`;
 	}
 
 	if (Number.isInteger(value)) {
@@ -191,7 +194,7 @@ function getChartOptions(unit, service) {
 				usePointStyle: true,
 				displayColors: true,
 				callbacks: {
-					label: function (context) {
+					label: (context) => {
 						const label = context.dataset.label || '';
 						const val = context.parsed.y;
 						return ` ${label}: ${formatValue(val, unit, service)}`;
@@ -222,9 +225,7 @@ function getChartOptions(unit, service) {
 				},
 				ticks: {
 					color: labelColor,
-					callback: function (value) {
-						return formatValue(value, unit, service);
-					},
+					callback: (value) => formatValue(value, unit, service),
 					maxTicksLimit: 6,
 					font: { size: 11 },
 					padding: 8,

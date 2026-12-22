@@ -39,6 +39,23 @@ unset($output);
 
 $is_tr = ($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr";
 
+// Cloudflare zone status, loaded by the page after it is shown
+if (!empty($_GET["cf_zone"]) && ($_SESSION["DNS_API_PROVIDER"] ?? "") === "cloudflare") {
+	// Other pages of this session must not wait for Cloudflare
+	session_write_close();
+	$cf_zone_status = json_decode(
+		(string) shell_exec(
+			HESTIA_CMD .
+				"v-check-remote-dns-domain-cloudflare " .
+				quoteshellarg($v_domain) .
+				" json",
+		),
+		true,
+	);
+	include $_SERVER["DOCUMENT_ROOT"] . "/templates/includes/cf-zone-status.php";
+	exit();
+}
+
 // Action: Manual Git Pull & Rebuild for Domain
 if (!empty($_GET["git_pull"]) || !empty($_POST["git_pull"])) {
 	$csrf_data = !empty($_POST["git_pull"]) ? $_POST : $_GET;
@@ -80,7 +97,7 @@ if (!empty($_POST["save_env_secret"])) {
 	}
 	$env_k = quoteshellarg(trim($_POST["env_key"] ?? ""));
 	$env_v = quoteshellarg(trim($_POST["env_value"] ?? ""));
-	if (!empty($_POST["env_key"]) && !empty($_POST["env_value"])) {
+	if (!empty($_POST["env_key"]) && trim($_POST["env_value"] ?? "") !== "") {
 		exec(
 			HESTIA_CMD .
 				"v-set-web-domain-env " .
@@ -121,9 +138,15 @@ if (!empty($_GET["delete_env"]) && !empty($_GET["key"])) {
 			$output,
 			$return_var,
 		);
-		$_SESSION["ok_msg"] = $is_tr
-			? "Ortam değişkeni (.env) başarıyla silindi."
-			: _("Environment secret deleted.");
+		if ($return_var == 0) {
+			$_SESSION["ok_msg"] = $is_tr
+				? "Ortam değişkeni (.env) başarıyla silindi."
+				: _("Environment secret deleted.");
+		} else {
+			$_SESSION["error_msg"] = $is_tr
+				? "Ortam değişkeni silinemedi."
+				: _("Could not delete the environment secret.");
+		}
 		header(
 			"Location: /edit/web/?domain=" . urlencode($v_domain) . "&token=" . $_SESSION["token"],
 		);
@@ -147,43 +170,9 @@ $domain_env_secrets = $v_can_manage_env
 	[])
 	: [];
 
-// Check Cloudflare DNS & Zone Status
+// The card asks for the zone status itself (cf_zone=1), so the page need not wait
+// for Cloudflare and DNS.
 $cf_dns_enabled = ($_SESSION["DNS_API_PROVIDER"] ?? "") === "cloudflare";
-$cf_zone_status = null;
-if ($cf_dns_enabled) {
-	if (!empty($_GET["check_cf_zone"])) {
-		if (verify_csrf($_GET)) {
-			$check_raw = shell_exec(
-				HESTIA_CMD .
-					"v-check-remote-dns-domain-cloudflare " .
-					quoteshellarg($v_domain) .
-					" json",
-			);
-			$cf_zone_status = json_decode($check_raw, true);
-			if ($cf_zone_status && !empty($cf_zone_status["success"])) {
-				if (!empty($cf_zone_status["is_delegated"])) {
-					$_SESSION["ok_msg"] = $is_tr
-						? "Cloudflare Zone aktif! Nameserver yönlendirmesi doğrulandı."
-						: "Cloudflare Zone is active and nameservers are verified.";
-				} else {
-					$_SESSION["error_msg"] = $is_tr
-						? "Nameserver yönlendirmesi henüz tamamlanmadı. Atanan NS: " .
-							($cf_zone_status["assigned_nameservers_str"] ?? "")
-						: "Nameservers not yet delegated. Assigned NS: " .
-							($cf_zone_status["assigned_nameservers_str"] ?? "");
-				}
-			}
-		}
-	} else {
-		$check_raw = shell_exec(
-			HESTIA_CMD .
-				"v-check-remote-dns-domain-cloudflare " .
-				quoteshellarg($v_domain) .
-				" json",
-		);
-		$cf_zone_status = json_decode($check_raw, true);
-	}
-}
 
 // Parse domain
 $v_ip = $data[$v_domain]["IP"];

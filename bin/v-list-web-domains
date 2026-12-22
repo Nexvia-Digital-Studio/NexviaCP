@@ -29,6 +29,8 @@ json_list() {
 	objects=$(grep DOMAIN $USER_DATA/web.conf | wc -l)
 	echo "{"
 	while read str; do
+		# Not every record has these keys: do not inherit the previous domain's
+		CUSTOM_DOCROOT='' EXPIRY_DATE='' EXPIRY_TYPE='' RESOURCE_PRIORITY='' GIT_REPO='' GIT_BRANCH=''
 		parse_object_kv_list "$str"
 		# Set correct document root path
 		if [ -n "$CUSTOM_DOCROOT" ]; then
@@ -38,17 +40,17 @@ json_list() {
 		fi
 		if [ -z "$EXPIRY_DATE" ]; then
 			if [ -n "$DATE" ]; then
-				EXPIRY_DATE=$(date -d "$DATE + 1 year" +%F 2>/dev/null || date -d "+1 year" +%F 2>/dev/null)
+				EXPIRY_DATE=$(date -d "$DATE + 1 year" +%F 2> /dev/null || date -d "+1 year" +%F 2> /dev/null)
 			else
-				EXPIRY_DATE=$(date -d "+1 year" +%F 2>/dev/null)
+				EXPIRY_DATE=$(date -d "+1 year" +%F 2> /dev/null)
 			fi
 			EXPIRY_TYPE="1y"
 		fi
 		docroot_dir="${DOCROOT%/}"
 		if [ -z "$GIT_REPO" ] && [ -d "$docroot_dir/.git" ]; then
-			GIT_REPO=$(su - "$user" -s /bin/bash -c "git -C '$docroot_dir' config --get remote.origin.url 2>/dev/null" || git -C "$docroot_dir" config --get remote.origin.url 2>/dev/null)
-			GIT_REPO=$(printf '%s' "$GIT_REPO" | sed -E 's#(://)[^/@]+@#\1#')
-			GIT_BRANCH=$(su - "$user" -s /bin/bash -c "git -C '$docroot_dir' rev-parse --abbrev-ref HEAD 2>/dev/null" || git -C "$docroot_dir" rev-parse --abbrev-ref HEAD 2>/dev/null)
+			GIT_REPO=$(runuser -u "$user" -- git -C "$docroot_dir" config --get remote.origin.url 2> /dev/null)
+			GIT_REPO=$(printf '%s' "$GIT_REPO" | sed -E 's#(://)[^/@]+@#\1#' | tr -d '"\\\000-\037')
+			GIT_BRANCH=$(runuser -u "$user" -- git -C "$docroot_dir" rev-parse --abbrev-ref HEAD 2> /dev/null | tr -d '"\\\000-\037')
 			[ -z "$GIT_BRANCH" ] || [ "$GIT_BRANCH" = "HEAD" ] && GIT_BRANCH="main"
 		fi
 		echo -n '    "'$DOMAIN'": {
@@ -104,6 +106,7 @@ shell_list() {
 plain_list() {
 	IFS=$'\n'
 	while read str; do
+		CUSTOM_DOCROOT=''
 		parse_object_kv_list "$str"
 		# Set correct document root path
 		if [ ! -z "$CUSTOM_DOCROOT" ]; then
@@ -125,6 +128,7 @@ csv_list() {
 	echo -n "SSL,SSL_HOME,LETSENCRYPT,FTP_USER,FTP_PATH,AUTH_USER,BACKEND,PROXY,"
 	echo "PROXY_EXT,SUSPENDED,TIME,DATE"
 	while read str; do
+		CUSTOM_DOCROOT=''
 		parse_object_kv_list "$str"
 		# Set correct document root path
 		if [ ! -z "$CUSTOM_DOCROOT" ]; then

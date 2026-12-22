@@ -3,14 +3,13 @@ title: Docker Compose Apps
 description: Deploy single-repo docker-compose projects (e.g. PostgreSQL + API + admin panel) from GitHub, publish services on subdomains and let GitHub Actions trigger redeploys through the panel API. Language agnostic.
 ---
 
-
 NexviaCP can run full multi-service stacks the same way you run them locally: one git repository containing a compose file (`docker-compose.yml` / `compose.yml`). Whatever the compose file starts is what runs — PostgreSQL, an API written in Go, an admin panel in React, a landing page, anything. There is no stack detection and no language restriction; the compose file is the single source of truth.
 
 Every redeploy is **zero-downtime and resource-friendly by default** (blue-green with automatic rollback — see below), and every app you add is **automatically covered by the GitHub webhook**: push to `main` and the server pulls, rebuilds and switches over on its own. Nothing extra to configure per app.
 
 ## How it works
 
-```
+```text
 GitHub repo (docker-compose.yml)
         │  v-add-docker-app / v-update-docker-app / webhook push
         ▼
@@ -62,7 +61,7 @@ v-add-docker-app-domain APP DOMAIN SERVICE[:CONTAINER_PORT] [USER]
 ```bash
 v-add-docker-app-domain mercanadisyon api.mercanadisyon.com api
 v-add-docker-app-domain mercanadisyon app.mercanadisyon.com web:3000 nexvia
-v-add-letsencrypt-domain nexvia app.mercanadisyon.com   # optional SSL
+v-add-letsencrypt-domain nexvia app.mercanadisyon.com # optional SSL
 ```
 
 Creates a web domain using the `docker-app` nginx template proxying to the service's loopback port. The service must publish a port in its compose file (`ports:`); check available mappings with `v-list-docker-app`. DNS for the (sub)domain must point at the server first.
@@ -76,7 +75,7 @@ v-update-docker-app mercanadisyon
 Fetches the tracked branch (`fetch` + `reset --hard` — local edits inside `repo/` are discarded, managed files live outside the clone), regenerates the override — **existing port assignments are preserved**, so nginx mappings keep working — and hands over to the deploy worker, which runs a **blue-green deployment**:
 
 1. **Build & pull first, serve all along.** New images are built/pulled while the old containers keep answering traffic. The build is niced (`nice 19` / `ionice idle`) and serialized behind a **global build lock** — several pushes arriving together take turns instead of stampeding the CPU/disk. Slow is fine; the site never waits on the build.
-2. **Changed stateless services** (web/API fronts — anything without a data volume) get a *green* copy started on a fresh loopback port, on the same docker networks with the same env, so `DB_HOST=db`-style links keep working.
+2. **Changed stateless services** (web/API fronts — anything without a data volume) get a _green_ copy started on a fresh loopback port, on the same docker networks with the same env, so `DB_HOST=db`-style links keep working.
 3. **Health gate.** Each green container must accept connections (and report `healthy` when it defines a healthcheck). A container that never comes up is **removed and the deploy fails — the live stack was never touched**. Rollback is simply "nothing happened".
 4. **The switch.** nginx is flipped to the green ports (registry rewrite + `nginx -t` + graceful reload). Reload is graceful: established connections finish on the old container, new ones hit green — **no dropped requests**.
 5. **Retirement.** The old blue containers and the previous green generation are stopped and removed, replaced images' build cache is pruned.
@@ -109,8 +108,8 @@ Prefer CI-driven deploys? The panel API route is still available — see [Deploy
 
 ```bash
 v-restart-docker-app mercanadisyon [SERVICE]
-v-suspend-docker-app mercanadisyon       # compose stop
-v-unsuspend-docker-app mercanadisyon     # compose start
+v-suspend-docker-app mercanadisyon   # compose stop
+v-unsuspend-docker-app mercanadisyon # compose start
 v-list-docker-app-logs mercanadisyon [SERVICE] [LINES]
 ```
 
@@ -128,9 +127,9 @@ The managed `.env` feeds compose variable substitution (`${VAR}` in the compose 
 ### Delete
 
 ```bash
-v-delete-docker-app mercanadisyon                        # volumes kept, linked domains deleted
-v-delete-docker-app mercanadisyon volumes                # also deletes docker volumes (DB data!)
-v-delete-docker-app mercanadisyon volumes keep-domains   # leave the web domains in place
+v-delete-docker-app mercanadisyon                      # volumes kept, linked domains deleted
+v-delete-docker-app mercanadisyon volumes              # also deletes docker volumes (DB data!)
+v-delete-docker-app mercanadisyon volumes keep-domains # leave the web domains in place
 ```
 
 ## Deploy from GitHub Actions
@@ -138,7 +137,7 @@ v-delete-docker-app mercanadisyon volumes keep-domains   # leave the web domains
 Create an API access key once (as the admin, in the panel **API** tab or):
 
 ```bash
-v-add-access-key   # prints access_key / secret_key; allow the API IP (GitHub runners: 0.0.0.0/0)
+v-add-access-key # prints access_key / secret_key; allow the API IP (GitHub runners: 0.0.0.0/0)
 ```
 
 Then in your repository, after your build/test jobs:

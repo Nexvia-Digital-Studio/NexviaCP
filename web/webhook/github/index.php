@@ -9,12 +9,12 @@
 
 header("Content-Type: application/json");
 
-$payload_raw = file_get_contents("php://input");
-if (!empty($_POST["payload"])) {
-	$payload_raw = $_POST["payload"];
-}
+// GitHub signs the raw body, also when the webhook is set to
+// application/x-www-form-urlencoded (payload=<url-encoded JSON>)
+$body_raw = file_get_contents("php://input");
+$payload_raw = !empty($_POST["payload"]) ? (string) $_POST["payload"] : $body_raw;
 
-if (empty($payload_raw)) {
+if (empty($body_raw)) {
 	http_response_code(400);
 	echo json_encode(["status" => "error", "message" => "Empty payload"]);
 	exit();
@@ -52,7 +52,7 @@ if (empty($signature) || strpos($signature, "sha256=") !== 0) {
 	echo json_encode(["status" => "error", "message" => "Missing or invalid signature header"]);
 	exit();
 }
-$expected_signature = "sha256=" . hash_hmac("sha256", $payload_raw, $webhook_secret);
+$expected_signature = "sha256=" . hash_hmac("sha256", $body_raw, $webhook_secret);
 if (!hash_equals($expected_signature, $signature)) {
 	http_response_code(403);
 	echo json_encode(["status" => "error", "message" => "Signature verification failed"]);

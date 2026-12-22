@@ -9,11 +9,11 @@ include $_SERVER["DOCUMENT_ROOT"] . "/inc/main.php";
 // This page is open to non-admin users: the scope below guarantees they
 // can only ever search their own domains (enforced again inside
 // v-search-sys-logs via the USER argument).
-$is_admin = ($_SESSION["userContext"] === "admin");
+$is_admin = $_SESSION["userContext"] === "admin";
 // When an admin impersonates a user ($_SESSION["look"]), the page acts
 // as that user, exactly like the web-log page does.
 $all_users_scope = $is_admin && empty($_SESSION["look"]);
-$eff_user = empty($_SESSION["look"]) ? ($_SESSION["user"] ?? "") : $_SESSION["look"];
+$eff_user = empty($_SESSION["look"]) ? $_SESSION["user"] ?? "" : $_SESSION["look"];
 
 /**
  * Fetch the web domains owned by a user (v-list-web-domains only ever
@@ -22,17 +22,17 @@ $eff_user = empty($_SESSION["look"]) ? ($_SESSION["user"] ?? "") : $_SESSION["lo
  */
 function log_search_fetch_domains(string $owner): array {
 	$domains = [];
-	exec(
-		HESTIA_CMD . "v-list-web-domains " . quoteshellarg($owner) . " json",
-		$out,
-		$return_var,
-	);
+	exec(HESTIA_CMD . "v-list-web-domains " . quoteshellarg($owner) . " json", $out, $return_var);
 	if ($return_var === 0) {
 		$data = json_decode(implode("", $out), true);
 		if (is_array($data)) {
 			foreach (array_keys($data) as $domain) {
-				$domain = preg_replace('/[^a-zA-Z0-9._-]/', "", (string)$domain);
-				if ($domain !== "" && !str_contains($domain, "..") && !in_array($domain, $domains, true)) {
+				$domain = preg_replace("/[^a-zA-Z0-9._-]/", "", (string) $domain);
+				if (
+					$domain !== "" &&
+					!str_contains($domain, "..") &&
+					!in_array($domain, $domains, true)
+				) {
 					$domains[] = $domain;
 				}
 			}
@@ -47,21 +47,20 @@ function log_search_fetch_domains(string $owner): array {
 // - everyone else: only the acting user's own domains
 $log_search_domains = [];
 if ($all_users_scope) {
-	exec(HESTIA_CMD . "v-list-users json", $ls_users_out, $ls_users_rc);
-	$ls_users = json_decode(implode("", $ls_users_out), true);
-	unset($ls_users_out, $ls_users_rc);
-	if (is_array($ls_users)) {
-		foreach (array_keys($ls_users) as $ls_user) {
-			$ls_user = preg_replace('/[^a-zA-Z0-9._-]/', "", (string)$ls_user);
-			if ($ls_user === "" || str_contains($ls_user, "..")) {
-				continue;
-			}
-			$ls_domains = log_search_fetch_domains($ls_user);
-			if (!empty($ls_domains)) {
-				$log_search_domains[$ls_user] = $ls_domains;
-			}
+	exec(HESTIA_CMD . "v-list-web-domains-all json", $ls_all_out);
+	foreach (json_decode(implode("", $ls_all_out), true) ?: [] as $ls_domain => $ls_info) {
+		$ls_domain = preg_replace("/[^a-zA-Z0-9._-]/", "", (string) $ls_domain);
+		$ls_user = preg_replace("/[^a-zA-Z0-9._-]/", "", (string) ($ls_info["_OWNER"] ?? ""));
+		if (
+			$ls_domain !== "" &&
+			!str_contains($ls_domain, "..") &&
+			$ls_user !== "" &&
+			!str_contains($ls_user, "..")
+		) {
+			$log_search_domains[$ls_user][] = $ls_domain;
 		}
 	}
+	unset($ls_all_out);
 } else {
 	$ls_domains = log_search_fetch_domains($eff_user);
 	if (!empty($ls_domains)) {
@@ -71,17 +70,17 @@ if ($all_users_scope) {
 $log_search_all_users_scope = $all_users_scope;
 
 // Search form input (GET based: no state is changed, no CSRF needed)
-$log_search_q = trim((string)($_GET["q"] ?? ""));
-$log_search_type = (string)($_GET["type"] ?? "all");
+$log_search_q = trim((string) ($_GET["q"] ?? ""));
+$log_search_type = (string) ($_GET["type"] ?? "all");
 if (!in_array($log_search_type, ["access", "error", "all"], true)) {
 	$log_search_type = "all";
 }
-$ls_limit_raw = (string)($_GET["limit"] ?? "100");
-$log_search_limit = ctype_digit($ls_limit_raw) ? (int)$ls_limit_raw : 100;
+$ls_limit_raw = (string) ($_GET["limit"] ?? "100");
+$log_search_limit = ctype_digit($ls_limit_raw) ? (int) $ls_limit_raw : 100;
 if ($log_search_limit < 1 || $log_search_limit > 1000) {
 	$log_search_limit = 100;
 }
-$log_search_domain = preg_replace('/[^a-zA-Z0-9._-]/', "", (string)($_GET["domain"] ?? "all"));
+$log_search_domain = preg_replace("/[^a-zA-Z0-9._-]/", "", (string) ($_GET["domain"] ?? "all"));
 if ($log_search_domain === "" || str_contains($log_search_domain, "..")) {
 	$log_search_domain = "all";
 }
@@ -116,22 +115,31 @@ if ($log_search_q !== "" && strlen($log_search_q) > 256) {
 	// username; only plain admins may search every user's domains.
 	$ls_scope_user = $all_users_scope ? "all" : $eff_user;
 	exec(
-		HESTIA_CMD . "v-search-sys-logs " .
-			quoteshellarg($log_search_q) . " " .
-			quoteshellarg($ls_scope_user) . " " .
-			quoteshellarg($log_search_domain) . " " .
-			quoteshellarg($log_search_type) . " " .
-			quoteshellarg((string)$log_search_limit) . " json",
+		HESTIA_CMD .
+			"v-search-sys-logs " .
+			quoteshellarg($log_search_q) .
+			" " .
+			quoteshellarg($ls_scope_user) .
+			" " .
+			quoteshellarg($log_search_domain) .
+			" " .
+			quoteshellarg($log_search_type) .
+			" " .
+			quoteshellarg((string) $log_search_limit) .
+			" json",
 		$ls_out,
 		$ls_rc,
 	);
 	if ($ls_rc === 0) {
 		$ls_data = json_decode(implode("", $ls_out), true);
 		if (is_array($ls_data)) {
-			$log_search_results = isset($ls_data["results"]) && is_array($ls_data["results"])
-				? $ls_data["results"]
-				: [];
-			$log_search_total = isset($ls_data["total"]) ? (int)$ls_data["total"] : count($log_search_results);
+			$log_search_results =
+				isset($ls_data["results"]) && is_array($ls_data["results"])
+					? $ls_data["results"]
+					: [];
+			$log_search_total = isset($ls_data["total"])
+				? (int) $ls_data["total"]
+				: count($log_search_results);
 			$log_search_truncated = !empty($ls_data["truncated"]);
 		} else {
 			$log_search_error = __tr(
@@ -141,9 +149,10 @@ if ($log_search_q !== "" && strlen($log_search_q) > 256) {
 		}
 	} else {
 		$ls_error = trim(implode(" ", $ls_out));
-		$log_search_error = $ls_error !== ""
-			? $ls_error
-			: __tr("Log search failed.", "Log araması başarısız oldu.");
+		$log_search_error =
+			$ls_error !== ""
+				? $ls_error
+				: __tr("Log search failed.", "Log araması başarısız oldu.");
 		unset($ls_error);
 	}
 	unset($ls_out);

@@ -54,28 +54,28 @@ def run_mysql(query, target_db=""):
         cmd.extend([target_db])
     try:
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
-        return res.stdout.strip(), res.stderr.strip()
+        return res.stdout.strip("\n"), res.stderr.strip()
     except Exception as e:
         # Fallback to direct socket
         cmd = ["mysql", "--batch", "--raw", "--skip-column-names", "-e", query]
         if target_db:
             cmd.extend([target_db])
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
-        return res.stdout.strip(), res.stderr.strip()
+        return res.stdout.strip("\n"), res.stderr.strip()
 
 def run_mysql_with_headers(query, target_db=""):
-    cmd = ["mysql", "--defaults-file=/root/.my.cnf", "--batch", "--raw", "-e", query]
+    cmd = ["mysql", "--defaults-file=/root/.my.cnf", "--batch", "-e", query]
     if target_db:
         cmd.extend([target_db])
     try:
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
-        return res.stdout.strip(), res.stderr.strip()
+        return res.stdout.strip("\n"), res.stderr.strip()
     except Exception as e:
-        cmd = ["mysql", "--batch", "--raw", "-e", query]
+        cmd = ["mysql", "--batch", "-e", query]
         if target_db:
             cmd.extend([target_db])
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
-        return res.stdout.strip(), res.stderr.strip()
+        return res.stdout.strip("\n"), res.stderr.strip()
 
 def run_mysql_sandboxed(query, target_db):
     """Run query as a temporary MySQL user limited to SELECT on target_db."""
@@ -97,10 +97,10 @@ def run_mysql_sandboxed(query, target_db):
         with os.fdopen(fd, "w") as fh:
             fh.write(f"[client]\nuser={temp_user}\npassword={temp_pass}\nhost=localhost\n")
         os.chmod(cnf_path, 0o600)
-        cmd = ["mysql", f"--defaults-file={cnf_path}", "--batch", "--raw", "-e", query, target_db]
+        cmd = ["mysql", f"--defaults-file={cnf_path}", "--batch", "--binary-mode", "-e", query, target_db]
         try:
             res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
-            return res.stdout.strip(), res.stderr.strip()
+            return res.stdout.strip("\n"), res.stderr.strip()
         except Exception as exc:
             return "", "Query failed: " + str(exc)[:200]
     finally:
@@ -189,8 +189,15 @@ if custom_sql:
     elif re.search(r'(--|#|/\*)', sql_clean) or re.search(r'\bINTO\s+(OUTFILE|DUMPFILE)\b', sql_clean, re.IGNORECASE):
         result["status"] = "error"
         result["error"] = "Comments and INTO OUTFILE/DUMPFILE are not permitted."
+    elif "\\" in sql_clean:
+        # The client runs as root and has commands of its own: "\\! id" is a root
+        # shell, "\\. file" reads a file. MySQL never sees them.
+        result["status"] = "error"
+        result["error"] = "Backslashes are not permitted in DB Studio queries."
     else:
-        if not re.search(r'\bLIMIT\b', sql_clean, re.IGNORECASE):
+        # One line: the client also reads "system" or "source" at a line start
+        sql_clean = re.sub(r"[\r\n]+", " ", sql_clean)
+        if re.match(r"SELECT\b", sql_clean, re.IGNORECASE) and not re.search(r"\bLIMIT\b", sql_clean, re.IGNORECASE):
             sql_clean += " LIMIT 50"
 
         # The query is customer-supplied, so it must NOT run as MySQL root:

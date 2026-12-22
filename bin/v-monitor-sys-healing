@@ -79,6 +79,15 @@ OBSERVE_ONLY=0
 [ "$action" = "observe" ] && OBSERVE_ONLY=1
 
 # Autopilot circuit breaker helpers (3 restarts in 30 min -> open breaker, stop blind loops)
+# One word state of a unit. systemctl prints the state AND exits non-zero for
+# anything but "active", so "$(systemctl ... || echo inactive)" gave two lines
+# ("activating\ninactive") that matched none of the comparisons below.
+unit_state() {
+	local state
+	state=$(systemctl "$1" "$2" 2> /dev/null | head -n 1)
+	echo "${state:-$3}"
+}
+
 is_breaker_open() {
 	local bkey="$1"
 	PYTHONPATH="$HESTIA/lib${PYTHONPATH:+:$PYTHONPATH}" python3 -c "
@@ -185,7 +194,7 @@ log_healing_event() {
 		$events = file_exists($eventsFile) ? (json_decode(file_get_contents($eventsFile), true) ?: []) : [];
 		array_unshift($events, $newEv);
 		$events = array_slice($events, 0, 100);
-		file_put_contents($eventsFile, json_encode($events, JSON_PRETTY_PRINT));
+		file_put_contents($eventsFile, json_encode($events, JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE));
 	' "$events_file" "$ts_iso" "$service" "$domain" "$event_type" "$level" "$diagnosis" "$action_taken" "$status" "$log_snippet" 2> /dev/null || true
 
 	chmod 640 "$events_file" 2> /dev/null || true
@@ -200,7 +209,7 @@ log_healing_event() {
 			"action_taken" => $argv[4],
 			"status" => $argv[5],
 			"log_snippet" => $argv[6]
-		]);
+		], JSON_INVALID_UTF8_SUBSTITUTE);
 	' "$service" "$domain" "$diagnosis" "$action_taken" "$status" "$log_snippet" 2> /dev/null || echo "{}")
 
 	local email_subject="[AI Ops $level] Self-Healing: $service ($event_type)"
@@ -239,16 +248,16 @@ for unit_file in /etc/systemd/system/hestia-app-*.service; do
 	unit_service="${unit_name}.service"
 	((checked_count++))
 
-	# Extract user and domain from hestia-app-USER-DOMAIN
-	domain_part=$(echo "$unit_name" | sed 's/^hestia-app-[^-]*-//')
-	user_part=$(echo "$unit_name" | awk -F'-' '{print $3}')
+	# hestia-app-USER-DOMAIN: both parts may contain dashes, the unit names the user
+	unit_user=$(sed -n 's/^User=//p' "$unit_file" | head -n 1)
+	domain_part=${unit_name#"hestia-app-${unit_user}-"}
 
-	is_active=$(systemctl is-active "$unit_service" 2> /dev/null || echo "inactive")
-	is_failed=$(systemctl is-failed "$unit_service" 2> /dev/null || echo "unknown")
-	is_enabled=$(systemctl is-enabled "$unit_service" 2> /dev/null || echo "enabled")
+	is_active=$(unit_state is-active "$unit_service" inactive)
+	is_failed=$(unit_state is-failed "$unit_service" unknown)
+	is_enabled=$(unit_state is-enabled "$unit_service" enabled)
 
 	# Respect intentionally stopped/disabled services: only heal failed or activating-loop units
-	if [ "$is_failed" = "failed" ] || [ "$is_active" = "failed" ] || [ "$is_active" = "activating" ] || { [ "$is_active" = "inactive" ] && [ "$is_enabled" = "enabled" ] && [ "$is_failed" != "inactive" ]; }; then
+	if [ "$is_failed" = "failed" ] || [ "$is_active" = "failed" ] || [ "$(systemctl show -p SubState --value "$unit_service" 2> /dev/null)" = "auto-restart" ] || { [ "$is_active" = "inactive" ] && [ "$is_enabled" = "enabled" ] && [ "$is_failed" != "inactive" ]; }; then
 		# Check cooldown & circuit breaker
 		if is_in_cooldown "$unit_name"; then
 			continue
@@ -294,7 +303,11 @@ for unit_file in /etc/systemd/system/hestia-app-*.service; do
 		if [ "$root_cause_type" = "PORT_CONFLICT" ]; then
 			app_port=$(grep -E 'PORT=[0-9]+' "$unit_file" 2> /dev/null | head -n1 | sed -E 's/.*PORT=([0-9]+).*/\1/')
 			if [ -n "$app_port" ]; then
-				orphan_pid=$(lsof -t -i :"$app_port" 2> /dev/null || true)
+				# Only a listener of the same user: a plain ":port" match also lists
+				# clients (nginx workers) and could name another customer's process.
+				orphan_pid=""
+				[ -n "$unit_user" ] && [ "$unit_user" != "root" ] \
+					&& orphan_pid=$(lsof -t -a -u "$unit_user" -iTCP:"$app_port" -sTCP:LISTEN 2> /dev/null || true)
 				if [ -n "$orphan_pid" ]; then
 					kill -15 $orphan_pid 2> /dev/null || true
 					sleep 1
@@ -308,7 +321,7 @@ for unit_file in /etc/systemd/system/hestia-app-*.service; do
 		sleep 1.5
 
 		# Verify recovery
-		post_active=$(systemctl is-active "$unit_service" 2> /dev/null || echo "inactive")
+		post_active=$(unit_state is-active "$unit_service" inactive)
 		if [ "$post_active" = "active" ]; then
 			action_taken="Cleared failed state${app_port:+, released conflicting port $app_port,} and restarted systemd app unit. Service restored successfully."
 			status="ONLINE (HEALTHY)"
@@ -341,7 +354,7 @@ fi
 for ver in $php_versions; do
 	fpm_svc="php${ver}-fpm"
 	((checked_count++))
-	fpm_active=$(systemctl is-active "$fpm_svc" 2> /dev/null || echo "inactive")
+	fpm_active=$(unit_state is-active "$fpm_svc" inactive)
 
 	needs_healing=0
 	fpm_diagnosis=""
@@ -389,7 +402,7 @@ for ver in $php_versions; do
 		fi
 		sleep 1
 
-		post_fpm_active=$(systemctl is-active "$fpm_svc" 2> /dev/null || echo "inactive")
+		post_fpm_active=$(unit_state is-active "$fpm_svc" inactive)
 		if [ "$post_fpm_active" = "active" ]; then
 			fpm_action="Reset failed daemon state and reloaded PHP-FPM $ver master process with fresh worker threads."
 			fpm_status="ONLINE (HEALTHY)"
@@ -491,8 +504,8 @@ core_services=("nginx" "mariadb" "mysql" "redis-server" "memcached" "named" "bin
 for core_svc in "${core_services[@]}"; do
 	if [ -f "/lib/systemd/system/${core_svc}.service" ] || [ -f "/etc/systemd/system/${core_svc}.service" ]; then
 		((checked_count++))
-		c_active=$(systemctl is-active "$core_svc" 2> /dev/null || echo "inactive")
-		c_failed=$(systemctl is-failed "$core_svc" 2> /dev/null || echo "unknown")
+		c_active=$(unit_state is-active "$core_svc" inactive)
+		c_failed=$(unit_state is-failed "$core_svc" unknown)
 
 		if [ "$c_failed" = "failed" ]; then
 			if is_in_cooldown "$core_svc"; then
@@ -516,7 +529,7 @@ for core_svc in "${core_services[@]}"; do
 			systemctl restart "$core_svc" > /dev/null 2>&1
 			sleep 1.5
 
-			post_c_active=$(systemctl is-active "$core_svc" 2> /dev/null || echo "inactive")
+			post_c_active=$(unit_state is-active "$core_svc" inactive)
 			if [ "$post_c_active" = "active" ]; then
 				core_action="Cleared failed systemd unit latch and restarted $core_svc service successfully."
 				core_status="ONLINE (HEALTHY)"
@@ -539,8 +552,10 @@ done
 #   4a. Inspect Docker Compose Containers (Unhealthy/Crash)#
 #----------------------------------------------------------#
 if command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then
-	while IFS='|' read -r cname cstate chealth; do
+	while IFS='|' read -r cname cstate cstatus; do
 		[ -z "$cname" ] && continue
+		chealth=""
+		[[ "$cstatus" == *"(unhealthy)"* ]] && chealth="unhealthy"
 		((checked_count++))
 		needs_dheal=0
 		dcause=""
@@ -581,7 +596,7 @@ if command -v docker > /dev/null 2>&1 && docker info > /dev/null 2>&1; then
 			fi
 			set_cooldown "docker_${cname}"
 		fi
-	done < <(docker ps -a --format '{{.Names}}|{{.State}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}' 2> /dev/null || true)
+	done < <(docker ps -a --format '{{.Names}}|{{.State}}|{{.Status}}' 2> /dev/null || true)
 fi
 
 #----------------------------------------------------------#

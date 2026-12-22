@@ -63,7 +63,8 @@ if [ -z "$message" ]; then
 fi
 # Truncate to 3500 characters
 if [ "${#message}" -gt 3500 ]; then
-	message="${message:0:3500}"
+	# LC_ALL=C cuts bytes; drop a character that was cut in half
+	message=$(printf '%s' "${message:0:3500}" | iconv -c -f UTF-8 -t UTF-8)
 fi
 
 # Validate CHANNEL selector
@@ -104,12 +105,13 @@ json_escape() {
 }
 
 # POST helper: prints the HTTP status code (000 on transport failure).
-# curl runs silently; secrets in URLs are never printed.
+# curl runs silently; secrets in URLs are never printed and reach curl on
+# stdin, so they do not show up in the process list either.
 http_post() {
 	local url="$1"
 	shift
 	local code
-	code=$(curl --max-time 10 -sS -o /dev/null -w '%{http_code}' "$@" "$url" 2>/dev/null)
+	code=$(curl --max-time 10 -sS -o /dev/null -w '%{http_code}' "$@" -K - 2> /dev/null <<< "url = \"$url\"")
 	printf '%s' "${code:-000}"
 }
 
@@ -135,7 +137,7 @@ send_to_channel() {
 			;;
 		discord)
 			local payload
-			payload='{"content":"'$(json_escape "${message:0:2000}")'"}'
+			payload='{"content":"'$(json_escape "$(printf '%s' "${message:0:2000}" | iconv -c -f UTF-8 -t UTF-8)")'"}'
 			code=$(http_post "$ctarget" \
 				-H 'Content-Type: application/json' \
 				--data "$payload")
@@ -149,7 +151,7 @@ send_to_channel() {
 			;;
 		webhook)
 			local payload host iso_date
-			host=$(hostname -f 2>/dev/null || hostname 2>/dev/null || echo "unknown")
+			host=$(hostname -f 2> /dev/null || hostname 2> /dev/null || echo "unknown")
 			iso_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 			payload='{"title":"'$(json_escape "$title")'","message":"'$(json_escape "$message")'","host":"'$(json_escape "$host")'","date":"'$(json_escape "$iso_date")'"}'
 			code=$(http_post "$ctarget" \
@@ -171,9 +173,9 @@ send_to_channel() {
 log_result() {
 	local status="$1"
 	local ch_name="$2"
-	mkdir -p "$HESTIA/log" 2>/dev/null || true
-	echo "$(date '+%Y-%m-%d %H:%M:%S') $status $ch_name $title" >> "$LOG_FILE" 2>/dev/null || true
-	chmod 600 "$LOG_FILE" 2>/dev/null || true
+	mkdir -p "$HESTIA/log" 2> /dev/null || true
+	echo "$(date '+%Y-%m-%d %H:%M:%S') $status $ch_name $title" >> "$LOG_FILE" 2> /dev/null || true
+	chmod 600 "$LOG_FILE" 2> /dev/null || true
 }
 
 #----------------------------------------------------------#

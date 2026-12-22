@@ -51,7 +51,9 @@ fi
 
 echo "[*] Applying core updates to $HESTIA..."
 # Copy bin
-cp -rf "$src_dir/bin"/* "$HESTIA/bin/" 2> /dev/null || true
+# --remove-destination: this script is one of the files. Overwriting it in place
+# would make the running bash continue in the middle of the new content.
+cp -rf --remove-destination "$src_dir/bin"/* "$HESTIA/bin/" 2> /dev/null || true
 chmod +x "$HESTIA/bin"/*
 chown -R root:root "$HESTIA/bin"
 
@@ -87,6 +89,9 @@ if [ -d "/etc/cron.d" ] && [ -f "$HESTIA/install/deb/cron.d/nexvia-autopilot" ];
 	chmod 644 /etc/cron.d/nexvia-autopilot
 	rm -f /etc/cron.d/nexvia-ddos-guard /etc/cron.d/nexvia-resource-governance /etc/cron.d/nexvia-healing 2> /dev/null || true
 fi
+
+# v-check-sys-nexvia-updates compares this with GitHub
+git -C "$src_dir" rev-parse HEAD > "$HESTIA/conf/nexvia-commit" 2> /dev/null || rm -f "$HESTIA/conf/nexvia-commit"
 
 rm -rf "$tmp_dir"
 
@@ -140,12 +145,10 @@ fi
 # Sync Dovecot config if present
 if [ -d "/etc/dovecot/conf.d" ]; then
 	DOVECOT_VER=$(dovecot --version 2> /dev/null | cut -d. -f1,2)
-	if [ "$DOVECOT_VER" = "2.4" ] && [ -d "$HESTIA/install/common/dovecot/2.4/conf.d" ]; then
-		cp -rf "$HESTIA/install/common/dovecot/2.4/conf.d/." "/etc/dovecot/conf.d/" 2> /dev/null || true
-	elif [ -d "$HESTIA/install/common/dovecot/2.3/conf.d" ]; then
-		cp -rf "$HESTIA/install/common/dovecot/2.3/conf.d/." "/etc/dovecot/conf.d/" 2> /dev/null || true
-	fi
-	systemctl reload dovecot 2> /dev/null || true
+	[ "$DOVECOT_VER" = "2.4" ] || DOVECOT_VER="2.3"
+	# shellcheck source=/usr/local/hestia/func/dovecot.sh
+	source "$HESTIA/func/dovecot.sh"
+	sync_dovecot_conf "$HESTIA/install/common/dovecot/$DOVECOT_VER/conf.d"
 fi
 
 # Hestia 1.10.10 security sync: tighten smtp_relay.conf permissions & upgrade PMA/PGA SSO to HMAC-SHA256

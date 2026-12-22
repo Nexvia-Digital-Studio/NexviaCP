@@ -104,7 +104,7 @@ if [ "$SKIP_BUILD" != 'yes' ] && [ "$NEEDS_UI_BUILD" = 'yes' ]; then
 		cd "$SRC_DIR"
 		npm ci --no-audit --no-fund > /dev/null 2>&1 || npm install --no-audit --no-fund > /dev/null 2>&1 || fail 'npm install failed'
 		npm run build > /dev/null 2>&1 || fail 'npm run build failed'
-	)
+	) || exit 1
 	[ -f "$SRC_DIR/web/js/dist/main.min.js" ] || fail 'web asset build produced no output'
 elif [ "$SKIP_BUILD" != 'yes' ]; then
 	echo "[ * ] Web UI assets already built, skipping npm build."
@@ -113,7 +113,8 @@ fi
 #----------------------------------------------------------#
 #                 2. Overlay fork source                    #
 #----------------------------------------------------------#
-cp -a "$SRC_DIR/bin/." "$HESTIA/bin/"
+# New files instead of overwriting: bash reads a running script from disk
+cp -a --remove-destination "$SRC_DIR/bin/." "$HESTIA/bin/"
 cp -a "$SRC_DIR/func/." "$HESTIA/func/"
 cp -a "$SRC_DIR/install/." "$HESTIA/install/"
 cp -a "$SRC_DIR/web/." "$HESTIA/web/"
@@ -121,6 +122,10 @@ if [ -d "$SRC_DIR/lib" ]; then
 	mkdir -p "$HESTIA/lib"
 	cp -a "$SRC_DIR/lib/." "$HESTIA/lib/"
 fi
+
+# v-check-sys-nexvia-updates compares this with GitHub
+git -c safe.directory='*' -C "$SRC_DIR" rev-parse HEAD > "$HESTIA/conf/nexvia-commit" 2> /dev/null \
+	|| rm -f "$HESTIA/conf/nexvia-commit"
 
 chown -R root:root "$HESTIA/bin" "$HESTIA/func" "$HESTIA/install" "$HESTIA/web"
 [ -d "$HESTIA/lib" ] && chown -R root:root "$HESTIA/lib"
@@ -237,12 +242,10 @@ fi
 # Sync Dovecot config
 if [ -d "/etc/dovecot/conf.d" ]; then
 	DOVECOT_VER=$(dovecot --version 2> /dev/null | cut -d. -f1,2)
-	if [ "$DOVECOT_VER" = "2.4" ] && [ -d "$HESTIA/install/common/dovecot/2.4/conf.d" ]; then
-		cp -rf "$HESTIA/install/common/dovecot/2.4/conf.d/." "/etc/dovecot/conf.d/" 2> /dev/null || true
-	elif [ -d "$HESTIA/install/common/dovecot/2.3/conf.d" ]; then
-		cp -rf "$HESTIA/install/common/dovecot/2.3/conf.d/." "/etc/dovecot/conf.d/" 2> /dev/null || true
-	fi
-	systemctl reload dovecot 2> /dev/null || systemctl restart dovecot 2> /dev/null || true
+	[ "$DOVECOT_VER" = "2.4" ] || DOVECOT_VER="2.3"
+	# shellcheck source=/usr/local/hestia/func/dovecot.sh
+	source "$HESTIA/func/dovecot.sh"
+	sync_dovecot_conf "$HESTIA/install/common/dovecot/$DOVECOT_VER/conf.d"
 fi
 
 # Hestia 1.10.10 security sync: tighten smtp_relay.conf permissions & upgrade PMA/PGA SSO to HMAC-SHA256

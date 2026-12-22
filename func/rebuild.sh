@@ -741,11 +741,13 @@ rebuild_mail_domain_conf() {
 			fi
 
 			# Ensure Maildir structure and permissions
-			mkdir -p "$HOMEDIR/$user/mail/$domain_idn/$account/cur"
-			mkdir -p "$HOMEDIR/$user/mail/$domain_idn/$account/new"
-			mkdir -p "$HOMEDIR/$user/mail/$domain_idn/$account/tmp"
-			chown -R "$user:mail" "$HOMEDIR/$user/mail/$domain_idn/$account"
-			chmod -R 770 "$HOMEDIR/$user/mail/$domain_idn/$account"
+			# (the customer owns these folders: never follow a symlink as root)
+			maildir="$HOMEDIR/$user/mail/$domain_idn/$account"
+			if [ ! -L "$HOMEDIR/$user/mail/$domain_idn" ] && [ ! -L "$maildir" ]; then
+				mkdir -p "$maildir/cur" "$maildir/new" "$maildir/tmp"
+				chown -R "$user:mail" "$maildir"
+				chmod -R 770 "$maildir"
+			fi
 		fi
 	done
 

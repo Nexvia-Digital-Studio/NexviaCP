@@ -59,7 +59,12 @@ if (!empty($_POST["action"]) && $_POST["action"] === "ctrl") {
 		}
 		$cmd = "v-ctrl-mail-queue remove all";
 	} else {
-		if (!preg_match('/^[a-zA-Z0-9]{6}-[a-zA-Z0-9]{6}-[a-zA-Z0-9]{2}$/', $id)) {
+		if (
+			!preg_match(
+				'/^[a-zA-Z0-9]{6}-([a-zA-Z0-9]{6}-[a-zA-Z0-9]{2}|[a-zA-Z0-9]{11}-[a-zA-Z0-9]{4})$/D',
+				$id,
+			)
+		) {
 			$_SESSION["error_msg"] = _("Invalid mail queue message id.");
 			header("Location: /list/mail_queue/");
 			exit();

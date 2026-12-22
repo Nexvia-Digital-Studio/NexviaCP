@@ -12,18 +12,19 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB_DIR = REPO_ROOT / "lib"
 if str(LIB_DIR) not in sys.path:
     sys.path.insert(0, str(LIB_DIR))
 
+from nexvia_autopilot import correlator
 from nexvia_autopilot.analytics import build_analytics
-from nexvia_autopilot.correlator import build_unified_status, compute_scores, correlate_and_react
+from nexvia_autopilot.correlator import _memory_mb, correlate_and_react
 from nexvia_autopilot.executor import (
     approve_queued_action,
     dispatch_action,
-    reject_queued_action,
     rollback_recorded_action,
 )
 from nexvia_autopilot.policy import get_module_mode, load_policy, save_policy, set_global_enabled, set_module_mode
@@ -31,7 +32,6 @@ from nexvia_autopilot.store import (
     check_circuit_breaker,
     clear_attack_lock,
     is_under_attack,
-    list_actions,
     list_approvals,
     record_breaker_event,
     reset_circuit_breaker,
@@ -41,8 +41,6 @@ from nexvia_autopilot.telemetry import (
     parse_nginx_line,
     parse_nginx_timestamp,
     parse_psi_text,
-    read_recent_log_events,
-    summarize_domain_events,
     tail_file_incremental,
 )
 
@@ -214,6 +212,38 @@ class TestAutopilotCore(unittest.TestCase):
         self.assertIn("203.0.113.99", targets)
         self.assertNotIn("127.0.0.1", targets)
         self.assertGreaterEqual(res["incidents_updated"], 1)
+
+    def test_proxy_edges_and_own_addresses_are_never_banned(self) -> None:
+        root = Path(self._tmp.name)
+        (root / "data" / "ips").mkdir(parents=True, exist_ok=True)
+        (root / "data" / "ips" / "198.51.100.7").write_text("OWNER='admin'\n", encoding="utf-8")
+        proxy = root / "cloudflare.inc"
+        proxy.write_text("set_real_ip_from 173.245.48.0/20;\n#set_real_ip_from 203.0.113.0/24;\nreal_ip_header CF-Connecting-IP;\n", encoding="utf-8")
+        with mock.patch.object(correlator, "TRUSTED_PROXY_CONF", proxy), mock.patch.object(correlator, "get_hestia_dir", return_value=root):
+            wl = correlator._load_whitelist_ips()
+        self.assertTrue(correlator._is_whitelisted("173.245.50.1", wl))
+        self.assertTrue(correlator._is_whitelisted("198.51.100.7", wl))
+        self.assertFalse(correlator._is_whitelisted("203.0.113.9", wl))
+
+    def test_waf_offender_found_in_panel_log_format(self) -> None:
+        # install/deb/nginx/nginx.conf: the request is not quoted, the status is
+        log_dir = Path(self._tmp.name) / "native"
+        log_dir.mkdir()
+        now_str = datetime.now(timezone.utc).strftime("%d/%b/%Y:%H:%M:%S %z")
+        line = f'203.0.113.77 - - [{now_str}] GET /wp-login.php HTTP/2.0 "403" 128 "-" "nikto" "-" 0.001\n'
+        (log_dir / "shop.example.com.log").write_text(line * 20, encoding="utf-8")
+
+        correlate_and_react(nginx_log_dir=log_dir, dry_run=True)
+        self.assertIn("203.0.113.77", [p["target"] for p in list_approvals(status="pending")])
+
+    def test_governance_memory_sizes(self) -> None:
+        self.assertEqual([_memory_mb(v) for v in ("512M", "2G", "unlimited", None)], [512, 2048, 0, 0])
+
+    def test_ddos_guard_trusts_forwarded_for_only_from_own_proxy(self) -> None:
+        ddos = _load_script_module("nexvia_ddos_guard_xff", LIB_DIR / "nexvia-ddos-guard.py")
+        self.assertEqual(ddos._client_of("8.8.8.8", "1.1.1.1"), "8.8.8.8")
+        self.assertEqual(ddos._client_of("127.0.0.1", "1.1.1.1, 10.0.0.2"), "1.1.1.1")
+        self.assertEqual(ddos._client_of("8.8.8.8", "-"), "8.8.8.8")
 
     def test_ddos_guard_tz_psi_and_targeted_zone(self) -> None:
         ddos = _load_script_module("nexvia_ddos_guard", LIB_DIR / "nexvia-ddos-guard.py")

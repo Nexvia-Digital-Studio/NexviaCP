@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced from the top of ~/.bashrc of the administrators' SSH accounts, also for
 # "ssh panel 'command'". Writes to stderr only: stdout belongs to the command.
 # Switch it off with: touch ~/.nexvia-sessiz

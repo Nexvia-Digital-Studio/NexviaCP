@@ -140,10 +140,17 @@ if (!empty($_POST["flush_php_workers"])) {
 	$v_domain = $_POST["flush_domain"] ?? "";
 	if (!empty($v_domain)) {
 		exec(HESTIA_CMD . "v-restart-service php-fpm no", $out, $rc);
-		$_SESSION["ok_msg"] =
-			($is_tr
-				? "PHP iş parçacıkları ve bellek havuzu sıfırlandı: "
-				: _("PHP worker memory flushed for: ")) . htmlspecialchars($v_domain);
+		if ($rc !== 0) {
+			$_SESSION["error_msg"] =
+				($is_tr
+					? "PHP-FPM yeniden başlatılamadı: "
+					: _("PHP-FPM could not be restarted: ")) . implode(" ", $out);
+		} else {
+			$_SESSION["ok_msg"] =
+				($is_tr
+					? "PHP iş parçacıkları ve bellek havuzu sıfırlandı: "
+					: _("PHP worker memory flushed for: ")) . htmlspecialchars($v_domain);
+		}
 	}
 	header("Location: /list/resources/");
 	exit();
@@ -257,12 +264,7 @@ exec(HESTIA_CMD . "v-list-docker-apps json", $docker_output, $d_rc);
 $docker_apps = json_decode(implode("", $docker_output), true) ?: [];
 
 // 4. Live System Memory & CPU Summary
-$live_ram = [
-	"total_mb" => 15974,
-	"used_mb" => 3072,
-	"free_mb" => 12902,
-	"used_pct" => 19.2,
-];
+$live_ram = [];
 if (file_exists("/proc/meminfo")) {
 	$meminfo = file_get_contents("/proc/meminfo");
 	preg_match("/MemTotal:\s+(\d+)/", $meminfo, $mt);

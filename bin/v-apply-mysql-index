@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 # info: safely apply a validated CREATE INDEX recommendation to MySQL, MariaDB, or PostgreSQL (Native & Docker)
 # options: USER DATABASE_NAME INDEX_SQL [DB_TYPE]
 #
@@ -100,7 +100,9 @@ fi
 # 2. If not determined, check Docker containers (PostgreSQL / MySQL containers)
 if [ -z "$db_engine" ] && command -v docker > /dev/null 2>&1; then
 	# Check for running PostgreSQL containers
-	for c_id in $(docker ps -q --filter "ancestor=postgres" --filter "name=postgres" --filter "name=pgsql" 2> /dev/null); do
+	# (docker ANDs different filter keys and "ancestor" only matches :latest, so
+	# match the image and container names here)
+	for c_id in $(docker ps --format '{{.ID}} {{.Image}} {{.Names}}' 2> /dev/null | grep -iE 'postgres|pgsql|postgis' | cut -d ' ' -f 1); do
 		if docker exec "$c_id" psql -U postgres -lqt 2> /dev/null | cut -d \| -f 1 | tr -d ' ' | grep -qx "$database"; then
 			db_engine="docker-pgsql"
 			docker_container="$c_id"
@@ -110,7 +112,7 @@ if [ -z "$db_engine" ] && command -v docker > /dev/null 2>&1; then
 
 	# Check for running MySQL / MariaDB containers
 	if [ -z "$db_engine" ]; then
-		for c_id in $(docker ps -q --filter "ancestor=mysql" --filter "ancestor=mariadb" --filter "name=mysql" --filter "name=mariadb" 2> /dev/null); do
+		for c_id in $(docker ps --format '{{.ID}} {{.Image}} {{.Names}}' 2> /dev/null | grep -iE 'mysql|mariadb' | cut -d ' ' -f 1); do
 			if docker exec "$c_id" mysql -e "SHOW DATABASES;" 2> /dev/null | grep -qx "$database"; then
 				db_engine="docker-mysql"
 				docker_container="$c_id"

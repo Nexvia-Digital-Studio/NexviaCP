@@ -30,7 +30,7 @@ v-analyze-repo /var/www/my-project main
 
 ### Supported Output Formats
 
-- **`json` / `--json`** *(default)*: Outputs a complete JSON object containing:
+- **`json` / `--json`** _(default)_: Outputs a complete JSON object containing:
   - `platform`: Detected primary stack, runtime mode, confidence level, and entry points.
   - `components`: Inventory of all detected services (web, API, database) across monorepos and subdirectories.
   - `database`: Database requirements (`mysql`, `postgres`, `sqlite`), provisioning mechanism (`schema.sql`, Laravel migrations, ORM).
@@ -44,14 +44,14 @@ v-analyze-repo /var/www/my-project main
 
 The analysis engine audits repositories for common deployment mistakes and security issues:
 
-| Risk Alert | Level | Description & Resolution |
-|---|---|---|
-| **Real `.env` in Repository** | `error` | Actual secrets found in `.env`. Warns to remove sensitive tokens and retain only `.env.example`. |
-| **Committed Artifacts** | `warn` | `node_modules/`, `vendor/`, or `dist/` committed in git. Recommends adding them to `.gitignore`. |
-| **Root SQL Dumps** | `warn` | Raw database dumps (`database.sql`, `dump.sql`) in the repository root. Recommends moving to `schema.sql` or excluding sensitive data. |
-| **Oversized Files** | `warn` | Single files exceeding 20 MB or total repo size > 100 MB that slow down shallow cloning. |
+| Risk Alert                      | Level   | Description & Resolution                                                                                                                         |
+| ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Real `.env` in Repository**   | `error` | Actual secrets found in `.env`. Warns to remove sensitive tokens and retain only `.env.example`.                                                 |
+| **Committed Artifacts**         | `warn`  | `node_modules/`, `vendor/`, or `dist/` committed in git. Recommends adding them to `.gitignore`.                                                 |
+| **Root SQL Dumps**              | `warn`  | Raw database dumps (`database.sql`, `dump.sql`) in the repository root. Recommends moving to `schema.sql` or excluding sensitive data.           |
+| **Oversized Files**             | `warn`  | Single files exceeding 20 MB or total repo size > 100 MB that slow down shallow cloning.                                                         |
 | **Insecure Compose Directives** | `error` | Compose services with `privileged: true`, `/var/run/docker.sock` volume mounts, or `network_mode: host`. Requires explicit `FORCE=yes` override. |
-| **Unpinned Docker Tags** | `warn` | Images using `:latest` or `:main` tags instead of immutable semantic versions. |
+| **Unpinned Docker Tags**        | `warn`  | Images using `:latest` or `:main` tags instead of immutable semantic versions.                                                                   |
 
 ---
 
@@ -59,7 +59,7 @@ The analysis engine audits repositories for common deployment mistakes and secur
 
 NexviaCP uses an intelligent detection engine that scans manifests, configuration files, and directory signatures to classify project runtimes automatically.
 
-```
+```text
 Repository Source
        │
        ├── docker-compose.yml / compose.yml ──► [Docker Compose Apps](/docs/nexvia/docker-apps)
@@ -76,20 +76,20 @@ Repository Source
 ### Detected Frameworks & Defaults
 
 - **Laravel (PHP)**:
-  - *Trigger*: `artisan` file or `composer.json` containing `laravel/framework`.
-  - *Setup*: Nginx vhost pointing to `public/index.php`, dependency installation via Composer, automatic `php artisan key:generate --force`, automated database migration, and seed execution.
+  - _Trigger_: `artisan` file or `composer.json` containing `laravel/framework`.
+  - _Setup_: Nginx vhost pointing to `public/index.php`, dependency installation via Composer, automatic `php artisan key:generate --force`, automated database migration, and seed execution.
 - **Node.js & Next.js**:
-  - *Trigger*: `package.json` with dependencies like `next`, `@nestjs/core`, `express`, `fastify`, `koa`, or `hapi`.
-  - *Setup*: Assigned isolated loopback port (9100–9999), managed via systemd unit (`hestia-app-<user>-<domain>.service`), proxied through Nginx `node-js` template (see [App runtimes](/docs/nexvia/app-runtimes)).
+  - _Trigger_: `package.json` with dependencies like `next`, `@nestjs/core`, `express`, `fastify`, `koa`, or `hapi`.
+  - _Setup_: Assigned isolated loopback port (9100–9999), managed via systemd unit (`hestia-app-<user>-<domain>.service`), proxied through Nginx `node-js` template (see [App runtimes](/docs/nexvia/app-runtimes)).
 - **Static SPA & Frontend (React, Vite, Vue, Nuxt, Svelte)**:
-  - *Trigger*: `package.json` with `vite`, `react`, `vue`, `nuxt`, or `svelte`.
-  - *Setup*: Automated build step (`build` script), compiled assets deployed from `dist/` or `build/` behind high-performance Nginx static hosting.
+  - _Trigger_: `package.json` with `vite`, `react`, `vue`, `nuxt`, or `svelte`.
+  - _Setup_: Automated build step (`build` script), compiled assets deployed from `dist/` or `build/` behind high-performance Nginx static hosting.
 - **.NET / ASP.NET Core**:
-  - *Trigger*: `*.csproj` or `*.sln` files in repository root or sub-folders.
-  - *Setup*: Compiled via `dotnet publish -c Release`, executed under Kestrel systemd unit, proxied through Nginx `dotnet` template.
+  - _Trigger_: `*.csproj` or `*.sln` files in repository root or sub-folders.
+  - _Setup_: Compiled via `dotnet publish -c Release`, executed under Kestrel systemd unit, proxied through Nginx `dotnet` template.
 - **Docker Compose (Multi-Service)**:
-  - *Trigger*: `docker-compose.yml`, `docker-compose.yaml`, `compose.yml`, `compose.yaml`.
-  - *Setup*: Automatically routes to the container orchestration engine (see [Docker Compose Apps](/docs/nexvia/docker-apps)).
+  - _Trigger_: `docker-compose.yml`, `docker-compose.yaml`, `compose.yml`, `compose.yaml`.
+  - _Setup_: Automatically routes to the container orchestration engine (see [Docker Compose Apps](/docs/nexvia/docker-apps)).
 
 ---
 
@@ -97,14 +97,14 @@ Repository Source
 
 NexviaCP detects and prioritizes package managers based on repository lockfiles. If a lockfile is found, the package manager uses frozen lockfile installation to guarantee deterministic, reproducible builds:
 
-| Package Manager | Lockfile / Manifest | Install / Build Command |
-|---|---|---|
-| **Bun** | `bun.lockb`, `bun.lock` | `bun install --frozen-lockfile` |
-| **pnpm** | `pnpm-lock.yaml` | `pnpm install --frozen-lockfile` *(fallback: `pnpm install`)* |
-| **Yarn** | `yarn.lock` | `yarn install --frozen-lockfile` *(or `yarn install --immutable`)* |
-| **npm** | `package-lock.json`, `package.json` | `npm ci` *(fallback: `npm install --production`)* |
-| **Composer** | `composer.lock`, `composer.json` | `composer install --no-interaction --prefer-dist --no-dev -o` |
-| **.NET CLI** | `*.csproj`, `*.sln` | `dotnet publish -c Release -o publish/` |
+| Package Manager | Lockfile / Manifest                 | Install / Build Command                                            |
+| --------------- | ----------------------------------- | ------------------------------------------------------------------ |
+| **Bun**         | `bun.lockb`, `bun.lock`             | `bun install --frozen-lockfile`                                    |
+| **pnpm**        | `pnpm-lock.yaml`                    | `pnpm install --frozen-lockfile` _(fallback: `pnpm install`)_      |
+| **Yarn**        | `yarn.lock`                         | `yarn install --frozen-lockfile` _(or `yarn install --immutable`)_ |
+| **npm**         | `package-lock.json`, `package.json` | `npm ci` _(fallback: `npm install --production`)_                  |
+| **Composer**    | `composer.lock`, `composer.json`    | `composer install --no-interaction --prefer-dist --no-dev -o`      |
+| **.NET CLI**    | `*.csproj`, `*.sln`                 | `dotnet publish -c Release -o publish/`                            |
 
 When multiple package managers are installed on the host, NexviaCP resolves them according to the repository's lockfile hierarchy. If no lockfile exists, it falls back to the default platform tool (`npm` for Node.js, `composer` for PHP).
 
@@ -135,7 +135,7 @@ NexviaCP features zero-config database provisioning and ORM migration discovery.
 
 ### Supported ORMs & Migration Pipelines
 
-```
+```text
                     ┌── Prisma (schema.prisma) ────► prisma generate && prisma migrate deploy
                     ├── Drizzle (drizzle.config.*) ─► drizzle-kit migrate
 Database Discovery ─┼── Laravel (artisan migrate) ──► php artisan migrate --force && db:seed
@@ -144,20 +144,20 @@ Database Discovery ─┼── Laravel (artisan migrate) ──► php artisan 
 ```
 
 - **Prisma ORM**:
-  - *Discovery*: `prisma/schema.prisma` or `@prisma/client` in `package.json`.
-  - *Action*: Runs `npx prisma generate` to build the client and `npx prisma migrate deploy` to apply pending migrations during deployment.
+  - _Discovery_: `prisma/schema.prisma` or `@prisma/client` in `package.json`.
+  - _Action_: Runs `npx prisma generate` to build the client and `npx prisma migrate deploy` to apply pending migrations during deployment.
 - **Drizzle ORM**:
-  - *Discovery*: `drizzle.config.ts`, `drizzle.config.js`, or `drizzle-orm` in dependencies.
-  - *Action*: Runs migration scripts (`drizzle-kit migrate` or custom migration runner).
+  - _Discovery_: `drizzle.config.ts`, `drizzle.config.js`, or `drizzle-orm` in dependencies.
+  - _Action_: Runs migration scripts (`drizzle-kit migrate` or custom migration runner).
 - **Laravel Eloquent**:
-  - *Discovery*: `artisan` and `database/migrations/` directory.
-  - *Action*: Automatically runs `php artisan migrate --force`. If seeder files exist in `database/seeders`, runs `php artisan db:seed --force`.
+  - _Discovery_: `artisan` and `database/migrations/` directory.
+  - _Action_: Automatically runs `php artisan migrate --force`. If seeder files exist in `database/seeders`, runs `php artisan db:seed --force`.
 - **Entity Framework Core (EF Core)**:
-  - *Discovery*: EF Core migrations assembly or executable bundle.
-  - *Action*: Executes `dotnet ef database update` or executes the migration bundle.
+  - _Discovery_: EF Core migrations assembly or executable bundle.
+  - _Action_: Executes `dotnet ef database update` or executes the migration bundle.
 - **Native SQL Schema & Seeds**:
-  - *Discovery*: `schema.sql`, `database.sql`, `db.sql`, `install.sql`, or `build/schema.sql`.
-  - *Action*: Automatically provisions MySQL/MariaDB database, imports the schema as the dedicated database user (never as root), and imports seed files (`seed.sql`, `seeds/*.sql`, `build/seed*.php`).
+  - _Discovery_: `schema.sql`, `database.sql`, `db.sql`, `install.sql`, or `build/schema.sql`.
+  - _Action_: Automatically provisions MySQL/MariaDB database, imports the schema as the dedicated database user (never as root), and imports seed files (`seed.sql`, `seeds/*.sql`, `build/seed*.php`).
 
 ---
 
@@ -214,8 +214,8 @@ v-deploy-github-repo admin api.example.com my-org/api-service main node
 ### 4. Update and Sync
 
 ```bash
-v-update-web-domain-git USER DOMAIN        # Pull + rebuild one domain
-v-sync-github-repos [REPO_NAME]           # Pull updates in parallel for all connected domains
+v-update-web-domain-git USER DOMAIN # Pull + rebuild one domain
+v-sync-github-repos [REPO_NAME]     # Pull updates in parallel for all connected domains
 ```
 
 ### 5. Release Snapshots & Instant Rollback
@@ -226,7 +226,7 @@ v-list-web-domain-deploys USER DOMAIN [FORMAT]
 v-list-web-domain-deploys admin example.com json
 
 # Roll back to the previous release
-v-rollback-web-domain-deploy USER DOMAIN [RELEASE|previous]
+v-rollback-web-domain-deploy USER DOMAIN [RELEASE | previous]
 v-rollback-web-domain-deploy admin example.com previous
 v-rollback-web-domain-deploy admin example.com release-20260131235959
 ```
@@ -265,4 +265,3 @@ Creates (or tears down) an isolated preview environment such as `pr-12.example.c
 - **Credential Protection**: Personal Access Tokens (PATs) are supplied via an ephemeral `GIT_ASKPASS` helper and are never written to disk or visible in process lists (`/proc`).
 - **HMAC-SHA256 Webhook Verification**: Inbound GitHub webhooks are verified using per-domain secrets (`GIT_DEPLOY_SECRET`).
 - **Process Isolation**: Node.js and .NET backends run as dedicated per-domain systemd units with kernel cgroup resource controls (see [App runtimes](/docs/nexvia/app-runtimes) and [Resource governance](/docs/nexvia/resource-governance)).
-

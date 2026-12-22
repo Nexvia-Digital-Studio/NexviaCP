@@ -136,7 +136,7 @@ demo_fix_perms() {
 	# demo kind (pool user for plain demos, build user for --build demos)
 	# and must survive republishes, since git fetch on update runs as that
 	# user. It stays mode 700 so nginx can never traverse into the clone.
-	(cd "$base" && find . -name .src -prune -o -print0 | xargs -0 -r chown "$DEMO_POOL_USER:$DEMO_POOL_GROUP")
+	(cd "$base" && find . -name .src -prune -o -print0 | xargs -0 -r chown -h "$DEMO_POOL_USER:$DEMO_POOL_GROUP")
 	(cd "$base" && find . -name .src -prune -o -type d -exec chmod 755 {} +)
 	(cd "$base" && find . -name .src -prune -o -type f -exec chmod 644 {} +)
 	chmod 700 "$base/.src" 2> /dev/null || true

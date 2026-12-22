@@ -48,7 +48,6 @@ def record_pass(test_name):
 
 
 def record_fail(test_name, details=""):
-    global failed_tests
     failed_tests.append((test_name, details))
     print(f"  {RED}✘ FAIL:{RESET} {test_name}")
     if details:
@@ -327,6 +326,43 @@ def test_cloud_backup_and_encryption():
 
 
 # -------------------------------------------------------------
+# SUITE 9: Return Codes & File Encoding
+# -------------------------------------------------------------
+def test_return_codes_and_encoding():
+    log_section("9. Return Codes & File Encoding")
+
+    with open(os.path.join(REPO_ROOT, "func", "main.sh"), encoding="utf-8") as f:
+        defined = set(re.findall(r"^(E_[A-Z]+)=", f.read(), re.M))
+
+    files = subprocess.run(
+        ["git", "ls-files", "-z", "-co", "--exclude-standard", "--", "bin", "func", "lib", "web", "install", "tests"],
+        cwd=REPO_ROOT, stdout=subprocess.PIPE, check=True,
+    ).stdout.decode("utf-8").split("\0")
+    with_bom, undefined = [], []
+    for name in filter(None, files):
+        path = os.path.join(REPO_ROOT, name)
+        if not os.path.isfile(path):
+            continue
+        with open(path, "rb") as f:
+            data = f.read()
+        if data.startswith(b"\xef\xbb\xbf"):
+            with_bom.append(name)
+        # An undefined code expands to nothing and check_result then reports success
+        if name.startswith(("bin/", "func/")) and data.startswith(b"#!/bin/bash"):
+            used = set(re.findall(r"\$\{?(E_[A-Z]+)", data.decode("utf-8", "replace")))
+            undefined += [f"{name}: {code}" for code in sorted(used - defined)]
+
+    if undefined:
+        record_fail("Return Codes: undefined E_* constant", ", ".join(undefined))
+    else:
+        record_pass("Return Codes: every E_* constant in use is defined in func/main.sh")
+    if with_bom:
+        record_fail("Encoding: file starts with a UTF-8 BOM", ", ".join(with_bom))
+    else:
+        record_pass("Encoding: no file starts with a UTF-8 BOM")
+
+
+# -------------------------------------------------------------
 # MAIN TEST RUNNER
 # -------------------------------------------------------------
 def main():
@@ -340,6 +376,7 @@ def main():
     test_ssl_tls_and_security_headers()
     test_dos_and_jail_defense()
     test_cloud_backup_and_encryption()
+    test_return_codes_and_encoding()
 
     log_section("Audit Summary")
     total_run = passed_count + len(failed_tests)
@@ -354,7 +391,7 @@ def main():
         print(f"\n{RED}Blocking merge to main. Fix the issues above before merging.{RESET}\n")
         sys.exit(1)
     else:
-        print(f"\n{GREEN}{BOLD}✔ ALL 8 SECURITY & REGRESSION SUITES PASSED! Codebase is production-ready for main.{RESET}\n")
+        print(f"\n{GREEN}{BOLD}✔ ALL 9 SECURITY & REGRESSION SUITES PASSED! Codebase is production-ready for main.{RESET}\n")
         sys.exit(0)
 
 

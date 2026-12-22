@@ -40,6 +40,7 @@ Usage:
 
 import fcntl
 import glob
+import ipaddress
 import json
 import math
 import os
@@ -121,6 +122,24 @@ def save_state(state):
 # Signal collection
 # ----------------------------------------------------------------------------
 
+def _is_private(ip):
+    try:
+        return ipaddress.ip_address(ip).is_private
+    except ValueError:
+        return True
+
+
+def _client_of(remote, forwarded):
+    """The visitor. X-Forwarded-For is written by the visitor and therefore only
+    believed when the connection came from a proxy on this server or its network:
+    otherwise a flood could hide its source or get somebody else's address banned."""
+    if _is_private(remote):
+        for part in forwarded.split(","):
+            if part.strip() and not _is_private(part.strip()):
+                return part.strip()
+    return remote
+
+
 def _parse_nginx_ts_utc(ts_str):
     try:
         return datetime.strptime(ts_str.strip(), "%d/%b/%Y:%H:%M:%S %z").astimezone(timezone.utc)
@@ -145,6 +164,8 @@ def collect_nginx(window=60, max_tail_bytes=2 * 1024 * 1024):
             continue
         dom_name = os.path.basename(path)[:-4] if "/domains/" in path and path.endswith(".log") else None
         try:
+            if os.path.getmtime(path) < cutoff.timestamp():
+                continue  # nothing was written inside the window
             size = os.path.getsize(path)
             start = max(0, size - max_tail_bytes)
             with open(path, "rb") as fh:
@@ -152,25 +173,22 @@ def collect_nginx(window=60, max_tail_bytes=2 * 1024 * 1024):
                 if start > 0:
                     fh.readline()
                 chunk = fh.read().decode("utf-8", errors="replace")
-            for line in chunk.splitlines():
+            for line in reversed(chunk.splitlines()):
                 if "[" not in line or "]" not in line:
                     continue
                 ts_part = line.split("[", 1)[1].split("]", 1)[0]
                 ts_dt = _parse_nginx_ts_utc(ts_part)
-                if ts_dt is None or ts_dt < cutoff:
+                if ts_dt is None:
                     continue
+                if ts_dt < cutoff:
+                    break  # the log is in time order: only older lines follow
                 mo = LINE_RE_QUOTED_STATUS.match(line) or LINE_RE_PLAIN_STATUS.match(line)
                 if not mo:
                     continue
                 m["req"] += 1
                 if dom_name:
                     m["by_domain"][dom_name] += 1
-                client = mo.group("xff").strip()
-                if not client or client == "-":
-                    client = mo.group("ip")
-                # XFF chains: first hop is the real client
-                client = client.split(",")[0].strip()
-                m["clients"][client] += 1
+                m["clients"][_client_of(mo.group("ip"), mo.group("xff"))] += 1
                 try:
                     m["rt"].append(float(mo.group("rt")))
                 except ValueError:
@@ -431,7 +449,13 @@ def cf_request(method, path, body=None, retries=2):
 
 
 def cf_zones():
-    return [(z["id"], z["name"]) for z in cf_request("GET", "/zones?status=active&per_page=50")]
+    zones, page = [], 1
+    while True:
+        batch = cf_request("GET", "/zones?status=active&per_page=50&page=%d" % page)
+        zones += [(z["id"], z["name"]) for z in batch]
+        if len(batch) < 50:
+            return zones
+        page += 1
 
 
 def cf_get_level(zone_id):

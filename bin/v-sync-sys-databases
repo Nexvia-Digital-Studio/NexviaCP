@@ -51,25 +51,19 @@ elif [ -f "$HESTIA/conf/mysql.conf" ]; then
 	fi
 fi
 cleanup() {
-	[ -n "$MYSQL_CNF" ] && shred -u "$MYSQL_CNF" 2>/dev/null
+	[ -n "$MYSQL_CNF" ] && shred -u "$MYSQL_CNF" 2> /dev/null
 }
 trap cleanup EXIT
 
 USER_DB_CONF="$HESTIA/data/users/$target_user/db.conf"
-mkdir -p "$(dirname "$USER_DB_CONF")" 2>/dev/null || true
+mkdir -p "$(dirname "$USER_DB_CONF")" 2> /dev/null || true
 [ ! -f "$USER_DB_CONF" ] && touch "$USER_DB_CONF"
 
 # System ignored databases
 IGNORED_DBS="information_schema|performance_schema|mysql|sys|phpmyadmin|roundcube"
 
-# Escape regex metacharacters so raw database names from SHOW DATABASES
-# can be used safely inside grep patterns
-escape_regex() {
-	printf '%s' "$1" | sed -e 's/[][\.*^$()+?{}|]/\\&/g'
-}
-
 # Discover MySQL databases
-db_list=$($MYSQL_CMD -s -N -e "SHOW DATABASES;" 2>/dev/null)
+db_list=$($MYSQL_CMD -s -N -e "SHOW DATABASES;" 2> /dev/null)
 discovered_count=0
 
 for db_name in $db_list; do
@@ -86,25 +80,21 @@ for db_name in $db_list; do
 	fi
 
 	# Check if already registered in any user's db.conf
-	safe_db=$(escape_regex "$db_name")
-	if grep -q "DB='$safe_db'" "$USER_DB_CONF" 2>/dev/null; then
-		continue
-	fi
-	if grep -q "DB='$safe_db'" "$HESTIA/data/users/"*"/db.conf" 2>/dev/null; then
+	if grep -qsF "DB='$db_name' " "$HESTIA"/data/users/*/db.conf; then
 		continue
 	fi
 
 	# Resolve a non-root grantee for this database; without one we cannot
 	# register a safe DBUSER, so the database is skipped.
 	esc_db=${db_name//\'/\'\'}
-	grantee=$($MYSQL_CMD -s -N -e "SELECT DISTINCT GRANTEE FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA='$esc_db';" 2>/dev/null | grep -vE "^'(root|mariadb\.sys|mysql\.sys|debian-sys-maint)'@" | head -n1)
+	grantee=$($MYSQL_CMD -s -N -e "SELECT DISTINCT GRANTEE FROM information_schema.SCHEMA_PRIVILEGES WHERE TABLE_SCHEMA='$esc_db';" 2> /dev/null | grep -vE "^'(root|mariadb\.sys|mysql\.sys|debian-sys-maint)'@" | head -n1)
 	db_user=$(printf '%s' "$grantee" | cut -d"'" -f2)
 	if [ -z "$db_user" ] || [ "$db_user" = "root" ]; then
 		continue
 	fi
 
 	# Get database size in MB
-	db_size=$($MYSQL_CMD -s -N -e "SELECT ROUND(SUM(data_length + index_length) / 1024 / 1024, 1) FROM information_schema.TABLES WHERE table_schema='$esc_db';" 2>/dev/null)
+	db_size=$($MYSQL_CMD -s -N -e "SELECT ROUND(SUM(data_length + index_length) / 1024 / 1024, 1) FROM information_schema.TABLES WHERE table_schema='$esc_db';" 2> /dev/null)
 	if [ -z "$db_size" ] || [ "$db_size" = "NULL" ]; then
 		db_size="1"
 	fi
@@ -119,7 +109,7 @@ for db_name in $db_list; do
 done
 
 # Update user counters
-$BIN/v-update-user-counters "$target_user" >/dev/null 2>&1 || true
+$BIN/v-update-user-counters "$target_user" > /dev/null 2>&1 || true
 
 echo "[+] Database Auto-Sync Complete: $discovered_count database(s) adopted (only ${target_user}_* with a matching grant)."
 exit 0

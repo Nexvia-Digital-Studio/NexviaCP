@@ -31,6 +31,8 @@ fi
 [ -f "$HESTIA/func/main.sh" ] && source "$HESTIA/func/main.sh"
 # shellcheck source=/usr/local/hestia/func/domain.sh
 source "$HESTIA/func/domain.sh"
+# shellcheck source=/usr/local/hestia/func/deploy-files.sh
+source "$HESTIA/func/deploy-files.sh"
 # load config file
 [ -f "$HESTIA/conf/hestia.conf" ] && source_conf "$HESTIA/conf/hestia.conf"
 
@@ -64,7 +66,7 @@ if [ -z "$repo_url" ]; then
 	# Check if base domain has git remote configured
 	base_docroot="$HOMEDIR/$user/web/$base_domain/public_html"
 	if [ -d "$base_docroot/.git" ]; then
-		repo_url=$(git -C "$base_docroot" config --get remote.origin.url 2> /dev/null)
+		repo_url=$(su - "$user" -s /bin/bash -c "git -C '$base_docroot' config --get remote.origin.url" 2> /dev/null)
 		repo_input=$(basename "$repo_url" .git 2> /dev/null)
 	fi
 fi
@@ -96,7 +98,9 @@ if ! $BIN/v-list-web-domain "$user" "$pr_domain" > /dev/null 2>&1; then
 fi
 
 docroot="$HOMEDIR/$user/web/$pr_domain/public_html"
-mkdir -p "$docroot"
+is_user_path_nosymlink "$docroot"
+user_exec mkdir -p -- "$docroot"
+check_result $? "document root could not be created :: $docroot" "$E_NOTEXIST"
 
 echo "[*] [PR-$pr_number] Step 2: Fetching Pull Request branch from GitHub..."
 
@@ -143,29 +147,39 @@ if [ "$clone_success" -ne 1 ]; then
 	check_result "$E_CONNECT" "Failed to clone PR branch for $repo_input (PR #$pr_number)"
 fi
 
+# The customer cannot enter the clone in root's temporary folder
+cd /
+
 # Backup existing .env if present
 env_backup="$tmp_dir/env_backup"
-[ -f "$docroot/.env" ] && cp "$docroot/.env" "$env_backup"
+# Read as the customer: their .env may be a link to a file only root can read
+user_exec test -f "$docroot/.env" && user_exec cat "$docroot/.env" > "$env_backup"
 
-# Copy cloned files to docroot
-rm -rf "$docroot"/* "$docroot"/.[!.]* 2> /dev/null || true
-cp -r "$tmp_clone"/* "$docroot"/ 2> /dev/null || true
-cp -r "$tmp_clone"/.[!.]* "$docroot"/ 2> /dev/null || true
+deploy_drop_outside_links "$tmp_clone"
 
 # Sanitize remote origin (strip any token)
-git -C "$docroot" remote set-url origin "$repo_url" 2> /dev/null || true
+git -C "$tmp_clone" remote set-url origin "$repo_url" 2> /dev/null || true
+
+# Copy cloned files to docroot
+deploy_replace_docroot "$tmp_clone" "$docroot"
+check_result $? "repository could not be copied to $docroot" "$E_DISK"
 
 echo "[*] [PR-$pr_number] Step 3: Setting up isolated .env configuration..."
 
-# Restore or initialize .env
+# Restore or initialize .env. It is completed in root's temporary folder and
+# written to the site when it is ready.
+env_work="$tmp_dir/env"
+base_env="$HOMEDIR/$user/web/$base_domain/public_html/.env"
 if [ -f "$env_backup" ]; then
-	mv "$env_backup" "$docroot/.env"
-elif [ -f "$HOMEDIR/$user/web/$base_domain/public_html/.env" ]; then
-	cp "$HOMEDIR/$user/web/$base_domain/public_html/.env" "$docroot/.env"
-elif [ -f "$docroot/.env.example" ]; then
-	cp "$docroot/.env.example" "$docroot/.env"
+	mv "$env_backup" "$env_work"
+elif user_exec test -f "$base_env"; then
+	user_exec cat -- "$base_env" > "$env_work"
+elif [ -f "$tmp_clone/.env.example" ]; then
+	cp "$tmp_clone/.env.example" "$env_work"
+elif [ -f "$tmp_clone/.env" ]; then
+	cp "$tmp_clone/.env" "$env_work"
 else
-	touch "$docroot/.env"
+	touch "$env_work"
 fi
 
 # NOTE: global vault secrets are deliberately NOT injected into PR preview
@@ -180,19 +194,14 @@ for env_entry in \
 	"APP_URL=https://$pr_domain" \
 	"APP_ENV=staging" \
 	"APP_DEBUG=true"; do
-	k=$(echo "$env_entry" | cut -d '=' -f 1)
-	if grep -q "^${k}=" "$docroot/.env" 2> /dev/null; then
-		sed -i "s|^${k}=.*|${env_entry}|g" "$docroot/.env"
-	else
-		echo "$env_entry" >> "$docroot/.env"
-	fi
+	deploy_set_env "$env_work" "${env_entry%%=*}" "${env_entry#*=}"
 done
 
 echo "[*] [PR-$pr_number] Step 4: Provisioning isolated staging database..."
 
 # Check for SQL database schemas
 sql_file=""
-for f in "$docroot/schema.sql" "$docroot/database.sql" "$docroot/db.sql" "$docroot/install.sql" "$docroot/build/schema.sql"; do
+for f in "$tmp_clone/schema.sql" "$tmp_clone/database.sql" "$tmp_clone/db.sql" "$tmp_clone/install.sql" "$tmp_clone/build/schema.sql"; do
 	if [ -f "$f" ]; then
 		sql_file="$f"
 		break
@@ -217,15 +226,11 @@ if [ -n "$sql_file" ]; then
 	echo "[*] Importing SQL schema into $full_db_name..."
 	# Keep the dedicated DB user's password in sync with this deployment
 	$BIN/v-change-database-password "$user" "$full_db_name" "$db_pass" > /dev/null 2>&1 || true
-	mysql_cnf=$(mktemp /tmp/nexvia_pr_sql.XXXXXX)
-	chmod 600 "$mysql_cnf"
-	printf '[client]\nuser=%s\npassword=%s\n' "$full_db_name" "$db_pass" > "$mysql_cnf"
-	if mariadb --defaults-extra-file="$mysql_cnf" "$full_db_name" < "$sql_file" 2> /dev/null; then
+	if deploy_import_sql "$full_db_name" "$db_pass" "$sql_file"; then
 		echo "[+] Schema imported as dedicated PR database user."
 	else
 		echo "[!] Schema import failed (continuing)"
 	fi
-	shred -u "$mysql_cnf" 2> /dev/null || rm -f "$mysql_cnf"
 fi
 
 # Inject DB credentials into isolated .env
@@ -238,16 +243,11 @@ for db_var in \
 	"DB_USERNAME=$full_db_name" \
 	"DB_PASS=$db_pass" \
 	"DB_PASSWORD=$db_pass"; do
-	k=$(echo "$db_var" | cut -d '=' -f 1)
-	if grep -q "^${k}=" "$docroot/.env" 2> /dev/null; then
-		sed -i "s|^${k}=.*|${db_var}|g" "$docroot/.env"
-	else
-		echo "$db_var" >> "$docroot/.env"
-	fi
+	deploy_set_env "$env_work" "${db_var%%=*}" "${db_var#*=}"
 done
 
-chmod 600 "$docroot/.env" 2> /dev/null || true
-chown -R "$user:$user" "$docroot"
+deploy_write_file "$docroot/.env" < "$env_work"
+check_result $? ".env could not be written :: $pr_domain" "$E_DISK"
 
 echo "[*] [PR-$pr_number] Step 5: Detecting application stack & building dependencies..."
 
@@ -301,7 +301,7 @@ case "$detected_type" in
 			echo "[*] Building React / SPA static bundle..."
 			su - "$user" -s /bin/bash -c "cd '$docroot' && npm install --ignore-scripts" 2> /dev/null || true
 			su - "$user" -s /bin/bash -c "cd '$docroot' && npm run build" 2> /dev/null || true
-			[ -d "$docroot/dist" ] && cp -rf "$docroot/dist"/* "$docroot"/ 2> /dev/null || true
+			[ -d "$docroot/dist" ] && user_exec bash -c 'cp -rf -- "$1"/dist/* "$1"/' bash "$docroot" 2> /dev/null || true
 		fi
 		;;
 	laravel)
@@ -337,11 +337,7 @@ EOF
 chmod 600 "$pr_meta_file" 2> /dev/null || true
 
 # Hardening permissions
-chown -R "$user:$user" "$docroot"
-find "$docroot" -type d -exec chmod 755 {} + 2> /dev/null || true
-find "$docroot" -type f -exec chmod 644 {} + 2> /dev/null || true
-[ -f "$docroot/.env" ] && chmod 600 "$docroot/.env"
-[ -d "$docroot/.git" ] && chmod -R 700 "$docroot/.git"
+deploy_harden_docroot "$docroot"
 
 # Apply Private PR Access Control Shield (Global Whitelist + Magic Token)
 $BIN/v-set-web-domain-pr-access "$user" "$pr_domain" "private" > /dev/null 2>&1 || true

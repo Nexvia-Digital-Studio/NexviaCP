@@ -47,6 +47,8 @@ FIELDS = ("REPO", "BRANCH", "APP_TYPE", "ROOT_DIR", "INSTALL_CMD", "BUILD_CMD", 
 PUBLIC_DIRS = ("public", "web", "webroot")
 KEEP_RELEASES = 3
 LOG_LIMIT = 2_000_000
+LOG_TAIL = 65536
+READ_LIMIT = 4 * 1024 * 1024
 BUILD_TIMEOUT = 900
 # Owned by the panel; a value in .env must not replace them.
 RESERVED_ENV = {"PORT", "HOST", "HOSTNAME", "ASPNETCORE_URLS", "PATH", "HOME", "USER", "LOGNAME", "SHELL"}
@@ -66,6 +68,29 @@ def run(cmd, **kw):
     kw.setdefault("stdout", subprocess.PIPE)
     kw.setdefault("stderr", subprocess.STDOUT)
     return subprocess.run(cmd, **kw)
+
+
+def copy_output(src, log, limit=None):
+    """Copy the output of a command to the log, at most LIMIT bytes plus the end.
+
+    The log belongs to root and a build runs for up to 15 minutes: without a limit
+    a customer's script could fill the server's disk. Returns the last bytes.
+    """
+    limit = limit or LOG_LIMIT
+    written, skipped, tail = 0, 0, b""
+    while chunk := src.read1(65536):
+        head = chunk[:max(limit - written, 0)]
+        log.write(head)
+        log.flush()
+        written += len(head)
+        skipped += len(chunk) - len(head)
+        tail = (tail + chunk)[-LOG_TAIL:]
+    if skipped:
+        end = tail[-skipped:]
+        if skipped > len(end):
+            log.write(b"\n[...]\n")
+        log.write(end)
+    return tail.decode("utf-8", "replace")
 
 
 def write_atomic(path, data, mode=0o600):
@@ -288,7 +313,7 @@ class Site:
         return res.stdout or ""
 
     def user_read(self, path):
-        res = self.as_user(["cat", "--", path], stderr=subprocess.DEVNULL)
+        res = self.as_user(["head", "-c", str(READ_LIMIT), "--", path], stderr=subprocess.DEVNULL)
         return res.stdout if res.returncode == 0 else ""
 
     def check_paths(self):
@@ -487,11 +512,10 @@ def healthy(port, host, timeout=60, alive=lambda: True):
         if not alive():
             return False, "uygulama başladıktan hemen sonra kapandı"
         try:
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-            conn.request("GET", "/", headers={"Host": host, "X-Forwarded-Proto": "https",
-                                              "User-Agent": "NexviaCP-HealthCheck"})
-            code = conn.getresponse().status
-            conn.close()
+            with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as conn:
+                conn.request("GET", "/", headers={"Host": host, "X-Forwarded-Proto": "https",
+                                                  "User-Agent": "NexviaCP-HealthCheck"})
+                code = conn.getresponse().status
             if code < 500:
                 return True, ""
             last = f"ana sayfa HTTP {code} döndü"
@@ -538,21 +562,23 @@ class Deploy:
             "PATH": self.path, "HOME": os.path.join(self.site.app, "home"), "LANG": "C.UTF-8", "CI": "1",
             "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0", "NEXT_TELEMETRY_DISABLED": "1"}))
         with open(self.site.log_path, "ab") as log:
-            res = subprocess.run([
+            proc = subprocess.Popen([
                 "systemd-run", "--quiet", "--wait", "--pipe", "--collect", f"--unit=nexvia-build-{self.site.id}",
                 f"--property=User={self.site.user}", f"--property=Group={self.site.user}",
                 f"--property=WorkingDirectory={cwd or self.work}", f"--property=EnvironmentFile={env_path}",
                 "--property=MemoryMax=2G", "--property=MemorySwapMax=0", "--property=CPUQuota=200%",
                 "--property=TasksMax=512", f"--property=RuntimeMaxSec={BUILD_TIMEOUT}",
                 "--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=ProtectSystem=full",
-                "--", "/bin/bash", "-c", command], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-        if res.returncode:
-            tail = read(self.site.log_path)[-6000:]
+                "--", "/bin/bash", "-c", command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT)
+            tail = copy_output(proc.stdout, log)[-6000:]
+        code = proc.wait()
+        if code:
             if re.search(r"ENOSPC|EDQUOT|[Dd]isk quota exceeded|No space left", tail):
                 error = "Disk kotası doldu"
-            elif re.search(r"heap out of memory|\bKilled\b", tail) or res.returncode == 137:
+            elif re.search(r"heap out of memory|\bKilled\b", tail) or code == 137:
                 error = "Derleme bellek sınırını (2 GB) aştı"
-            raise DeployError(f"{error} (çıkış kodu {res.returncode})")
+            raise DeployError(f"{error} (çıkış kodu {code})")
 
     # -- steps --
     def clone(self):
@@ -792,7 +818,10 @@ class Deploy:
                                "--exclude=*", src + "/", self.site.docroot + "/"], "Dosyalar yayına kopyalanamadı")
         self.site.as_user(["bash", "-c", '[ ! -f "$1/.env" ] || chmod 600 "$1/.env"', "_", self.site.docroot])
 
-    def publish_static(self, src):
+    def publish_static(self):
+        src = self.static_output()
+        # A rollback has no scan result: remember the folder that was found
+        self.output = os.path.relpath(src, os.path.realpath(self.work))
         self.stop_backends()
         self.sync(src, delete=True)
         # Without a 404 page of its own the site is treated as a single page app.
@@ -1013,7 +1042,7 @@ rm -rf -- "$src"; ln -s -- "$dst" "$src" """, "_", os.path.join(base or self.wor
             self.type = "static"  # Blazor WebAssembly runs in the browser
             self.site.set_status(type="static")
             self.conf["OUTPUT_DIR"] = ".nexvia-out/wwwroot"
-            return self.publish_static(self.static_output())
+            return self.publish_static()
         # The assembly may have another name than the project file.
         names = self.site.as_user(["find", f"{self.work}/.nexvia-out", "-maxdepth", "1", "-name",
                                    "*.runtimeconfig.json", "-printf", "%f\\n"]).stdout.split("\n")
@@ -1066,6 +1095,7 @@ rm -rf -- "$src"; ln -s -- "$dst" "$src" """, "_", os.path.join(base or self.wor
         trial = f"nexvia-try-{site.id}"
         trial_env = os.path.join(site.state, "trial.env")
         since = f"@{int(time.time())}"
+        port = trial_port = None
         try:
             with flock(PORT_LOCK):
                 port = site.web("APP_BACKEND_PORT")
@@ -1106,6 +1136,11 @@ rm -rf -- "$src"; ln -s -- "$dst" "$src" """, "_", os.path.join(base or self.wor
             site.set_vhost(template, port, static=self.static)
             time.sleep(2)  # let requests that nginx already sent to the trial finish
         finally:
+            # An error between the switch and the end must not leave the site on the
+            # port of the trial, which stops here.
+            if trial_port and site.web("APP_BACKEND_PORT") == str(trial_port):
+                with contextlib.suppress(DeployError):
+                    site.set_vhost(TEMPLATES[self.type], port, static=self.static)
             run(["systemctl", "stop", trial])
             with contextlib.suppress(OSError):
                 os.unlink(f"/run/systemd/system/{trial}.service")
@@ -1119,15 +1154,12 @@ rm -rf -- "$src"; ln -s -- "$dst" "$src" """, "_", os.path.join(base or self.wor
 
     def publish_docker(self):
         self.step("build", "Docker projesi derleniyor ve başlatılıyor")
-        with open(self.site.log_path, "a", encoding="utf-8") as log:
+        with open(self.site.log_path, "ab") as log:
             proc = subprocess.Popen([os.path.join(BIN, "v-deploy-web-domain-docker"), self.site.user,
-                                     self.site.domain, self.work, self.release], text=True, errors="replace",
+                                     self.site.domain, self.work, self.release],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            last = ""
-            for line in proc.stdout:
-                log.write(line)
-                log.flush()
-                last = line.strip() or last
+            lines = copy_output(proc.stdout, log).split("\n")
+        last = next((line.strip() for line in reversed(lines) if line.strip()), "")
         if proc.wait() or not re.match(r"^PORT=\d+$", last):
             raise DeployError(last.removeprefix("Error: ")[:300] or "Docker başlatılamadı")
         self.step("switch", "Canlıya alınıyor")
@@ -1156,7 +1188,7 @@ rm -rf -- "$src"; ln -s -- "$dst" "$src" """, "_", os.path.join(base or self.wor
             elif self.conf["BUILD_CMD"]:
                 self.step("build", "Proje derleniyor")
                 self.build(self.conf["BUILD_CMD"], error="Derleme başarısız oldu")
-            self.publish_static(self.static_output())
+            self.publish_static()
         elif self.type == "php":
             self.php_build()
             self.publish_php()
@@ -1166,7 +1198,7 @@ rm -rf -- "$src"; ln -s -- "$dst" "$src" """, "_", os.path.join(base or self.wor
                 self.type = "static"
                 site.set_status(type="static")
                 site.log("Sunucu kodu yok; statik site olarak yayınlanıyor")
-                self.publish_static(self.static_output())
+                self.publish_static()
         if self.type not in ("docker", "static", "php"):
             if self.type == "node":
                 self.persist()
@@ -1197,7 +1229,7 @@ def finish(site, dep):
         meta[dep.release] = {"commit": status["commit"], "message": status["message"], "type": dep.type,
                              "files": dep.files, "path": dep.path, "start": getattr(dep, "start", ""),
                              "root": dep.conf["ROOT_DIR"], "static": dep.static,
-                             "output": dep.conf["OUTPUT_DIR"]}
+                             "output": getattr(dep, "output", dep.conf["OUTPUT_DIR"])}
     for old in sorted(meta, reverse=True)[KEEP_RELEASES:]:
         if old != dep.release:
             del meta[old]
@@ -1319,7 +1351,7 @@ def cmd_rollback(site, release):
         if dep.type == "docker":
             dep.publish_docker()
         elif dep.type == "static":
-            dep.publish_static(dep.static_output())
+            dep.publish_static()
             remove_unit(site)
             dep.drop_docker()
         elif dep.type == "php":
@@ -1345,7 +1377,7 @@ def worker_running(site):
         return False
 
 
-def cmd_list(site, _format="json"):
+def site_info(site):
     status = site.status
     if status["state"] in ("queued", "building") and not worker_running(site) and not run(
             ["systemctl", "list-units", "--no-legend", "--plain", f"nexvia-deploy-{site.id}-*"]).stdout.strip():
@@ -1356,9 +1388,18 @@ def cmd_list(site, _format="json"):
     conf = site.conf
     releases = [{"release": r, "commit": v["commit"], "message": v["message"], "type": v["type"],
                  "live": r == status["live_release"]} for r, v in sorted(site.releases().items(), reverse=True)]
-    print(json.dumps({**conf, "DOMAIN": site.domain, "HAS_TOKEN": os.path.exists(os.path.join(site.state, "token")),
-                      "WEBHOOK_SECRET": site.web("GIT_DEPLOY_SECRET"), "status": status, "releases": releases},
-                     ensure_ascii=False, indent=1))
+    return {**conf, "DOMAIN": site.domain, "HAS_TOKEN": os.path.exists(os.path.join(site.state, "token")),
+            "WEBHOOK_SECRET": site.web("GIT_DEPLOY_SECRET"), "status": status, "releases": releases}
+
+
+def cmd_list(site, _format="json"):
+    print(json.dumps(site_info(site), ensure_ascii=False, indent=1))
+
+
+def cmd_list_all(user):
+    """Every web domain of USER at once, for the overview page."""
+    domains = re.findall(r"^DOMAIN='([^']+)'", read(os.path.join(HESTIA, "data/users", user, "web.conf")), re.M)
+    print(json.dumps({d: site_info(Site(user, d)) for d in domains}, ensure_ascii=False, indent=1))
 
 
 def cmd_log(site, lines="400"):
@@ -1454,8 +1495,10 @@ def cmd_webhook(domain, signature, delivery):
     if site.web("SUSPENDED") == "yes":
         return 0
     try:
+        if payload.startswith(b"payload="):  # GitHub's form-encoded content type
+            payload = urllib.parse.parse_qs(payload.decode())["payload"][0]
         data = json.loads(payload)
-    except ValueError:
+    except (ValueError, KeyError):
         return 1
     if data.get("ref") != f"refs/heads/{site.conf['BRANCH']}" or data.get("deleted"):
         return 0  # ping, tag or another branch
@@ -1533,6 +1576,9 @@ def main():
             sys.exit(cmd_webhook(*args))
         if command == "dns-state":  # for v-process-auto-le-queue
             print(dns_state(args[0])[0])
+            return
+        if command == "list-all":
+            cmd_list_all(args[0])
             return
         site = Site(args[0], args[1])
         {"save": cmd_save, "schedule": cmd_schedule, "deploy": cmd_deploy, "rollback": cmd_rollback,

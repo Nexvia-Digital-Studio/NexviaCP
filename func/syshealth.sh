@@ -695,8 +695,8 @@ function syshealth_repair_system_cronjobs() {
 	echo "$min $hour * * * sudo /usr/local/hestia/bin/v-update-letsencrypt-ssl" >> /var/spool/cron/crontabs/hestiaweb
 	echo "41 4 * * * sudo /usr/local/hestia/bin/v-update-sys-hestia-all" >> /var/spool/cron/crontabs/hestiaweb
 
-	# Install NexviaCP healing system cron
-	if [ -d "/etc/cron.d" ]; then
+	# Install NexviaCP healing system cron (nexvia-autopilot already includes it)
+	if [ -d "/etc/cron.d" ] && [ ! -f "/etc/cron.d/nexvia-autopilot" ]; then
 		cat << 'EOHN' > /etc/cron.d/nexvia-healing
 # NexviaCP AI Ops & Self-Healing Engine (runs every 5 minutes)
 SHELL=/bin/bash

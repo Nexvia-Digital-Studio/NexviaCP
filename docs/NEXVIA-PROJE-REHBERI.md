@@ -16,14 +16,14 @@ bulunmaması gerekenler, otomasyonların (veritabanı, `.env`, port, domain, sna
 NexviaCP'de bir projeyi yayına almanın **iki kanalı** vardır. Repoyu hazırlamadan önce
 hangi kanalı kullanacağınıza karar verin, çünkü klasör yapısı kuralları buna göre değişir.
 
-| | **Kanal 1: Git Deploy** (tek süreçli uygulamalar) | **Kanal 2: Docker Compose App** (çoklu servisli) |
-|---|---|---|
-| **Komut** | `v-deploy-github-repo` / paneldeki "GitHub'dan Site Kur" modalı | `v-add-docker-app` / panelde `/add/docker/` |
-| **Ne çalışır** | Kod, sunucuda doğal olarak çalışır: PHP→php-fpm, Node→systemd süreci, .NET→Kestrel, React→statik dosya | Compose dosyasının başlattığı HER şey: birden çok container, istediğiniz dil/sürüm |
-| **Dil desteği** | PHP, Laravel, React/Vite (statik), Node.js, .NET (Python vb. yok) | Sınırsız — image olan her şey (Go, Java, Python, Redis, Kafka...) |
-| **Veritabanı** | Şema görürse MySQL'i kendisi açar (`schema.sql` kuralı) | Compose içindeki kendi DB'niz (Postgres, MySQL, Mongo...) |
-| **Ne zaman** | Tek parça site/API, standart yığın, hızlı kurulum | Çok servisli sistem, özel runtime sürümü, legacy uygulama, DB+API+UI birlikte |
-| **Domain** | Kurulum anında verilir, LE sertifikası panelden tek tık | Servis bazlı: `v-add-docker-app-domain APP DOMAIN SERVICE` |
+|                 | **Kanal 1: Git Deploy** (tek süreçli uygulamalar)                                                      | **Kanal 2: Docker Compose App** (çoklu servisli)                                   |
+| --------------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| **Komut**       | `v-deploy-github-repo` / paneldeki "GitHub'dan Site Kur" modalı                                        | `v-add-docker-app` / panelde `/add/docker/`                                        |
+| **Ne çalışır**  | Kod, sunucuda doğal olarak çalışır: PHP→php-fpm, Node→systemd süreci, .NET→Kestrel, React→statik dosya | Compose dosyasının başlattığı HER şey: birden çok container, istediğiniz dil/sürüm |
+| **Dil desteği** | PHP, Laravel, React/Vite (statik), Node.js, .NET (Python vb. yok)                                      | Sınırsız — image olan her şey (Go, Java, Python, Redis, Kafka...)                  |
+| **Veritabanı**  | Şema görürse MySQL'i kendisi açar (`schema.sql` kuralı)                                                | Compose içindeki kendi DB'niz (Postgres, MySQL, Mongo...)                          |
+| **Ne zaman**    | Tek parça site/API, standart yığın, hızlı kurulum                                                      | Çok servisli sistem, özel runtime sürümü, legacy uygulama, DB+API+UI birlikte      |
+| **Domain**      | Kurulum anında verilir, LE sertifikası panelden tek tık                                                | Servis bazlı: `v-add-docker-app-domain APP DOMAIN SERVICE`                         |
 
 **Pratik kural:** Tek bir süreciniz varsa (bir PHP sitesi, bir Node API'si, bir React SPA)
 Kanal 1'i kullanın — sıfır yapılandırmayla kurulur. İki veya daha fazla **ayrı süreç**
@@ -70,7 +70,7 @@ Bu bölüm PHP/Node/.NET/React/Docker fark etmeksizin her repo için geçerlidir
 
 ### 1.1 Repoda BULUNMASI GEREKENLER (altın checklist)
 
-```
+```text
 proje/
 ├── README.md              # ne olduğu, nasıl kurulduğu, giriş noktası
 ├── .gitignore             # üretilen/gerçek dosyalar dışarıda kalsın
@@ -97,17 +97,17 @@ proje/
 Bunların her biri canlıda yaşanmış sorunlara dayanır; maddeler niye tehlikeli olduğunu
 da açıklar:
 
-| ❌ Dosya/Dizin | Neden olmamalı |
-|---|---|
-| **Gerçek `.env`** (değerli hali) | Şifreler, API anahtarları GitHub'a sızar. Sadece `.env.example` girsin. Panel kurulumda `.env`'i kendisi oluşturur/yönetir; deploy güncellemeleri mevcut `.env`'i **asla ezmez**. |
-| **`vendor/`, `node_modules/`** | Kurulum bunları sunucuda kendisi üretir (`composer install`, `npm install`). Commit'lenmiş hâli depoyu şişirir, platform farkları yüzünden çalışmaz, güncelleme pull'larını yavaşlatır. |
-| **`dist/`, `build/` çıktıları** (React/Vite) | Deploy sırasında sunucuda `npm run build` çalıştırılır. Commit'lenen eski `dist`, sunucudaki derlemeden farklı bir site yayınlarsa saatlerce arıza ararsınız. |
-| **`bin/`, `obj/`** (.NET) | `dotnet publish` çıktısı zaten sunucuda üretilir; sürüm uyumsuz artifact'ler 502 döndürür. |
+| ❌ Dosya/Dizin                                                                   | Neden olmamalı                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Gerçek `.env`** (değerli hali)                                                 | Şifreler, API anahtarları GitHub'a sızar. Sadece `.env.example` girsin. Panel kurulumda `.env`'i kendisi oluşturur/yönetir; deploy güncellemeleri mevcut `.env`'i **asla ezmez**.                                                                                                                                 |
+| **`vendor/`, `node_modules/`**                                                   | Kurulum bunları sunucuda kendisi üretir (`composer install`, `npm install`). Commit'lenmiş hâli depoyu şişirir, platform farkları yüzünden çalışmaz, güncelleme pull'larını yavaşlatır.                                                                                                                           |
+| **`dist/`, `build/` çıktıları** (React/Vite)                                     | Deploy sırasında sunucuda `npm run build` çalıştırılır. Commit'lenen eski `dist`, sunucudaki derlemeden farklı bir site yayınlarsa saatlerce arıza ararsınız.                                                                                                                                                     |
+| **`bin/`, `obj/`** (.NET)                                                        | `dotnet publish` çıktısı zaten sunucuda üretilir; sürüm uyumsuz artifact'ler 502 döndürür.                                                                                                                                                                                                                        |
 | **`*.sql` dökümleri / yedekler** (`backup_2024.sql`, `yedek/`, `*.bak`, `*.old`) | Bir kere gerçek hayatta yaşandı: kökteki `database.sql` tarayıcıdan indirilebildi. Nginx `.(sql\|bak\|old\|log\|ini\|env\|sqlite\|db)$` uzantılarını artık **403/404** ile kapatıyor ama dosya repoda olduğu sürece risk ve şişkinlik devam eder. Yedekler panel Yedekleme özelliğine ya da object storage'a ait. |
-| **IDE/OS dosyaları** (`.idea/`, `.vscode/` (shared config hariç), `.DS_Store`) | Gürültü; `.gitignore`'a ekleyin. |
-| **Büyük binary/medya** (>10-50 MB) | Clone her deploy'da tekrarlanır (`--depth 1` olsa bile). Büyük dosyalar Git LFS ya da CDN/object storage'da durmalı. |
-| **Deploy anahtarları, `.pem`, `id_rsa`, `serviceAccount.json`** | Secret yönetimi repoya değil panele (Domain → Çevre Değişkenleri / Global Vault) ait. |
-| **Boş/deneysel dallarda bırakılmış kritik düzeltmeler** | Deploy belirtilen daldan yapılır; "çalışıyor ama hangi dalda?" belirsizliği olmasın. |
+| **IDE/OS dosyaları** (`.idea/`, `.vscode/` (shared config hariç), `.DS_Store`)   | Gürültü; `.gitignore`'a ekleyin.                                                                                                                                                                                                                                                                                  |
+| **Büyük binary/medya** (>10-50 MB)                                               | Clone her deploy'da tekrarlanır (`--depth 1` olsa bile). Büyük dosyalar Git LFS ya da CDN/object storage'da durmalı.                                                                                                                                                                                              |
+| **Deploy anahtarları, `.pem`, `id_rsa`, `serviceAccount.json`**                  | Secret yönetimi repoya değil panele (Domain → Çevre Değişkenleri / Global Vault) ait.                                                                                                                                                                                                                             |
+| **Boş/deneysel dallarda bırakılmış kritik düzeltmeler**                          | Deploy belirtilen daldan yapılır; "çalışıyor ama hangi dalda?" belirsizliği olmasın.                                                                                                                                                                                                                              |
 
 **Ek güvenlik notu:** Kurulum sonrası panel dosya izinlerini otomatik sertleştirir —
 dizinler `755`, dosyalar `644`, `.env` `600`, `.git/` `700`. Yani `.git` klasörü web'den
@@ -137,7 +137,7 @@ kurulum ortamı sizin bilgisayarınız değil.
 
 DB kullanan bir proje için yapmanız gereken tek şey şemayı doğru yere koymak:
 
-```
+```text
 proje/
 ├── schema.sql        ← kök (önerilen)
 │   veya build/schema.sql
@@ -213,7 +213,7 @@ tek komutla `previous`'a dönmek. Bu döngü hızlandığında "canlıya çıkma
 
 ### 2.2 Önerilen klasör yapısı — sade PHP
 
-```
+```text
 proje/
 ├── index.php               # TEK giriş noktası; tüm istekler buraya akmalı
 ├── src/  veya  app/        # sınıflar, iş mantığı
@@ -226,7 +226,7 @@ proje/
 
 ### 2.3 Önerilen klasör yapısı — Laravel
 
-```
+```text
 proje/
 ├── artisan
 ├── public/                 # Laravel'in gerçek web kökü
@@ -245,11 +245,13 @@ proje/
 >
 > **A (önerilen, dokunmasız):** Reponun köküne, `/public`'ı kökten sunan küçük bir
 > yönlendirici `index.php` koyun:
+>
 > ```php
 > <?php // kök index.php — tüm istekleri Laravel'e aktarır
-> $_SERVER['SCRIPT_NAME'] = '/index.php';
-> require __DIR__ . '/public/index.php';
+> $_SERVER["SCRIPT_NAME"] = "/index.php";
+> require __DIR__ . "/public/index.php";
 > ```
+>
 > **B:** Sunucu tarafında docroot'u `public/`'a çevirmek için panelden destek isteyin
 > ( elle nginx conf güncellemesi gerekir; A her zaman yeterlidir).
 
@@ -276,7 +278,7 @@ proje/
 
 ### 3.2 Önerilen klasör yapısı
 
-```
+```text
 proje/
 ├── package.json            # "build": "vite build" (ya da react-scripts build)
 ├── package-lock.json       # commit'te olsun (node_modules DEĞİL)
@@ -303,7 +305,7 @@ girer, route'u kendisi çözer):
 
 ```php
 <?php // SPA fallback — derin linkleri React Router'a bırakır
-readfile(__DIR__ . '/index.html');
+readfile(__DIR__ . "/index.html");
 ```
 
 Bu dosya `dist/`'e girmeli (Vite'ta `public/index.php` koyarsanız build çıktısına kopyalanır).
@@ -340,7 +342,7 @@ farklı bir port verdiğinde nginx boş adrese proxy yapar → **502 Bad Gateway
 Doğrusu:
 
 ```js
-const port = process.env.PORT || 3000;   // PORT sistemden gelir
+const port = process.env.PORT || 3000; // PORT sistemden gelir
 app.listen(port, () => console.log(`:${port} dinleniyor`));
 ```
 
@@ -348,7 +350,7 @@ app.listen(port, () => console.log(`:${port} dinleniyor`));
 
 ### 4.3 Önerilen klasör yapısı
 
-```
+```text
 proje/
 ├── server.js               # giriş (ya da app.js / index.js)
 ├── src/  veya  routes/     # iş mantığı
@@ -363,8 +365,8 @@ proje/
 
 ```json
 {
-  "scripts": { "start": "node server.js" },
-  "engines": { "node": ">=20" }
+	"scripts": { "start": "node server.js" },
+	"engines": { "node": ">=20" }
 }
 ```
 
@@ -392,8 +394,8 @@ proje/
 ### 5.1 Kurulum sırasında ne olur?
 
 1. Kökte `*.csproj` veya `*.sln` varsa .NET olarak algılanır; `dotnet publish -c Release
-   -o publish` ile derlenir.
-2. Çıktıdaki **ilk "kendi" DLL'iniz** bulunur (Microsoft.*/System.* hariç) ve
+-o publish` ile derlenir.
+2. Çıktıdaki **ilk "kendi" DLL'iniz** bulunur (Microsoft._/System._ hariç) ve
    `dotnet publish/Uygulama.dll` komutuyla izole systemd servisi olarak başlatılır.
 3. nginx önünde `dotnet` şablonu (Kestrel proxy) bağlanır. Sürece:
    - `ASPNETCORE_URLS=http://127.0.0.1:<otomatik-port>` verilir — Kestrel bunu
@@ -402,7 +404,7 @@ proje/
 
 ### 5.2 Önerilen klasör yapısı
 
-```
+```text
 proje/
 ├── Uygulama.csproj          # TEK proje kökte = en sorunsuz algılama
 ├── Program.cs
@@ -448,7 +450,7 @@ dili/teknojiyi serbestçe seçersiniz (Go, Java, Python, Redis, MinIO...).
 
 ### 6.1 Nasıl çalışır? (kurulumdan yayına akış)
 
-```
+```text
 GitHub repo (docker-compose.yml)
         │   v-add-docker-app uygulama REPO [DAL] [COMPOSE_FILE] [FORCE] [DEPLOY_CMD]
         ▼
@@ -472,7 +474,7 @@ Deploy arka planda, kilitli (aynı anda tek deploy) ve durum makinelidir:
 
 ### 6.2 Repo yapısı: compose kökte, her şey net
 
-```
+```text
 proje/
 ├── docker-compose.yml      # KÖKTE (başka yerdeyse kurulumda COMPOSE_FILE argümanı verin)
 ├── .env.example            # compose değişkenlerinin şablonu (değer yok, anahtar var)
@@ -492,12 +494,12 @@ proje/
 services:
   api:
     build: ./api
-    restart: unless-stopped          # sunucu yeniden başladığında kendi kendine döner
-    env_file: .env                   # panelden yönetilen .env'i servis alır
-    ports: ["8080:8080"]             # publish ŞART (bkz. kural 6) — dışa açılmaz!
+    restart: unless-stopped # sunucu yeniden başladığında kendi kendine döner
+    env_file: .env # panelden yönetilen .env'i servis alır
+    ports: ["8080:8080"] # publish ŞART (bkz. kural 6) — dışa açılmaz!
     depends_on:
       db:
-        condition: service_healthy  # DB hazır olmadan API başlamasın
+        condition: service_healthy # DB hazır olmadan API başlamasın
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
       interval: 30s
@@ -510,14 +512,14 @@ services:
     ports: ["8081:80"]
 
   db:
-    image: postgres:16.4            # etiketi SABİTLEYİN, latest DEĞİL
+    image: postgres:16.4 # etiketi SABİTLEYİN, latest DEĞİL
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}   # değerler .env'de, repo'da değil!
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD} # değerler .env'de, repo'da değil!
     volumes:
-      - dbdata:/var/lib/postgresql/data          # veri named volume'da yaşar
+      - dbdata:/var/lib/postgresql/data # veri named volume'da yaşar
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
       interval: 10s
@@ -558,15 +560,15 @@ portlarını 127.0.0.1'e bağlayan bir override dosyası** üretir. Bunun anlam�
 
 Port davranışları tablosu:
 
-| Durum | Davranış |
-|---|---|
-| Port zaten `127.0.0.1`'e bağlı ve boşta değil (sizinki çalışıyor) | **Aynı numara korunur** (örn. `127.0.0.1:5002:5000` yerinde kalır) |
-| Port 0.0.0.0'a ya da başka adrese bağlı | Override ile 127.0.0.1'e çevrilir; numara korunur |
-| Port serbest | Paylaşılan uygulama aralığından (**9100–9999**) çakışmasız atama |
-| Güncelleme deploy'ı | (servis, container-portu) → host-portu eşlemesi **kararlı tutulur**; her seferinde yeni port şaşmaz |
+| Durum                                                             | Davranış                                                                                            |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Port zaten `127.0.0.1`'e bağlı ve boşta değil (sizinki çalışıyor) | **Aynı numara korunur** (örn. `127.0.0.1:5002:5000` yerinde kalır)                                  |
+| Port 0.0.0.0'a ya da başka adrese bağlı                           | Override ile 127.0.0.1'e çevrilir; numara korunur                                                   |
+| Port serbest                                                      | Paylaşılan uygulama aralığından (**9100–9999**) çakışmasız atama                                    |
+| Güncelleme deploy'ı                                               | (servis, container-portu) → host-portu eşlemesi **kararlı tutulur**; her seferinde yeni port şaşmaz |
 
 **Preflight (ön denetim) reddi:** compose dosyanızda şu tehlikeli desenlerden biri varsa
-kurulum ** reddedilir** ve ancak `FORCE=yes` ile geçersiz kılınabilir:
+kurulum **reddedilir** ve ancak `FORCE=yes` ile geçersiz kılınabilir:
 
 - `privileged: true` (container'a root yetkileri)
 - Docker socket bağlama (`/var/run/docker.sock`) — container host'u ele geçirebilir
@@ -586,15 +588,15 @@ hiçbiri gerekmez.
 
 ### 6.5 İmaj kaynakları
 
-| Kaynak | Davranış |
-|---|---|
-| **Build** (`build:`) | Sunucuda derlenir (`up -d --build`). En basit yol — Dockerfile'ınız düzgünse hiç registry uğraşı yok. |
-| **Docker Hub / public registry** | Doğrudan çekilir. |
-| **GHCR private image** | Panelin GitHub token'ı ile otomatik login yapılır. **Token'da `packages:read` yetkisi olmalı**; "401/denied" alırsanız eksik olan budur. |
+| Kaynak                           | Davranış                                                                                                                                 |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| **Build** (`build:`)             | Sunucuda derlenir (`up -d --build`). En basit yol — Dockerfile'ınız düzgünse hiç registry uğraşı yok.                                    |
+| **Docker Hub / public registry** | Doğrudan çekilir.                                                                                                                        |
+| **GHCR private image**           | Panelin GitHub token'ı ile otomatik login yapılır. **Token'da `packages:read` yetkisi olmalı**; "401/denied" alırsanız eksik olan budur. |
 
 ### 6.6 Servisleri domain ile yayınlama
 
-```
+```text
 v-add-docker-app-domain uygulama DOMAIN SERVIS[:CONTAINER_PORT] [KULLANICI]
 v-add-docker-app-domain mercan api.mercan.com api          # api servisinin EXPOSE/port'u
 v-add-docker-app-domain mercan panel.mercan.com web:8080    # farklı konteyner portu belirtilebilir
@@ -628,17 +630,17 @@ v-add-docker-app-domain mercan panel.mercan.com web:8080    # farklı konteyner 
 ### 6.8 Yaşam döngüsü komutları ve panel
 
 ```bash
-v-add-docker-app      uygulama REPO [DAL] [COMPOSE_FILE] [FORCE] [DEPLOY_CMD]  # kur
-v-list-docker-apps                                                      # liste (panel: /list/docker/)
-v-list-docker-app      uygulama [json]                                   # durum/servisler (panel: detay sayfası)
-v-update-docker-app    uygulama                                          # git pull + yeniden up (panel/API ile de)
-v-restart-docker-app   uygulama                                          # restart
-v-suspend-docker-app   uygulama                                          # durdur (fatura cezası/bakım)
+v-add-docker-app uygulama REPO [DAL] [COMPOSE_FILE] [FORCE] [DEPLOY_CMD] # kur
+v-list-docker-apps                                                       # liste (panel: /list/docker/)
+v-list-docker-app uygulama [json]                                        # durum/servisler (panel: detay sayfası)
+v-update-docker-app uygulama                                             # git pull + yeniden up (panel/API ile de)
+v-restart-docker-app uygulama                                            # restart
+v-suspend-docker-app uygulama                                            # durdur (fatura cezası/bakım)
 v-unsuspend-docker-app uygulama                                          # geri aç
 v-list-docker-app-logs uygulama [SERVIS]                                 # loglar (panelde canlı izlenir)
-v-list-docker-app-env  uygulama                                          # .env oku
-v-save-docker-app-env  uygulama 'KEY=deger KEY2=deger2'                  # .env yaz + redeploy
-v-delete-docker-app    uygulama                                          # SİLER — volume'lar dahil!
+v-list-docker-app-env uygulama                                           # .env oku
+v-save-docker-app-env uygulama 'KEY=deger KEY2=deger2'                   # .env yaz + redeploy
+v-delete-docker-app uygulama                                             # SİLER — volume'lar dahil!
 v-add-docker-app-domain uygulama DOMAIN SERVIS[:PORT] [KULLANICI]        # domain + LE
 v-delete-docker-app-domain uygulama DOMAIN
 ```
@@ -667,19 +669,19 @@ Bir deploy bozulursa ilk bakılacak yer `deploy.log` (compose'un ham çıktısı
 
 ## 🧰 7. Panelde İşinizi Kolaylaştıran Diğer Araçlar (özet)
 
-| Araç | Ne yapar |
-|---|---|
-| **GitHub'dan Site Kur modalı** | Organizasyon repoları listelenir; son seçenekle **herhangi bir açık kaynak GitHub reposunun linki** girilerek (`github.com/x/y`, `/tree/dal` destekli) kurulur. Token yoksa bile public repo kurulur. |
-| **🔄 GitHub'dan Güncelle** | Satır butonu: pull + bağımlılık + derleme akışını tekrar yürütür. |
-| **Webhook otomatiği** | Push → site kendini günceller (HMAC doğrulamalı alıcı). |
-| **PR Önizleme (🧪)** | Her PR'a geçici korumalı alt domain. |
-| **Snapshot + Rollback** | Her deploy öncesi arşiv (5 sürüm); `previous`'a tek komut dönüş. |
-| **Otomatik MySQL** | `schema.sql` görünce DB+user+import+`.env` zinciri. |
-| **Talep skoru motoru** | Trafiğe göre PHP bellek/CPU sınırlarını 5 dakikada bir kendisi ayarlar — boş site şişirmez, yoğun siteyi büyütür. |
-| **WAF + fail2ban** | Domain bazlı WAF (Enterprise Threat Shield) + 7 fail2ban jail hazır. |
-| **phpMyAdmin SSO** | DB sekmesinden tek tık şifresiz yönetim. |
-| **LE + Cloudflare API** | Domain ekleme/sertifika/DNS tamamen panelden. |
-| **🧪 Demo Siteler** | Panelden **Demo Siteler** sayfası: bir GitHub reposunu saniyeler içinde `https://panel.nexviastudio.com/<ad>-<rastgele16>/` adresinde gizli DEMO olarak yayınlar (düz HTML + PHP **ve derlemeli projeler**: Astro/Vite/Next export için sunucuda `npm run build` çalışır — `--build`/`--dist`, detay 7.1). URL rastgele olduğu için bilmeyen bulamaz; repoya push atınca demo otomatik güncellenir (yeniden derleme dahil). **`--db` ile demoya özel MariaDB veritabanı** açılır (admin panelli/bloglu siteler tam çalışır), **`--install`** komutuyla şema/seed yüklenir. CLI: `v-add-demo-site kullanıcı repo [dal] [ad] [altklasör] [--db[=ÖNEK]] [--install=KOMUT] [--build=KOMUT] [--dist=DIZIN]`, `v-list-demo-sites`, `v-update-demo-site`, `v-delete-demo-site`. **Demo repolarında bağlantılar/assetler göreli yol olmalı** (`css/x.css` ✔, `/css/x.css` ✘ — kök dizin sanıp panel alan adına düşer) ve kökte `index.html`/`index.php` bulunmalı; site repo içindeki bir klasördeyse alt klasör parametresini kullanın. PHP, izole `nexviademo` kullanıcılı ayrı php-fpm havuzunda `open_basedir` hapsinde çalışır. |
+| Araç                           | Ne yapar                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **GitHub'dan Site Kur modalı** | Organizasyon repoları listelenir; son seçenekle **herhangi bir açık kaynak GitHub reposunun linki** girilerek (`github.com/x/y`, `/tree/dal` destekli) kurulur. Token yoksa bile public repo kurulur.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| **🔄 GitHub'dan Güncelle**     | Satır butonu: pull + bağımlılık + derleme akışını tekrar yürütür.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| **Webhook otomatiği**          | Push → site kendini günceller (HMAC doğrulamalı alıcı).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| **PR Önizleme (🧪)**           | Her PR'a geçici korumalı alt domain.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| **Snapshot + Rollback**        | Her deploy öncesi arşiv (5 sürüm); `previous`'a tek komut dönüş.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| **Otomatik MySQL**             | `schema.sql` görünce DB+user+import+`.env` zinciri.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| **Talep skoru motoru**         | Trafiğe göre PHP bellek/CPU sınırlarını 5 dakikada bir kendisi ayarlar — boş site şişirmez, yoğun siteyi büyütür.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| **WAF + fail2ban**             | Domain bazlı WAF (Enterprise Threat Shield) + 7 fail2ban jail hazır.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| **phpMyAdmin SSO**             | DB sekmesinden tek tık şifresiz yönetim.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| **LE + Cloudflare API**        | Domain ekleme/sertifika/DNS tamamen panelden.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| **🧪 Demo Siteler**            | Panelden **Demo Siteler** sayfası: bir GitHub reposunu saniyeler içinde `https://panel.nexviastudio.com/<ad>-<rastgele16>/` adresinde gizli DEMO olarak yayınlar (düz HTML + PHP **ve derlemeli projeler**: Astro/Vite/Next export için sunucuda `npm run build` çalışır — `--build`/`--dist`, detay 7.1). URL rastgele olduğu için bilmeyen bulamaz; repoya push atınca demo otomatik güncellenir (yeniden derleme dahil). **`--db` ile demoya özel MariaDB veritabanı** açılır (admin panelli/bloglu siteler tam çalışır), **`--install`** komutuyla şema/seed yüklenir. CLI: `v-add-demo-site kullanıcı repo [dal] [ad] [altklasör] [--db[=ÖNEK]] [--install=KOMUT] [--build=KOMUT] [--dist=DIZIN]`, `v-list-demo-sites`, `v-update-demo-site`, `v-delete-demo-site`. **Demo repolarında bağlantılar/assetler göreli yol olmalı** (`css/x.css` ✔, `/css/x.css` ✘ — kök dizin sanıp panel alan adına düşer) ve kökte `index.html`/`index.php` bulunmalı; site repo içindeki bir klasördeyse alt klasör parametresini kullanın. PHP, izole `nexviademo` kullanıcılı ayrı php-fpm havuzunda `open_basedir` hapsinde çalışır. |
 
 ### 🧪 7.1 Demo Siteler — Müşteri Demosunu 2 Dakikada Gizli URL'de Yayınlama
 
@@ -689,6 +691,7 @@ URL'yi bilen herkes demoya bakabilir; bilmeyen tahmin edemez (64 bit rastgelelik
 motorlarına `noindex` başlığı).
 
 **Panelden yayınlama (önerilen yol):**
+
 1. Üst bardaki **🧪 Demo Siteler** menüsü → **Yeni Demo Yayınla**
 2. Adminler organizasyon repo listesinden seçer; herkes **herhangi bir GitHub linki**
    yapıştırabilir (`/tree/dal` linki dalı da otomatik seçer). Özel (private) org repoları da
@@ -740,7 +743,7 @@ v-add-demo-site admin Nexvia-Digital-Studio/Nexvia-Urbana main urbana "" --db=UR
 
 # admin hesabı da açılacaksa elle argümlı kurulum verin:
 v-add-demo-site admin Nexvia-Digital-Studio/Nexvia-Urbana main urbana "" \
-  --db=URBANA --install="php bin/install.php && php bin/install.php admin Demo2026"
+	--db=URBANA --install="php bin/install.php && php bin/install.php admin Demo2026"
 ```
 
 **Derlemeli demolar (Astro / Vite / Next export / Hugo):**
@@ -750,7 +753,7 @@ CLI'de `--build=KOMUT --dist=DIZIN`):
 
 ```bash
 v-add-demo-site admin Nexvia-Digital-Studio/gokhan-menajerlik main gokhan-menajerlik "" \
-  --build="npm ci && npm run build" --dist=dist
+	--build="npm ci && npm run build" --dist=dist
 ```
 
 - Derleme komutu repo kökünde, **ilk kurulumda ve her güncellemede** çalışır;
@@ -776,14 +779,14 @@ v-add-demo-site admin Nexvia-Digital-Studio/gokhan-menajerlik main gokhan-menaje
 
 **Demo reposu nasıl hazırlanır (önemli — burada yazanlar şart):**
 
-| Kural | Doğru | Yanlış | Sebep |
-|---|---|---|---|
-| Yollar göreli olmalı | `css/main.css`, `./sayfa2.html`, `../img/x.png` | `/css/main.css`, `https://panel.../...` | Demo bir **alt dizinde** yaşar (`/onlymutfak-a1b2…/`); mutlak yol panel köküne düşer, asset 404 verir |
-| Giriş dosyası kökte | `index.html` veya `index.php` repoda kökte | sadece `home.html` | nginx kök index arar; yoksa uyarı döner |
-| Site klasördeyse alt klasör belirt | panelde "Alt klasör" alanına `web`, `dist`… | repoyu yeniden düzenlemek | yayınlama o klasörden yapılır, repo el değmemiş kalır |
-| Derlemeli proje ise base'i kodla | Astro/Vite'ta `--base "$NEXVIA_DEMO_BASE"` + linkler BASE_URL önekli | base'siz derleme, kök-mutlak linkler | demo alt dizinde yaşar; base'siz derlemede tüm linkler panel köküne kaçar |
-| DB gerekiyorsa `--db` + env okuma | `getenv('DB_NAME')` ile bağlan; DB yoksa seed fallback | kodda gömülü DB adı/şifre; DB olmadan hiç açılmayan site | DB kimlik bilgileri demoya env olarak gelir; site `--db`'siz yayınlansa bile açılabilmeli |
-| Derlenmiş çıktı repodayse | `dist/` commit'liyse alt klasör=`dist` ile yayınlama | derleme adımını gereksiz kullanma | demo akışı dist repodayken derleme istemez; derlemek de her zaman mümkün |
+| Kural                              | Doğru                                                                | Yanlış                                                   | Sebep                                                                                                 |
+| ---------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Yollar göreli olmalı               | `css/main.css`, `./sayfa2.html`, `../img/x.png`                      | `/css/main.css`, `https://panel.../...`                  | Demo bir **alt dizinde** yaşar (`/onlymutfak-a1b2…/`); mutlak yol panel köküne düşer, asset 404 verir |
+| Giriş dosyası kökte                | `index.html` veya `index.php` repoda kökte                           | sadece `home.html`                                       | nginx kök index arar; yoksa uyarı döner                                                               |
+| Site klasördeyse alt klasör belirt | panelde "Alt klasör" alanına `web`, `dist`…                          | repoyu yeniden düzenlemek                                | yayınlama o klasörden yapılır, repo el değmemiş kalır                                                 |
+| Derlemeli proje ise base'i kodla   | Astro/Vite'ta `--base "$NEXVIA_DEMO_BASE"` + linkler BASE_URL önekli | base'siz derleme, kök-mutlak linkler                     | demo alt dizinde yaşar; base'siz derlemede tüm linkler panel köküne kaçar                             |
+| DB gerekiyorsa `--db` + env okuma  | `getenv('DB_NAME')` ile bağlan; DB yoksa seed fallback               | kodda gömülü DB adı/şifre; DB olmadan hiç açılmayan site | DB kimlik bilgileri demoya env olarak gelir; site `--db`'siz yayınlansa bile açılabilmeli             |
+| Derlenmiş çıktı repodayse          | `dist/` commit'liyse alt klasör=`dist` ile yayınlama                 | derleme adımını gereksiz kullanma                        | demo akışı dist repodayken derleme istemez; derlemek de her zaman mümkün                              |
 
 PHP demolar için ek notlar: PHP 8.5'te izole bir havuzda çalışır (`nexviademo` kullanıcısı,
 `open_basedir` sadece demo ağacına açık) — oturum (session), cache yazma, `mail()` gibi düz
@@ -818,31 +821,32 @@ sitesi) bu akışla yayınlanır — `--build="npm ci && npm run build" --dist=d
 
 ## 🚑 8. Sık Karşılaşılan Sorunlar — Teşhis ve Çözüm
 
-| Belirti | Sebep | Çözüm |
-|---|---|---|
-| **502 Bad Gateway** (Node/.NET) | App, verilen `PORT`/`ASPNETCORE_URLS` portunu dinlemiyor; sabit port dinliyor | `process.env.PORT` / UseUrls kaldırma (4.2, 5.3) |
-| Laravel ana sayfa 404/boş | Docroot repo kökü, giriş `public/` altında | Kök `index.php` yönlendiricisi (2.3) |
-| SPA'da derin link 404 | Sunucu rota dosyasını bilmiyor | `public/index.php` fallback shim (3.3b) |
-| SPA'da `.env` değişikliği etkisiz | Değişkenler build-time'a gömülü | Repoda değiştir + "GitHub'dan Güncelle" (3.3a) |
-| DB bağlantı hatası kuruluptan sonra | Şema yok / `.env` eski | `schema.sql` ekle ya da panelden DB açıp `.env`'e yaz (1.4) |
-| İki repo aynı DB'ye düştü | 12 karakterlik DB adı kırpması benzeşmiş | Repo adlarını ayırt edici adlandır; panelden DB adını elle düzelt |
-| GHCR image 401/denied | Token'da `packages:read` yok | Token yetkilerine ekle (6.5) |
-| Docker app "rejected" | privileged / docker.sock / host network | Kaldır ya da FORCE=yes + gerekçe (6.3) |
-| Domain açıldı ama sertifika yok (NPM altında) | 80/443 loopback'e çekilmiş, http-01 çalışmıyor | NPM yerine servis→domain eşlemesi (6.6) |
-| Deploy uzun sürüyor / başlamıyor gibi | Build ağır; durum `deploying` | `deploy.log` izle; panelde durum `failed` ise çıktının son satırları sebep gösterir |
-| Demo açılıyor ama CSS/JS/resim yok | Asset yolları **mutlak** (`/css/…`) — demo alt dizinde yaşar | Repoda yolları **göreli** yap (`css/…`, `./x`, `../x`) → push/Güncelle (7.1) |
-| Derlemeli demo açılıyor ama linkler panele düşüyor | Üreteç demo temeliyle derlenmemiş | Build script'te `--base "$NEXVIA_DEMO_BASE"` (Astro/Vite) + iç linkleri BASE_URL'e göre üret (7.1 derlemeli demolar) |
-| Derlemeli demo kurulumu "build command failed" verdi | npm script adı farklı / Node sürümü yetmiyor / derleme ortamı hatası | Çıktının son satırlarına bak; `engines` alanını kontrol et; yerelde aynı komutu çalıştırıp doğrula |
-| Demo derleme sonrası hâlâ eski içerik | Build başarısız olmuş ama eski yayın korunmuş | `v-update-demo-site` çıktısındaki uyarıya bak; deploy hatası eski yayını bilerek korur |
-| PHP demo anasayfa `install.php`'ye yönleniyor / DB hatası basıyor | Site kodu veritabanı/kurulum şartlıyor | "Veritabanı oluştur" ile yayınla — kurulum dosyası repodaysa **otomatik bulunup çalıştırılır** (`--install` yazmaya gerek yok); admin hesabı gibi argümanlı kurulum gerekiyorsa `--install=…` ile belirt (7.1). DB'siz de açılacak şekilde repoya env-okuma + seed fallback ekle |
-| Demo URL'si 404 | Demo silinmiş ya da slug yanlış yazılmış | Panel Demo Siteler sayfasından güncel URL'yi kopyala (URL'de sondaki `/` dahil) |
-| "no index.(html\|php)" uyarısı aldı | Repoda kökte giriş dosyası yok | Sitedeki klasörü "Alt klasör" alanına yaz (örn. `web`) veya repoya kök index ekle |
+| Belirti                                                           | Sebep                                                                         | Çözüm                                                                                                                                                                                                                                                                            |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **502 Bad Gateway** (Node/.NET)                                   | App, verilen `PORT`/`ASPNETCORE_URLS` portunu dinlemiyor; sabit port dinliyor | `process.env.PORT` / UseUrls kaldırma (4.2, 5.3)                                                                                                                                                                                                                                 |
+| Laravel ana sayfa 404/boş                                         | Docroot repo kökü, giriş `public/` altında                                    | Kök `index.php` yönlendiricisi (2.3)                                                                                                                                                                                                                                             |
+| SPA'da derin link 404                                             | Sunucu rota dosyasını bilmiyor                                                | `public/index.php` fallback shim (3.3b)                                                                                                                                                                                                                                          |
+| SPA'da `.env` değişikliği etkisiz                                 | Değişkenler build-time'a gömülü                                               | Repoda değiştir + "GitHub'dan Güncelle" (3.3a)                                                                                                                                                                                                                                   |
+| DB bağlantı hatası kuruluptan sonra                               | Şema yok / `.env` eski                                                        | `schema.sql` ekle ya da panelden DB açıp `.env`'e yaz (1.4)                                                                                                                                                                                                                      |
+| İki repo aynı DB'ye düştü                                         | 12 karakterlik DB adı kırpması benzeşmiş                                      | Repo adlarını ayırt edici adlandır; panelden DB adını elle düzelt                                                                                                                                                                                                                |
+| GHCR image 401/denied                                             | Token'da `packages:read` yok                                                  | Token yetkilerine ekle (6.5)                                                                                                                                                                                                                                                     |
+| Docker app "rejected"                                             | privileged / docker.sock / host network                                       | Kaldır ya da FORCE=yes + gerekçe (6.3)                                                                                                                                                                                                                                           |
+| Domain açıldı ama sertifika yok (NPM altında)                     | 80/443 loopback'e çekilmiş, http-01 çalışmıyor                                | NPM yerine servis→domain eşlemesi (6.6)                                                                                                                                                                                                                                          |
+| Deploy uzun sürüyor / başlamıyor gibi                             | Build ağır; durum `deploying`                                                 | `deploy.log` izle; panelde durum `failed` ise çıktının son satırları sebep gösterir                                                                                                                                                                                              |
+| Demo açılıyor ama CSS/JS/resim yok                                | Asset yolları **mutlak** (`/css/…`) — demo alt dizinde yaşar                  | Repoda yolları **göreli** yap (`css/…`, `./x`, `../x`) → push/Güncelle (7.1)                                                                                                                                                                                                     |
+| Derlemeli demo açılıyor ama linkler panele düşüyor                | Üreteç demo temeliyle derlenmemiş                                             | Build script'te `--base "$NEXVIA_DEMO_BASE"` (Astro/Vite) + iç linkleri BASE_URL'e göre üret (7.1 derlemeli demolar)                                                                                                                                                             |
+| Derlemeli demo kurulumu "build command failed" verdi              | npm script adı farklı / Node sürümü yetmiyor / derleme ortamı hatası          | Çıktının son satırlarına bak; `engines` alanını kontrol et; yerelde aynı komutu çalıştırıp doğrula                                                                                                                                                                               |
+| Demo derleme sonrası hâlâ eski içerik                             | Build başarısız olmuş ama eski yayın korunmuş                                 | `v-update-demo-site` çıktısındaki uyarıya bak; deploy hatası eski yayını bilerek korur                                                                                                                                                                                           |
+| PHP demo anasayfa `install.php`'ye yönleniyor / DB hatası basıyor | Site kodu veritabanı/kurulum şartlıyor                                        | "Veritabanı oluştur" ile yayınla — kurulum dosyası repodaysa **otomatik bulunup çalıştırılır** (`--install` yazmaya gerek yok); admin hesabı gibi argümanlı kurulum gerekiyorsa `--install=…` ile belirt (7.1). DB'siz de açılacak şekilde repoya env-okuma + seed fallback ekle |
+| Demo URL'si 404                                                   | Demo silinmiş ya da slug yanlış yazılmış                                      | Panel Demo Siteler sayfasından güncel URL'yi kopyala (URL'de sondaki `/` dahil)                                                                                                                                                                                                  |
+| "no index.(html\|php)" uyarısı aldı                               | Repoda kökte giriş dosyası yok                                                | Sitedeki klasörü "Alt klasör" alanına yaz (örn. `web`) veya repoya kök index ekle                                                                                                                                                                                                |
 
 ---
 
 ## ✅ 9. Son Kontrol Listeleri (deploy öncesi 2 dakika)
 
 **Genel:**
+
 - [ ] `.env.example` tam ve değerlerden arındırılmış
 - [ ] Repoda secret / dump / `vendor` / `node_modules` / `dist` / `bin` / `obj` yok
 - [ ] README'de kuruluma dair 5 satır var

@@ -88,29 +88,28 @@ fi
 
 # 1. Stop and remove isolated systemd app unit if active
 unit_name="hestia-app-${user}-${pr_domain}"
-if [ -f "/etc/systemd/system/${unit_name}.service" ] || systemctl is-active --quiet "$unit_name" 2>/dev/null; then
+if [ -f "/etc/systemd/system/${unit_name}.service" ] || systemctl is-active --quiet "$unit_name" 2> /dev/null; then
 	echo "[*] Stopping and removing isolated app backend unit: $unit_name..."
 	if [ -x "$BIN/v-delete-web-domain-app" ]; then
-		$BIN/v-delete-web-domain-app "$user" "$pr_domain" >/dev/null 2>&1 || true
+		$BIN/v-delete-web-domain-app "$user" "$pr_domain" > /dev/null 2>&1 || true
 	else
-		systemctl stop "$unit_name" 2>/dev/null || true
-		systemctl disable "$unit_name" 2>/dev/null || true
+		systemctl stop "$unit_name" 2> /dev/null || true
+		systemctl disable "$unit_name" 2> /dev/null || true
 		rm -f "/etc/systemd/system/${unit_name}.service"
-		systemctl daemon-reload 2>/dev/null || true
+		systemctl daemon-reload 2> /dev/null || true
 	fi
 fi
 
 # 2. Delete isolated staging database
 if [ -n "$db_to_delete" ]; then
-	clean_db_short=$(echo "$db_to_delete" | sed "s/^${user}_//")
 	echo "[*] Deleting isolated staging database: $db_to_delete..."
-	$BIN/v-delete-database "$user" "$clean_db_short" >/dev/null 2>&1 || true
+	$BIN/v-delete-database "$user" "$db_to_delete" > /dev/null 2>&1 || true
 fi
 
 # 3. Delete staging web domain
-if $BIN/v-list-web-domain "$user" "$pr_domain" >/dev/null 2>&1; then
+if $BIN/v-list-web-domain "$user" "$pr_domain" > /dev/null 2>&1; then
 	echo "[*] Deleting web domain: $pr_domain..."
-	$BIN/v-delete-web-domain "$user" "$pr_domain" 'no' >/dev/null 2>&1 || true
+	$BIN/v-delete-web-domain "$user" "$pr_domain" 'no' > /dev/null 2>&1 || true
 fi
 
 # 4. Clean metadata tracking file
@@ -119,7 +118,7 @@ if [ -f "$pr_meta_file" ]; then
 fi
 
 # 5. Reload web server
-$BIN/v-restart-web 2>/dev/null || systemctl reload nginx 2>/dev/null || true
+$BIN/v-restart-web 2> /dev/null || systemctl reload nginx 2> /dev/null || true
 
 echo "[+] SUCCESS: PR preview environment $pr_domain has been completely torn down."
 log_event "$OK" "GitHub PR preview environment $pr_domain deleted (DB: ${db_to_delete:-none})"

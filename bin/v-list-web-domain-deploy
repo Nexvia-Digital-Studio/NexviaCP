@@ -3,7 +3,9 @@
 # options: USER DOMAIN [FORMAT]
 #
 # example: v-list-web-domain-deploy user example.com json
+#          v-list-web-domain-deploy user all json
 #
+# DOMAIN "all" lists every web domain of the user, keyed by name.
 # The git token itself is never printed.
 
 #----------------------------------------------------------#
@@ -27,16 +29,23 @@ source_conf "$HESTIA/conf/hestia.conf"
 #----------------------------------------------------------#
 
 check_args '2' "$#" 'USER DOMAIN [FORMAT]'
-is_format_valid 'user' 'domain'
+is_format_valid 'user'
 is_object_valid 'user' 'USER' "$user"
-is_object_valid 'web' 'DOMAIN' "$domain"
+if [ "$domain" != 'all' ]; then
+	is_format_valid 'domain'
+	is_object_valid 'web' 'DOMAIN' "$domain"
+fi
 
 #----------------------------------------------------------#
 #                       Action                             #
 #----------------------------------------------------------#
 
 export HESTIA HOMEDIR ROOT_USER
-/usr/bin/python3 -I "$HESTIA/lib/nexvia_deploy.py" list "$user" "$domain"
+if [ "$domain" = 'all' ]; then
+	/usr/bin/python3 -I "$HESTIA/lib/nexvia_deploy.py" list-all "$user"
+else
+	/usr/bin/python3 -I "$HESTIA/lib/nexvia_deploy.py" list "$user" "$domain"
+fi
 rc=$?
 
 exit "$rc"

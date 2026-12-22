@@ -79,7 +79,7 @@ else
 set \$waf_detected "0";
 set \$waf_threat_type "none";
 
-if (\$query_string ~* "(union.*select|select.*from|insert.*into|delete.*from|drop\s+table|update.*set|benchmark\s*\(|sleep\s*\(|extractvalue|load_file|sysibm|information_schema|load_data|into\s+outfile|group_concat|order\s+by\s+[0-9]+|(--|#|\/\*).*union)") {
+if (\$query_string ~* "(union.*select|select.*from|insert.*into|delete.*from|drop(\s|\+|%20)+table|update.*set|benchmark\s*\(|sleep\s*\(|extractvalue|load_file|sysibm|information_schema|load_data|into(\s|\+|%20)+outfile|group_concat|order(\s|\+|%20)+by(\s|\+|%20)+[0-9]+|(--|#|\/\*).*union)") {
     set \$waf_detected "1";
     set \$waf_threat_type "SQL_INJECTION";
 }
@@ -89,12 +89,12 @@ if (\$query_string ~* "(<script|%3Cscript|javascript:|vbscript:|data:text/html|o
     set \$waf_threat_type "CROSS_SITE_SCRIPTING";
 }
 
-if (\$query_string ~* "(\.\./|\.\.\\|etc/passwd|etc/shadow|proc/self|boot\.ini|win\.ini|php://|file://|data://|expect://|zip://)") {
+if (\$query_string ~* "(\.\./|\.\.\x5c|etc/passwd|etc/shadow|proc/self|boot\.ini|win\.ini|php://|file://|data://|expect://|zip://)") {
     set \$waf_detected "1";
     set \$waf_threat_type "FILE_INCLUSION";
 }
 
-if (\$request_uri ~* "(\.\./|\.\.\\|/etc/passwd|/proc/self|/boot\.ini|/win\.ini|php://|/\.env|/\.git|/\.svn|/\.aws)") {
+if (\$request_uri ~* "(\.\./|\.\.\x5c|/etc/passwd|/proc/self|/boot\.ini|/win\.ini|php://|/\.env|/\.git|/\.svn|/\.aws)") {
     set \$waf_detected "1";
     set \$waf_threat_type "PATH_TRAVERSAL_PROBE";
 }
@@ -118,7 +118,7 @@ EOF
 #=========================================================================#
 
 # 1. SQL Injection Protection
-if (\$query_string ~* "(union.*select|select.*from|insert.*into|delete.*from|drop\s+table|update.*set|benchmark\s*\(|sleep\s*\(|extractvalue|load_file|sysibm|information_schema|load_data|into\s+outfile|group_concat|order\s+by\s+[0-9]+|(--|#|\/\*).*union)") {
+if (\$query_string ~* "(union.*select|select.*from|insert.*into|delete.*from|drop(\s|\+|%20)+table|update.*set|benchmark\s*\(|sleep\s*\(|extractvalue|load_file|sysibm|information_schema|load_data|into(\s|\+|%20)+outfile|group_concat|order(\s|\+|%20)+by(\s|\+|%20)+[0-9]+|(--|#|\/\*).*union)") {
     return 403;
 }
 
@@ -128,10 +128,10 @@ if (\$query_string ~* "(<script|%3Cscript|javascript:|vbscript:|data:text/html|o
 }
 
 # 3. Remote / Local File Inclusion (RFI/LFI) & Path Traversal
-if (\$query_string ~* "(\.\./|\.\.\\|etc/passwd|etc/shadow|proc/self|boot\.ini|win\.ini|php://|file://|data://|expect://|zip://)") {
+if (\$query_string ~* "(\.\./|\.\.\x5c|etc/passwd|etc/shadow|proc/self|boot\.ini|win\.ini|php://|file://|data://|expect://|zip://)") {
     return 403;
 }
-if (\$request_uri ~* "(\.\./|\.\.\\|/etc/passwd|/proc/self|/boot\.ini|/win\.ini|php://)") {
+if (\$request_uri ~* "(\.\./|\.\.\x5c|/etc/passwd|/proc/self|/boot\.ini|/win\.ini|php://)") {
     return 403;
 }
 
@@ -163,7 +163,7 @@ if (\$request_method ~* "^(TRACE|TRACK|DEBUG)$") {
 }
 
 # 2. Strict SQL Injection Filters (Query String & Request URI)
-if (\$query_string ~* "(union.*select|select.*from|insert.*into|delete.*from|drop\s+table|update.*set|benchmark\s*\(|sleep\s*\(|extractvalue|load_file|sysibm|information_schema|load_data|into\s+outfile|group_concat|order\s+by\s+[0-9]+|(--|#|\/\*).*union|0x[0-9a-fA-F]+)") {
+if (\$query_string ~* "(union.*select|select.*from|insert.*into|delete.*from|drop(\s|\+|%20)+table|update.*set|benchmark\s*\(|sleep\s*\(|extractvalue|load_file|sysibm|information_schema|load_data|into(\s|\+|%20)+outfile|group_concat|order(\s|\+|%20)+by(\s|\+|%20)+[0-9]+|(--|#|\/\*).*union|0x[0-9a-fA-F]+)") {
     return 403;
 }
 if (\$request_uri ~* "(eval\(|<script|union\+select|%27%20OR%20|%22%20OR%20|select%20.*\+from|select\+.*\+from|benchmark\(|sleep\()") {
@@ -176,10 +176,10 @@ if (\$query_string ~* "(<script|%3Cscript|javascript:|vbscript:|data:text/html|o
 }
 
 # 4. RFI / LFI / Directory Traversal & Remote Wrapper Block
-if (\$query_string ~* "(\.\./|\.\.\\|etc/passwd|etc/shadow|proc/self|boot\.ini|win\.ini|php://|file://|data://|expect://|zip://|phar://|glob://)") {
+if (\$query_string ~* "(\.\./|\.\.\x5c|etc/passwd|etc/shadow|proc/self|boot\.ini|win\.ini|php://|file://|data://|expect://|zip://|phar://|glob://)") {
     return 403;
 }
-if (\$request_uri ~* "(\.\./|\.\.\\|/etc/passwd|/proc/self|/boot\.ini|/win\.ini|php://|phar://)") {
+if (\$request_uri ~* "(\.\./|\.\.\x5c|/etc/passwd|/proc/self|/boot\.ini|/win\.ini|php://|phar://)") {
     return 403;
 }
 
@@ -231,7 +231,7 @@ update_object_value 'web' 'DOMAIN' "$domain" '$WAF_UPDATED' "$cur_date"
 # which Cloudflare surfaces as 521 — including for the panel itself,
 # since panel traffic is proxied through nginx.
 if [ "$restart" = "yes" ] && [ -n "$WEB_SYSTEM" ]; then
-	systemctl reload "$WEB_SYSTEM" >/dev/null 2>&1 || $BIN/v-restart-web "$restart"
+	systemctl reload "$WEB_SYSTEM" > /dev/null 2>&1 || $BIN/v-restart-web "$restart"
 else
 	$BIN/v-restart-web "$restart"
 fi

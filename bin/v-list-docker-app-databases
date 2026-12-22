@@ -124,13 +124,14 @@ for acf in "$HESTIA/data/docker-apps"/*/app.conf; do
 	while IFS='|' read -r cname image csvc; do
 		[ -n "$cname" ] || continue
 		case "$image" in
-			postgres*)
+			*postgres* | *pgvector* | *postgis* | *timescaledb*)
 				# local socket inside the container trusts the postgres user
 				while IFS='|' read -r dbname dbbytes dbpretty; do
 					[ -n "$dbname" ] || continue
 					[ "$dbname" = "postgres" ] && continue
 					echo "$dapp|$csvc|$cname|$dbname|pgsql|$dbbytes|$dbpretty|$owners" >> "$tmp_rows"
-				done < <(timeout 5 docker exec "$cname" psql -U postgres -tAc \
+				done < <(timeout 5 docker exec "$cname" sh -c \
+					'psql -U "${POSTGRES_USER:-postgres}" -d postgres -tAc "$1"' _ \
 					"SELECT datname||'|'||pg_database_size(datname)||'|'||pg_size_pretty(pg_database_size(datname)) FROM pg_database WHERE NOT datistemplate" 2> /dev/null | grep -v '^\s*$')
 				;;
 			mysql* | mariadb*)
@@ -142,7 +143,7 @@ for acf in "$HESTIA/data/docker-apps"/*/app.conf; do
 					[ -n "$dbname" ] || continue
 					case "$dbname" in information_schema | mysql | performance_schema | sys) continue ;; esac
 					echo "$dapp|$csvc|$cname|$dbname|mysql|0|-|$owners" >> "$tmp_rows"
-				done < <(timeout 5 docker exec -e MYSQL_PWD="$dbpass" "$cname" mysql -uroot -NBe "SHOW DATABASES" 2> /dev/null)
+				done < <(MYSQL_PWD="$dbpass" timeout 5 docker exec -e MYSQL_PWD "$cname" mysql -uroot -NBe "SHOW DATABASES" 2> /dev/null)
 				;;
 		esac
 	done < <(docker ps --filter "label=com.docker.compose.project=nexvia-$dapp" \

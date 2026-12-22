@@ -278,7 +278,7 @@ $cb_date_now = date("Y-m-d_05-10-00");
 				<span class="u-text-muted" style="font-weight: 400; font-size: 13px;">/ <?= count($local_backups) ?> <?= tohtml(__tr("Local", "Yerel")) ?></span>
 			</div>
 			<div class="u-text-muted u-mt10" style="font-size: 12px;">
-				<?= tohtml(__tr("Retention:", "Saklama:")) ?> <strong><?= tohtml($cloud_settings["RETENTION_COUNT"] ?? "14") ?> <?= tohtml(__tr("versions / account", "sürüm / hesap")) ?></strong>
+				<?= tohtml(__tr("Retention:", "Saklama:")) ?> <strong><?= ($cloud_settings["RETENTION_MODE"] ?? "gfs") === "count" ? tohtml(($cloud_settings["RETENTION_COUNT"] ?? "14") . " " . __tr("versions / account", "sürüm / hesap")) : tohtml(__tr("7 daily + 4 weekly + 1 monthly", "7 günlük + 4 haftalık + 1 aylık")) ?></strong>
 			</div>
 		</div>
 	</div>
@@ -605,9 +605,17 @@ $cb_date_now = date("Y-m-d_05-10-00");
 				</div>
 
 				<div>
+					<label class="form-label u-mb5 u-text-bold" for="retention_mode"><?= tohtml(__tr("Cloud Retention", "Bulut Saklama Biçimi")) ?></label>
+					<select class="form-select" name="retention_mode" id="retention_mode">
+						<option value="gfs" <?= ($cloud_settings["RETENTION_MODE"] ?? "gfs") !== "count" ? "selected" : "" ?>><?= tohtml(__tr("7 daily + 4 weekly + 1 monthly", "7 günlük + 4 haftalık + 1 aylık")) ?></option>
+						<option value="count" <?= ($cloud_settings["RETENTION_MODE"] ?? "gfs") === "count" ? "selected" : "" ?>><?= tohtml(__tr("Newest backups by count", "Sayıya göre en yeni yedekler")) ?></option>
+					</select>
+				</div>
+
+				<div>
 					<label class="form-label u-mb5 u-text-bold"><?= tohtml(__tr("Cloud Retention Count (Per Account)", "Bulut Saklama Sayısı (Hesap Başına)")) ?></label>
 					<input type="number" class="form-control" name="retention_count" min="1" max="365" value="<?= tohtml($cloud_settings["RETENTION_COUNT"] ?? "14") ?>" placeholder="14">
-					<span class="nx-cb-hint"><?= tohtml(__tr("Older cloud backups beyond this count are automatically pruned after sync.", "Bu sayıyı aşan eski bulut yedekleri eşitleme sonrası otomatik temizlenir.")) ?></span>
+					<span class="nx-cb-hint"><?= tohtml(__tr("Used when retention is by count: older cloud backups are pruned after sync.", "Saklama sayıya göreyse kullanılır: bu sayıyı aşan eski bulut yedekleri eşitleme sonrası silinir.")) ?></span>
 				</div>
 			</div>
 

@@ -86,18 +86,13 @@ case "$log_type" in
 			fi
 		done
 		;;
-	php|php-error)
-		for candidate in \
-			"$HOMEDIR/${user}/web/${clean_domain}/logs/php-error.log"; do
-			# No fallback to the server-wide PHP/FPM logs: they mix every
-			# tenant's errors (paths, queries, stack traces).
-			if [ -f "$candidate" ]; then
-				log_file="$candidate"
-				break
-			fi
-		done
+	php | php-error)
+		# No fallback to the server-wide PHP/FPM logs: they mix every
+		# tenant's errors (paths, queries, stack traces).
+		candidate="$HOMEDIR/${user}/web/${clean_domain}/logs/php-error.log"
+		[ -f "$candidate" ] && log_file="$candidate"
 		;;
-	app|unit|systemd)
+	app | unit | systemd)
 		log_file="" # Use journalctl
 		;;
 	*)
@@ -123,7 +118,7 @@ fi
 # 1. Follow / Live Stream Mode (Raw / Text Stream)
 if [ "$follow" = "yes" ]; then
 	if [ "$log_type" = "app" ] || [ "$log_type" = "unit" ]; then
-		journalctl -u "${systemd_unit}.service" -f -n "$lines" --no-pager 2>/dev/null
+		journalctl -u "${systemd_unit}.service" -f -n "$lines" --no-pager 2> /dev/null
 	elif [ -n "$log_file" ] && [ -f "$log_file" ]; then
 		"${log_tail[@]}" -n "$lines" -f -- "$log_file"
 	else
@@ -134,138 +129,72 @@ fi
 
 # 2. Polling Mode / Static Fetch Mode
 
-# Helper function to parse and escape JSON string
-json_escape() {
-	printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()), end="")' 2>/dev/null || printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-}
-
 if [ "$format" = "json" ]; then
-	echo "["
-
-	first_entry=1
-
 	if [ "$log_type" = "app" ] || [ "$log_type" = "unit" ]; then
-		# Read systemd unit journal
-		raw_lines=$(journalctl -u "${systemd_unit}.service" -n "$lines" --no-pager -o short-iso 2>/dev/null || true)
-		if [ -n "$raw_lines" ]; then
-			idx=0
-			while IFS= read -r line || [ -n "$line" ]; do
-				[ -z "$line" ] && continue
-				idx=$((idx + 1))
-				
-				# Parse ISO timestamp and message
-				ts=$(echo "$line" | awk '{print $1}')
-				msg=$(echo "$line" | cut -d ' ' -f 3-)
-				level="INFO"
-				if echo "$msg" | grep -qi -E "error|exception|fail|fatal|err:"; then
-					level="ERROR"
-				elif echo "$msg" | grep -qi -E "warn|warning"; then
-					level="WARN"
-				elif echo "$msg" | grep -qi -E "debug|trace"; then
-					level="DEBUG"
-				fi
-
-				[ "$first_entry" -eq 0 ] && echo ","
-				first_entry=0
-				printf '  {\n'
-				printf '    "id": %d,\n' "$idx"
-				printf '    "timestamp": %s,\n' "$(json_escape "$ts")"
-				printf '    "level": %s,\n' "$(json_escape "$level")"
-				printf '    "source": "app-unit",\n'
-				printf '    "unit": %s,\n' "$(json_escape "$systemd_unit")"
-				printf '    "message": %s\n' "$(json_escape "$msg")"
-				printf '  }'
-			done <<< "$raw_lines"
-		fi
+		journalctl -u "${systemd_unit}.service" -n "$lines" --no-pager -o short-iso 2> /dev/null
 	elif [ -n "$log_file" ] && [ -f "$log_file" ]; then
-		raw_lines=$("${log_tail[@]}" -n "$lines" -- "$log_file" 2>/dev/null || true)
-		if [ -n "$raw_lines" ]; then
-			idx=0
-			while IFS= read -r line || [ -n "$line" ]; do
-				[ -z "$line" ] && continue
-				idx=$((idx + 1))
+		"${log_tail[@]}" -n "$lines" -- "$log_file" 2> /dev/null
+	fi | python3 -c '
+import json, re, sys, time
 
-				if [ "$log_type" = "access" ]; then
-					# Parse combined log format: IP - - [date] "METHOD PATH HTTP/x" STATUS BYTES "REFERER" "UA"
-					ip=$(echo "$line" | awk '{print $1}')
-					time_raw=$(echo "$line" | grep -o '\[[^]]*\]' | head -n 1 | tr -d '[]')
-					req_raw=$(echo "$line" | grep -o '"[A-Z]\+ [^"]*"' | head -n 1 | tr -d '"')
-					method=$(echo "$req_raw" | awk '{print $1}')
-					path=$(echo "$req_raw" | awk '{print $2}')
-					status=$(echo "$line" | awk -F'"' '{print $3}' | awk '{print $1}')
-					bytes=$(echo "$line" | awk -F'"' '{print $3}' | awk '{print $2}')
-					ua=$(echo "$line" | awk -F'"' '{print $6}')
-
-					level="INFO"
-					if [[ "$status" =~ ^5 ]]; then
-						level="ERROR"
-					elif [[ "$status" =~ ^4 ]]; then
-						level="WARN"
-					elif [[ "$status" =~ ^3 ]]; then
-						level="NOTICE"
-					fi
-
-					[ -z "$status" ] && status="200"
-					[ -z "$time_raw" ] && time_raw=$(date +"%d/%b/%Y:%H:%M:%S %z")
-
-					[ "$first_entry" -eq 0 ] && echo ","
-					first_entry=0
-					printf '  {\n'
-					printf '    "id": %d,\n' "$idx"
-					printf '    "timestamp": %s,\n' "$(json_escape "$time_raw")"
-					printf '    "level": %s,\n' "$(json_escape "$level")"
-					printf '    "source": "nginx-access",\n'
-					printf '    "ip": %s,\n' "$(json_escape "$ip")"
-					printf '    "method": %s,\n' "$(json_escape "${method:-GET}")"
-					printf '    "path": %s,\n' "$(json_escape "${path:-/}")"
-					printf '    "status": %s,\n' "$(json_escape "$status")"
-					printf '    "bytes": %s,\n' "$(json_escape "${bytes:-0}")"
-					printf '    "ua": %s,\n' "$(json_escape "$ua")"
-					printf '    "raw": %s\n' "$(json_escape "$line")"
-					printf '  }'
-
-				elif [ "$log_type" = "error" ]; then
-					# Parse Nginx error format: 2026/08/27 12:00:00 [error] 1234#0: *1 message, client: IP, server: DOMAIN
-					time_raw=$(echo "$line" | awk '{print $1 " " $2}')
-					level_raw=$(echo "$line" | grep -o '\[[a-z]\+\]' | head -n 1 | tr -d '[]')
-					level="ERROR"
-					[ -n "$level_raw" ] && level=$(echo "$level_raw" | tr '[:lower:]' '[:upper:]')
-					client_ip=$(echo "$line" | grep -o 'client: [0-9a-fA-F.:]\+' | cut -d ' ' -f 2)
-
-					[ "$first_entry" -eq 0 ] && echo ","
-					first_entry=0
-					printf '  {\n'
-					printf '    "id": %d,\n' "$idx"
-					printf '    "timestamp": %s,\n' "$(json_escape "$time_raw")"
-					printf '    "level": %s,\n' "$(json_escape "$level")"
-					printf '    "source": "nginx-error",\n'
-					printf '    "ip": %s,\n' "$(json_escape "$client_ip")"
-					printf '    "message": %s,\n' "$(json_escape "$line")"
-					printf '    "raw": %s\n' "$(json_escape "$line")"
-					printf '  }'
-				else
-					# Generic log line
-					[ "$first_entry" -eq 0 ] && echo ","
-					first_entry=0
-					printf '  {\n'
-					printf '    "id": %d,\n' "$idx"
-					printf '    "timestamp": %s,\n' "$(json_escape "$(date +'%Y-%m-%d %H:%M:%S')")"
-					printf '    "level": "INFO",\n'
-					printf '    "source": %s,\n' "$(json_escape "$log_type")"
-					printf '    "message": %s,\n' "$(json_escape "$line")"
-					printf '    "raw": %s\n' "$(json_escape "$line")"
-					printf '  }'
-				fi
-			done <<< "$raw_lines"
-		fi
-	fi
-
-	echo ""
-	echo "]"
+log_type, unit = sys.argv[1:3]
+rows = []
+for line in sys.stdin.buffer.read().decode("utf-8", "replace").split("\n"):
+    if not line:
+        continue
+    row = {"id": len(rows) + 1}
+    if log_type in ("app", "unit"):
+        # 2026-01-01T10:00:00+0300 host process[pid]: message
+        parts = line.split(" ", 2)
+        message = parts[2] if len(parts) > 2 else ""
+        if re.search(r"error|exception|fail|fatal|err:", message, re.I):
+            level = "ERROR"
+        elif re.search(r"warn", message, re.I):
+            level = "WARN"
+        elif re.search(r"debug|trace", message, re.I):
+            level = "DEBUG"
+        else:
+            level = "INFO"
+        row.update(timestamp=parts[0], level=level, source="app-unit", unit=unit, message=message)
+    elif log_type == "access":
+        quoted = line.split("\"")
+        numbers = quoted[2].split() if len(quoted) > 2 else []
+        status = numbers[0] if numbers else "200"
+        stamp = re.search(r"\[([^\]]*)\]", line)
+        request = re.search(r"\"([A-Z]+) ([^\" ]*)[^\"]*\"", line)
+        row.update(
+            timestamp=stamp.group(1) if stamp else time.strftime("%d/%b/%Y:%H:%M:%S %z"),
+            level={"5": "ERROR", "4": "WARN", "3": "NOTICE"}.get(status[0], "INFO"),
+            source="nginx-access",
+            ip=(line.split() or [""])[0],
+            method=request.group(1) if request else "GET",
+            path=(request.group(2) if request else "") or "/",
+            status=status,
+            bytes=numbers[1] if len(numbers) > 1 else "0",
+            ua=quoted[5] if len(quoted) > 5 else "",
+            raw=line,
+        )
+    elif log_type == "error":
+        level = re.search(r"\[([a-z]+)\]", line)
+        client = re.search(r"client: ([0-9a-fA-F.:]+)", line)
+        row.update(
+            timestamp=" ".join(line.split()[:2]),
+            level=level.group(1).upper() if level else "ERROR",
+            source="nginx-error",
+            ip=client.group(1) if client else "",
+            message=line,
+            raw=line,
+        )
+    else:
+        row.update(timestamp=time.strftime("%Y-%m-%d %H:%M:%S"), level="INFO",
+                   source=log_type, message=line, raw=line)
+    rows.append(row)
+print(json.dumps(rows, indent=2))
+' "$log_type" "$systemd_unit"
 else
 	# Raw / Text mode
 	if [ "$log_type" = "app" ] || [ "$log_type" = "unit" ]; then
-		journalctl -u "${systemd_unit}.service" -n "$lines" --no-pager 2>/dev/null || echo "No logs found for $systemd_unit"
+		journalctl -u "${systemd_unit}.service" -n "$lines" --no-pager 2> /dev/null || echo "No logs found for $systemd_unit"
 	elif [ -n "$log_file" ] && [ -f "$log_file" ]; then
 		"${log_tail[@]}" -n "$lines" -- "$log_file"
 	else

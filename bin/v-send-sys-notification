@@ -147,6 +147,7 @@ if [ "$event_type" != "test" ]; then
 				exit 0
 			fi
 		fi
+		find "$HEAL_DIR" -maxdepth 1 -name '.dedup_*' -mmin +60 -delete 2> /dev/null
 		printf '%s' "$now_ts" > "$dedup_file" 2> /dev/null || true
 		chmod 640 "$dedup_file" 2> /dev/null || true
 	fi

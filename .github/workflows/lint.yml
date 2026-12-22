@@ -74,7 +74,7 @@ jobs:
 
       - name: Check for UTF-8 BOM
         run: |
-          if grep -rlP '^\xEF\xBB\xBF' bin/ func/ web/ install/ data/; then
+          if git ls-files -z | LC_ALL=C xargs -0 grep -lP '\A\xEF\xBB\xBF' --; then
             echo "Error: UTF-8 BOM found in the files listed above. Please strip BOM before pushing."
             exit 1
           fi

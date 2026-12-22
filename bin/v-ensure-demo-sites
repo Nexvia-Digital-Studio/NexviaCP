@@ -50,10 +50,10 @@ mkdir -p "$DEMO_NGINX_DIR" "$DEMO_DEMOS_DIR"
 chmod 755 "$DEMO_NGINX_DIR" "$DEMO_DEMOS_DIR"
 
 # --- system user ------------------------------------------------------
-if ! getent group "$DEMO_POOL_GROUP" >/dev/null 2>&1; then
+if ! getent group "$DEMO_POOL_GROUP" > /dev/null 2>&1; then
 	groupadd -r "$DEMO_POOL_GROUP"
 fi
-if ! id "$DEMO_POOL_USER" >/dev/null 2>&1; then
+if ! id "$DEMO_POOL_USER" > /dev/null 2>&1; then
 	useradd -r -g "$DEMO_POOL_GROUP" -d "$DEMO_DEMOS_DIR" -s /usr/sbin/nologin \
 		-M "$DEMO_POOL_USER"
 	echo "[+] Created system user $DEMO_POOL_USER."
@@ -62,10 +62,10 @@ fi
 # --- build user (--build demos: npm & friends need registry egress the
 # PHP-pool nftables jail blocks, so builds run unjailed but still
 # unprivileged) ---------------------------------------------------------
-if ! getent group "$DEMO_BUILD_GROUP" >/dev/null 2>&1; then
+if ! getent group "$DEMO_BUILD_GROUP" > /dev/null 2>&1; then
 	groupadd -r "$DEMO_BUILD_GROUP"
 fi
-if ! id "$DEMO_BUILD_USER" >/dev/null 2>&1; then
+if ! id "$DEMO_BUILD_USER" > /dev/null 2>&1; then
 	useradd -r -g "$DEMO_BUILD_GROUP" -d "$DEMO_DEMOS_DIR" -s /usr/sbin/nologin \
 		-M "$DEMO_BUILD_USER"
 	echo "[+] Created system user $DEMO_BUILD_USER (demo repo builds)."
@@ -74,7 +74,7 @@ install -d -m 700 -o "$DEMO_BUILD_USER" -g "$DEMO_BUILD_GROUP" "$DEMO_DEMOS_DIR/
 
 # Warn (not fail) when node/npm are missing: --build demos need them,
 # plain HTML/PHP demos do not.
-if ! command -v node >/dev/null 2>&1; then
+if ! command -v node > /dev/null 2>&1; then
 	echo "[!] node not found — --build demos will fail until Node.js is installed (e.g. NodeSource 24.x)."
 fi
 
@@ -138,11 +138,11 @@ fi
 # as the pool user -> github.com:443 + DNS). Blocks SSRF/lateral movement
 # to localhost services even if a demo repo is compromised; separate inet
 # table survives v-update-firewall INPUT rebuilds. All steps idempotent.
-if command -v nft >/dev/null 2>&1; then
+if command -v nft > /dev/null 2>&1; then
 	mkdir -p /etc/nftables.d
 	jail_changed=0
-	if ! grep -q "nxv_phpjail" /etc/nftables.d/nexvia-phpjail.nft 2>/dev/null; then
-		cat > /etc/nftables.d/nexvia-phpjail.nft <<'NXV_JAIL_EOF'
+	if ! grep -q "nxv_phpjail" /etc/nftables.d/nexvia-phpjail.nft 2> /dev/null; then
+		cat > /etc/nftables.d/nexvia-phpjail.nft << 'NXV_JAIL_EOF'
 # Nexvia demo-PHP network jail — egress filter for the demo pool user.
 # Applied by nexvia-phpjail.service. GitHub ranges per api.github.com/meta.
 table inet nxv_phpjail {
@@ -174,7 +174,7 @@ NXV_JAIL_EOF
 		jail_changed=1
 	fi
 	if [ ! -x /usr/local/sbin/nxv-phpjail-apply ]; then
-		cat > /usr/local/sbin/nxv-phpjail-apply <<'NXV_APPLY_EOF'
+		cat > /usr/local/sbin/nxv-phpjail-apply << 'NXV_APPLY_EOF'
 #!/bin/bash
 # Nexvia demo-PHP network jail applier — idempotent, run at boot/update.
 # Applies /etc/nftables.d/nexvia-phpjail.nft, then live-resolves the GitHub
@@ -201,8 +201,8 @@ NXV_APPLY_EOF
 		chmod 700 /usr/local/sbin/nxv-phpjail-apply
 		jail_changed=1
 	fi
-	if ! grep -q "nxvia-phpjail" /etc/systemd/system/nexvia-phpjail.service 2>/dev/null; then
-		cat > /etc/systemd/system/nexvia-phpjail.service <<'NXV_UNIT_EOF'
+	if ! grep -q "nxv-phpjail-apply" /etc/systemd/system/nexvia-phpjail.service 2> /dev/null; then
+		cat > /etc/systemd/system/nexvia-phpjail.service << 'NXV_UNIT_EOF'
 [Unit]
 Description=Nexvia demo-PHP network jail (nftables egress filter for nexviademo)
 After=network.target nss-user-lookup.target
@@ -220,7 +220,7 @@ NXV_UNIT_EOF
 		systemctl daemon-reload
 		jail_changed=1
 	fi
-	systemctl enable nexvia-phpjail.service >/dev/null 2>&1 || true
+	systemctl enable nexvia-phpjail.service > /dev/null 2>&1 || true
 	if [ "$jail_changed" = "1" ]; then
 		systemctl restart nexvia-phpjail.service \
 			&& echo "[+] demo PHP network jail (re)applied."
@@ -239,7 +239,7 @@ for conf in /etc/nginx/conf.d/domains/*.ssl.conf; do
 	fi
 	cp -f "$conf" "${conf}.bak-nexvia"
 	sed -i "\$i\\$(printf '\t# Nexvia demo sites (secret demo URLs served locally)')\\n$(printf '\tinclude %s/*.conf;' "$DEMO_NGINX_DIR")" "$conf"
-	if ! nginx -t >/dev/null 2>&1; then
+	if ! nginx -t > /dev/null 2>&1; then
 		cp -f "${conf}.bak-nexvia" "$conf"
 		echo "[!] ${conf##*/}: nginx rejected the include, restored."
 	else
@@ -253,7 +253,7 @@ if [ "$PHP_POOL_CHANGED" = "1" ] && [ -n "$PHP_POOL_VER" ]; then
 	systemctl reload "php${PHP_POOL_VER}-fpm" && echo "[+] php${PHP_POOL_VER}-fpm reloaded."
 fi
 if [ "$NGINX_RELOAD" = "1" ]; then
-	nginx -t >/dev/null 2>&1 && systemctl reload nginx && echo "[+] nginx reloaded."
+	nginx -t > /dev/null 2>&1 && systemctl reload nginx && echo "[+] nginx reloaded."
 fi
 
 echo "[+] demo-sites infrastructure ensured."

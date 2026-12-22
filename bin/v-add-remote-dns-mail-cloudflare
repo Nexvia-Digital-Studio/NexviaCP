@@ -83,7 +83,8 @@ cf_sync_spf_record() {
 			'{type:"TXT", name:$name, content:$content, ttl:1, proxied:false}')
 		cf_api POST "/zones/$zone_id/dns_records" "$payload" > /dev/null 2>&1
 	else
-		if [[ "$spf_content" =~ $ip_token ]]; then
+		# whole word: 1.2.3.4 is not covered by an existing 1.2.3.45
+		if [[ " $spf_content " == *" $ip_token "* ]]; then
 			return 0
 		fi
 		local new_content

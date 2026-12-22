@@ -51,7 +51,7 @@ if [ "x$(id -u)" != 'x0' ]; then
 fi
 
 # Load domain data
-parse_object_kv_list $(grep "DOMAIN='$domain'" $USER_DATA/web.conf 2>/dev/null)
+parse_object_kv_list $(grep "DOMAIN='$domain'" $USER_DATA/web.conf 2> /dev/null)
 
 purged_items=()
 bytes_cleared=0
@@ -82,20 +82,27 @@ redis_exec() {
 if [[ "$cache_type" == "all" || "$cache_type" == "redis" ]]; then
 	redis_target_db="$REDIS_DB"
 
-	# Fallback: check .env if REDIS_DB not in web.conf
+	# Fallback: check .env if REDIS_DB not in web.conf. The customer writes that
+	# file, so a number that is not theirs alone must not be flushed.
 	if [ -z "$redis_target_db" ] && [ -f "$HOMEDIR/$user/web/$domain/public_html/.env" ]; then
-		redis_target_db=$(grep -E "^REDIS_DB=" "$HOMEDIR/$user/web/$domain/public_html/.env" 2>/dev/null | cut -d '=' -f2 | tr -d '"' | tr -d "'" | tr -d ' ')
+		redis_target_db=$(grep -E "^REDIS_DB=" "$HOMEDIR/$user/web/$domain/public_html/.env" 2> /dev/null | head -n1 | cut -d '=' -f2 | tr -d "\"' \r")
+		if ! [[ "$redis_target_db" =~ ^[1-9][0-9]*$ ]] \
+			|| grep -qsF " REDIS_DB='$redis_target_db'" "$HESTIA"/data/users/*/web.conf; then
+			redis_target_db=""
+		fi
 	fi
 
-	if command -v redis-cli >/dev/null 2>&1 && [ -n "$redis_target_db" ]; then
-		key_count=$(redis_exec -n "$redis_target_db" DBSIZE 2>/dev/null | awk '{print $1}')
-		redis_exec -n "$redis_target_db" FLUSHDB async >/dev/null 2>&1 || redis_exec -n "$redis_target_db" FLUSHDB >/dev/null 2>&1
+	if command -v redis-cli > /dev/null 2>&1 && [ -n "$redis_target_db" ]; then
+		key_count=$(redis_exec -n "$redis_target_db" DBSIZE 2> /dev/null | awk '{print $1}')
+		redis_exec -n "$redis_target_db" FLUSHDB async > /dev/null 2>&1 || redis_exec -n "$redis_target_db" FLUSHDB > /dev/null 2>&1
 		purged_items+=("Redis DB $redis_target_db flushed (${key_count:-0} keys)")
-	elif command -v redis-cli >/dev/null 2>&1 && [ -z "$redis_target_db" ]; then
+	elif command -v redis-cli > /dev/null 2>&1 && [ -z "$redis_target_db" ]; then
 		pattern="*${domain}*"
-		keys=$(redis_exec --scan --pattern "$pattern" 2>/dev/null)
+		# whole domain names only: example.com must not match myexample.com
+		keys=$(redis_exec --scan --pattern "$pattern" 2> /dev/null \
+			| grep -E "(^|[^A-Za-z0-9.-])(www\.)?${domain//./\\.}([^A-Za-z0-9.-]|$)")
 		if [ -n "$keys" ]; then
-			echo "$keys" | xargs -r redis_exec DEL >/dev/null 2>&1
+			echo "$keys" | REDISCLI_AUTH="$REDIS_PASS" xargs -r -d '\n' redis-cli --no-auth-warning DEL > /dev/null 2>&1
 			purged_items+=("Redis keys matching '$pattern' cleared")
 		else
 			purged_items+=("Redis (No DB allocated / no matching keys)")
@@ -113,14 +120,14 @@ if [[ "$cache_type" == "all" || "$cache_type" == "nginx" || "$cache_type" == "fa
 
 	for dir in "${fastcgi_dirs[@]}"; do
 		if [ -d "$dir" ]; then
-			size_before=$(du -sb "$dir" 2>/dev/null | awk '{print $1}')
+			size_before=$(du -sb "$dir" 2> /dev/null | awk '{print $1}')
 			bytes_cleared=$((bytes_cleared + ${size_before:-0}))
-			find "$dir" -mindepth 1 -delete 2>/dev/null || rm -rf "$dir"/* 2>/dev/null
+			find "$dir" -mindepth 1 -delete 2> /dev/null || rm -rf "$dir"/* 2> /dev/null
 			mkdir -p "$dir"
-			chown www-data:root "$dir" 2>/dev/null || chown nginx:root "$dir" 2>/dev/null || true
+			chown www-data:root "$dir" 2> /dev/null || chown nginx:root "$dir" 2> /dev/null || true
 			# Directories need the execute bit (750) — 640 made the cache dir
 			# untraversable for nginx and turned every request into a 500.
-			chmod 750 "$dir" 2>/dev/null || true
+			chmod 750 "$dir" 2> /dev/null || true
 			purged_items+=("FastCGI microcache cleared ($dir)")
 		fi
 	done
@@ -135,9 +142,9 @@ if [[ "$cache_type" == "all" || "$cache_type" == "nginx" || "$cache_type" == "pr
 	for dir in "${proxy_dirs[@]}"; do
 		if [ -d "$dir" ]; then
 			if [ "$dir" == "/var/cache/nginx/proxy/$domain" ]; then
-				size_before=$(du -sb "$dir" 2>/dev/null | awk '{print $1}')
+				size_before=$(du -sb "$dir" 2> /dev/null | awk '{print $1}')
 				bytes_cleared=$((bytes_cleared + ${size_before:-0}))
-				find "$dir" -mindepth 1 -delete 2>/dev/null || true
+				find "$dir" -mindepth 1 -delete 2> /dev/null || true
 				purged_items+=("Proxy cache ($dir)")
 			fi
 		fi
@@ -146,13 +153,10 @@ fi
 
 # 4. OPCACHE / PHP PURGE
 if [[ "$cache_type" == "all" || "$cache_type" == "opcache" ]]; then
-	for fpm in /var/run/php/php*-fpm-$domain.sock /run/php/php*-fpm.sock /var/run/php/php*-fpm.sock; do
-		if [ -e "$fpm" ]; then
-			php_ver=$(echo "$fpm" | grep -oP "php[0-9]+\.[0-9]+" | head -n1)
-			if [ -n "$php_ver" ]; then
-				systemctl reload "${php_ver}-fpm" 2>/dev/null || true
-			fi
-		fi
+	# one reload per PHP version, however many sockets it has
+	for php_ver in $(ls -d "/run/php/"php*-fpm-"$domain.sock" /run/php/php*-fpm.sock 2> /dev/null \
+		| grep -oE 'php[0-9]+\.[0-9]+' | sort -u); do
+		systemctl reload "${php_ver}-fpm" 2> /dev/null || true
 	done
 	purged_items+=("PHP OPcache reloaded")
 fi
@@ -161,7 +165,7 @@ fi
 # Must run AFTER the origin caches above are clean: purging the edge first
 # would let Cloudflare re-fetch the stale copy from the origin.
 if [[ "$cache_type" == "all" || "$cache_type" == "cloudflare" ]]; then
-	if [ -n "$CF_API_TOKEN" ] && command -v curl >/dev/null 2>&1; then
+	if [ -n "$CF_API_TOKEN" ] && command -v curl > /dev/null 2>&1; then
 		# Resolve the zone: subdomains live in their apex zone, so walk up
 		# until a matching zone is found (api.example.com -> example.com).
 		zone_id=""
@@ -169,7 +173,7 @@ if [[ "$cache_type" == "all" || "$cache_type" == "cloudflare" ]]; then
 		probe="$domain"
 		while [ -n "$probe" ]; do
 			zid=$(curl -sS -m 15 -H "Authorization: Bearer $CF_API_TOKEN" \
-				"https://api.cloudflare.com/client/v4/zones?name=$probe" 2>/dev/null \
+				"https://api.cloudflare.com/client/v4/zones?name=$probe" 2> /dev/null \
 				| python3 -c 'import json,sys
 try:
     d = json.load(sys.stdin)
@@ -193,7 +197,7 @@ except Exception:
 				-H "Authorization: Bearer $CF_API_TOKEN" \
 				-H "Content-Type: application/json" \
 				--data '{"purge_everything":true}' \
-				"https://api.cloudflare.com/client/v4/zones/$zone_id/purge_cache" 2>/dev/null \
+				"https://api.cloudflare.com/client/v4/zones/$zone_id/purge_cache" 2> /dev/null \
 				| python3 -c 'import json,sys
 try:
     d = json.load(sys.stdin)
@@ -223,7 +227,7 @@ for item in "${purged_items[@]}"; do
 	echo " - $item"
 done
 if [ "$bytes_cleared" -gt 0 ]; then
-	human_size=$(numfmt --to=iec-i --suffix=B $bytes_cleared 2>/dev/null || echo "${bytes_cleared} bytes")
+	human_size=$(numfmt --to=iec-i --suffix=B $bytes_cleared 2> /dev/null || echo "${bytes_cleared} bytes")
 	echo "Total disk cache cleared: $human_size"
 fi
 

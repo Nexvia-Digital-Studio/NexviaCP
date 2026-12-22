@@ -74,8 +74,25 @@ if [ -n "$gh_org" ]; then
 	api_url="https://api.github.com/orgs/$gh_org/repos?per_page=100&sort=updated"
 fi
 
-# Fetch from GitHub API with token (bounded timeouts so slow API never hangs pages)
-response=$(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$gh_token" | curl -s --connect-timeout 3 --max-time 6 -K - "$api_url")
+# Fetch from GitHub API with token (bounded timeouts so slow API never hangs pages).
+# A page holds at most 100 repositories; a missing page fails the whole list, so
+# that an incomplete one is neither shown nor cached.
+github_repos() {
+	local page body all='[]'
+	for page in {1..50}; do
+		body=$(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$gh_token" \
+			| curl -s --connect-timeout 3 --max-time 6 -K - "$api_url&page=$page")
+		[ -n "$body" ] || return
+		if ! jq -e 'type == "array"' <<< "$body" > /dev/null 2>&1; then
+			printf '%s' "$body"
+			return
+		fi
+		all=$(printf '%s\n%s' "$all" "$body" | jq -sc 'add')
+		[ "$(jq length <<< "$body")" -eq 100 ] || break
+	done
+	printf '%s' "$all"
+}
+response=$(github_repos)
 
 if [ -z "$response" ]; then
 	# On transient network timeout, serve stale cache if available for same credentials
@@ -92,10 +109,11 @@ if [ -z "$response" ]; then
 fi
 
 # Check if response is an error or array
-if echo "$response" | grep -q '"message":'; then
-	msg=$(echo "$response" | grep -o '"message": "[^"]*' | cut -d'"' -f4)
+if ! jq -e 'type == "array"' <<< "$response" > /dev/null 2>&1; then
+	msg=$(jq -r '.message // empty' <<< "$response" 2> /dev/null)
+	msg=${msg:-unexpected answer}
 	if [ "$format" = "json" ]; then
-		echo "{\"error\": \"GITHUB_API_ERROR\", \"message\": \"$msg\"}"
+		jq -nc --arg msg "$msg" '{error: "GITHUB_API_ERROR", message: $msg}'
 	else
 		echo "ERROR: GitHub API: $msg"
 	fi

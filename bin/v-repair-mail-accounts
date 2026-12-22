@@ -73,13 +73,18 @@ repair_domain() {
 
 		# Ensure Maildir subdirectories
 		local mdir="$HOMEDIR/$u/mail/$d/$acc"
+		# the customer owns these directories: never follow a link out of them
+		if [ -L "$HOMEDIR/$u/mail/$d" ] || [ -L "$mdir" ]; then
+			echo "WARNING: $mdir is a symbolic link, skipped" >&2
+			continue
+		fi
 		mkdir -p "$mdir/cur" "$mdir/new" "$mdir/tmp"
 		mkdir -p "$mdir/.Drafts/cur" "$mdir/.Drafts/new" "$mdir/.Drafts/tmp"
 		mkdir -p "$mdir/.Sent/cur" "$mdir/.Sent/new" "$mdir/.Sent/tmp"
 		mkdir -p "$mdir/.Trash/cur" "$mdir/.Trash/new" "$mdir/.Trash/tmp"
 		mkdir -p "$mdir/.Junk/cur" "$mdir/.Junk/new" "$mdir/.Junk/tmp"
-		chown -R "$u:mail" "$mdir" 2>/dev/null || true
-		chmod -R 770 "$mdir" 2>/dev/null || true
+		chown -R "$u:mail" "$mdir" 2> /dev/null || true
+		chmod -R 770 "$mdir" 2> /dev/null || true
 	done < "$passwd_file"
 
 	if [ "$modified" -eq 1 ]; then
@@ -90,31 +95,32 @@ repair_domain() {
 	rm -f "$tmp_file"
 
 	# Fix domain permissions
-	chmod 771 "$HOMEDIR/$u/conf/mail/$d" 2>/dev/null || true
-	chmod 660 "$HOMEDIR/$u/conf/mail/$d"/* 2>/dev/null || true
-	chown -R dovecot:mail "$HOMEDIR/$u/conf/mail/$d/passwd" 2>/dev/null || true
-	chown Debian-exim:mail "$HOMEDIR/$u/conf/mail/$d/accounts" 2>/dev/null || true
-	chmod 770 "$HOMEDIR/$u/mail/$d" 2>/dev/null || true
-	chown "$u:mail" "$HOMEDIR/$u/mail/$d" 2>/dev/null || true
+	chmod 771 "$HOMEDIR/$u/conf/mail/$d" 2> /dev/null || true
+	chmod 660 "$HOMEDIR/$u/conf/mail/$d"/* 2> /dev/null || true
+	chown -R dovecot:mail "$HOMEDIR/$u/conf/mail/$d/passwd" 2> /dev/null || true
+	chown Debian-exim:mail "$HOMEDIR/$u/conf/mail/$d/accounts" 2> /dev/null || true
+	chmod 770 "$HOMEDIR/$u/mail/$d" 2> /dev/null || true
+	chown "$u:mail" "$HOMEDIR/$u/mail/$d" 2> /dev/null || true
 }
 
 if [ -n "$user" ] && [ -n "$domain" ]; then
 	repair_domain "$user" "$domain"
 elif [ -n "$user" ]; then
-	for d in $(ls -d "$HOMEDIR/$user/conf/mail/"*/ 2>/dev/null | sed 's#/$##' | awk -F/ '{print $NF}'); do
+	for d in $(ls -d "$HOMEDIR/$user/conf/mail/"*/ 2> /dev/null | sed 's#/$##' | awk -F/ '{print $NF}'); do
 		repair_domain "$user" "$d"
 	done
 else
-	for u in $(ls "$HESTIA/data/users" 2>/dev/null); do
+	for u in "$HESTIA"/data/users/*/; do
+		u=$(basename "$u")
 		[ ! -d "$HOMEDIR/$u/conf/mail" ] && continue
-		for d in $(ls -d "$HOMEDIR/$u/conf/mail/"*/ 2>/dev/null | sed 's#/$##' | awk -F/ '{print $NF}'); do
+		for d in $(ls -d "$HOMEDIR/$u/conf/mail/"*/ 2> /dev/null | sed 's#/$##' | awk -F/ '{print $NF}'); do
 			repair_domain "$u" "$d"
 		done
 	done
 fi
 
 # Restart mail and imap services
-$BIN/v-restart-mail yes >/dev/null 2>&1 || true
+$BIN/v-restart-mail yes > /dev/null 2>&1 || true
 
 log_event "$OK" "$ARGUMENTS"
 exit 0

@@ -137,10 +137,21 @@ function authenticate_user($user, $password, $twofa = "") {
 		$v_user_agent = quoteshellarg($user_agent);
 
 		// Lockout keys on the address the edge proxy reports (X-Real-IP),
-		// so a remote attacker cannot lock the account owner out
-		$throttle_ip = filter_var($_SERVER["HTTP_X_REAL_IP"] ?? "", FILTER_VALIDATE_IP);
-		if ($throttle_ip === false) {
-			$throttle_ip = $ip;
+		// so a remote attacker cannot lock the account owner out. The header
+		// only counts when the local proxy sent it: on a direct connection to
+		// the panel port the client could write any address there.
+		$throttle_ip = $ip;
+		$peer = $_SERVER["REMOTE_ADDR"] ?? "";
+		$peer_is_local =
+			$peer === ($_SERVER["SERVER_ADDR"] ?? null) ||
+			($peer !== "" &&
+				filter_var(
+					$peer,
+					FILTER_VALIDATE_IP,
+					FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE,
+				) === false);
+		if ($peer_is_local) {
+			$throttle_ip = filter_var($_SERVER["HTTP_X_REAL_IP"] ?? "", FILTER_VALIDATE_IP) ?: $ip;
 		}
 		$v_throttle_ip = quoteshellarg($throttle_ip);
 

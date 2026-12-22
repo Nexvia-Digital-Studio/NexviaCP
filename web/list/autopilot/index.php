@@ -874,7 +874,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 				"v-notify-sys-channel " .
 				quoteshellarg("NexviaCP Autopilot test alert") .
 				" " .
-				quoteshellarg("all") .
+				quoteshellarg($cname !== "" ? $cname : "all") .
 				" " .
 				quoteshellarg("Test: " . $cname),
 			$out,

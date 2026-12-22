@@ -614,8 +614,8 @@ function renderStudioTableData(data) {
 		data.rows.forEach(r => {
 			tableHtml += '<tr style="border-bottom:1px solid var(--border-color, #334155);">';
 			data.headers.forEach(h => {
-				const val = r[h] !== null && r[h] !== undefined ? r[h] : '<span style="color:var(--color-text-muted); font-style:italic;">NULL</span>';
-				tableHtml += `<td style="padding:6px 10px; border:1px solid var(--border-color, #334155); max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(String(val))}</td>`;
+				const val = r[h] !== null && r[h] !== undefined ? escapeHtml(String(r[h])) : '<span style="color:var(--color-text-muted); font-style:italic;">NULL</span>';
+				tableHtml += `<td style="padding:6px 10px; border:1px solid var(--border-color, #334155); max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${val}</td>`;
 			});
 			tableHtml += '</tr>';
 		});

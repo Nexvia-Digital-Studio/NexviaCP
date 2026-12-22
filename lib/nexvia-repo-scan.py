@@ -233,9 +233,9 @@ def detect_runtime_version(base_dir, root_dir, tech_mode):
             for f in (".node-version", ".nvmrc"):
                 p = os.path.join(d, f)
                 if os.path.isfile(p):
-                    val = read_text(p).strip().lstrip("v").split()[0]
+                    val = read_text(p).strip().lstrip("v").split()
                     if val:
-                        return val
+                        return val[0]
             p = os.path.join(d, ".tool-versions")
             if os.path.isfile(p):
                 m = re.search(r"nodejs\s+v?([0-9A-Za-z_.-]+)", read_text(p))
@@ -1052,7 +1052,8 @@ def parse_compose(root, compose_rel):
                              "message": f"{name}: privileged:true — kurulum FORCE ister",
                              "hint": "Gerçekten gerekli mi? Normalde kaldırılmalı."})
         for mount in (svc.get("volumes") or []):
-            vol = mount if isinstance(mount, str) else ""
+            # "docker compose config" always prints the long form
+            vol = mount if isinstance(mount, str) else str(mount.get("source") or "")
             if "docker.sock" in vol:
                 warnings.append({"level": "error",
                                  "message": f"{name}: docker.sock bağlanıyor — kurulum FORCE ister",

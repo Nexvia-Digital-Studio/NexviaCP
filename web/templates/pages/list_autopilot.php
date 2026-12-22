@@ -1144,7 +1144,7 @@ $sev_tone = static function (string $s): string {
 			<div class="nx-ap-sec-head">
 				<div>
 					<h2><?= __tr("Smart Resource Governance & Host RAM Budget", "Akıllı Kaynak Yönetimi & Sunucu RAM Bütçesi") ?></h2>
-					<p><?= sprintf(__tr("Allocated %d MB / Budget Cap %d MB (%d%% of %d MB host RAM). Attack-locked domains are blocked from scaling up.", "Tahsis: %d MB / Bütçe Sınırı: %d MB (%d MB RAM'in %%%d'i). Saldırı kilitli domainlere RAM artışı engellenir."), $alloc_mb, $budget_mb, (int) ($host["ram_budget_pct"] ?? 85), $total_mb) ?></p>
+					<p><?= sprintf(__tr("Allocated %d MB / Budget Cap %d MB (%d%% of %d MB host RAM). Attack-locked domains are blocked from scaling up.", "Tahsis: %1$d MB / Bütçe Sınırı: %2$d MB (%4$d MB RAM'in %%%3$d'i). Saldırı kilitli domainlere RAM artışı engellenir."), $alloc_mb, $budget_mb, (int) ($host["ram_budget_pct"] ?? 85), $total_mb) ?></p>
 				</div>
 				<div class="nx-ap-btn-row">
 					<form method="post" action="/list/autopilot/?tab=resources">
@@ -1185,7 +1185,7 @@ $sev_tone = static function (string $s): string {
 						<?php else: foreach ($gov_domains as $gd_name => $gd):
 							$du = (string) ($gd["USER"] ?? "admin");
 							$dn = (string) ($gd["DOMAIN"] ?? $gd_name);
-							$st = strtolower((string) ($gd["STATUS"] ?? "active"));
+							$st = strtolower((string) ($gd["STATUS"] ?? "unknown"));
 							$prio = (int) ($gd["PRIORITY"] ?? 0);
 							$locked = !empty($gd["ATTACK_LOCKED"]);
 						?>
@@ -1195,12 +1195,12 @@ $sev_tone = static function (string $s): string {
 									<?php if ($locked): ?><span class="nx-ap-badge nx-ap-badge--crit">ATTACK LOCK</span><?php endif; ?>
 								</th>
 								<td>
-									<span class="nx-ap-badge nx-ap-badge--<?= $st === "boosted" ? "warn" : ($st === "idle" ? "muted" : "ok") ?>"><?= htmlspecialchars(strtoupper($st)) ?></span>
-									<small><?= (int) ($gd["DEMAND_SCORE"] ?? 0) ?>/100</small>
+									<span class="nx-ap-badge nx-ap-badge--<?= $st === "boosted" ? "warn" : (in_array($st, ["idle", "unknown"], true) ? "muted" : "ok") ?>"><?= htmlspecialchars(strtoupper($st)) ?></span>
+									<small><?= isset($gd["DEMAND_SCORE"]) ? (int) $gd["DEMAND_SCORE"] : "-" ?>/100</small>
 								</td>
 								<td><code><?= htmlspecialchars((string) ($gd["MEMORY_HIGH"] ?? "-")) ?> / <?= htmlspecialchars((string) ($gd["MEMORY_MAX"] ?? "-")) ?></code></td>
 								<td><code><?= htmlspecialchars((string) ($gd["CPU_QUOTA"] ?? "-")) ?></code></td>
-								<td><?= (int) ($gd["REQ_COUNT_10M"] ?? 0) ?> req · <?= (int) ($gd["AVG_RT_MS"] ?? 0) ?> ms</td>
+								<td><?= isset($gd["REQ_COUNT_10M"]) ? (int) $gd["REQ_COUNT_10M"] . " req · " . (int) ($gd["AVG_RT_MS"] ?? 0) . " ms" : "-" ?></td>
 								<td>
 									<form method="post" action="/list/autopilot/?tab=resources" class="nx-ap-inline-form">
 										<input type="hidden" name="token" value="<?= htmlspecialchars($token) ?>">

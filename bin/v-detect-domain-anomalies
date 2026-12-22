@@ -660,7 +660,7 @@ send_anomaly_email() {
 
 	# Get admin email
 	local admin_email
-	admin_email=$(grep "^CONTACT" "$HESTIA/data/users/admin/user.conf" 2> /dev/null | cut -d"'" -f2)
+	admin_email=$(grep "^CONTACT" "$HESTIA/data/users/${ROOT_USER:-admin}/user.conf" 2> /dev/null | cut -d"'" -f2)
 	[ -z "$admin_email" ] && return 0
 
 	local hostname
@@ -687,7 +687,7 @@ Bu e-posta otomatik olarak NexviaCP Anomali Tespit Motoru tarafından gönderilm
 	if command -v mail > /dev/null 2>&1; then
 		echo "$body" | mail -s "$subject" "$admin_email" 2> /dev/null
 	elif [ -x "$HESTIA/bin/v-add-user-notification" ]; then
-		$HESTIA/bin/v-add-user-notification admin "Anomali: $domain" "$(echo "$anomaly_output" | head -5 | sed 's/ANOMALY|//g' | sed 's/|/ /g')" 2> /dev/null
+		$HESTIA/bin/v-add-user-notification "${ROOT_USER:-admin}" "Anomali: $domain" "$(echo "$anomaly_output" | head -5 | sed 's/ANOMALY|//g' | sed 's/|/ /g')" 2> /dev/null
 	fi
 }
 

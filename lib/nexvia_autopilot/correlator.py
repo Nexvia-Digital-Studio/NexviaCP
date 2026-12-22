@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import ipaddress
-import json
-import os
+import re
 import subprocess
 import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 from .ban_log import recently_banned_ips
 from .executor import dispatch_action, notify_unified
@@ -35,6 +34,9 @@ from .telemetry import (
 )
 
 
+TRUSTED_PROXY_CONF = Path("/etc/nginx/conf.d/cloudflare.inc")
+
+
 def _load_whitelist_ips() -> Set[str]:
     """Load global whitelisted IPs/CIDRs so auto-ban NEVER locks out admins."""
     wl: Set[str] = {"127.0.0.1", "::1"}
@@ -52,6 +54,15 @@ def _load_whitelist_ips() -> Set[str]:
                         wl.add(ip)
         except OSError:
             pass
+    # Banning a proxy edge or the server itself would take down every site behind it.
+    try:
+        wl.update(entry.name for entry in (hestia / "data" / "ips").iterdir())
+    except OSError:
+        pass
+    try:
+        wl.update(re.findall(r"^\s*set_real_ip_from\s+([0-9a-fA-F:./]+);", TRUSTED_PROXY_CONF.read_text(encoding="utf-8"), re.M))
+    except OSError:
+        pass
     return wl
 
 
@@ -115,26 +126,26 @@ def _read_ddos_state() -> Dict[str, Any]:
     }
 
 
+def _event_age(event: Dict[str, Any], now_ts: float) -> Optional[float]:
+    """Seconds since a healing event, None when its time cannot be read."""
+    value = event.get("timestamp") or event.get("time")
+    try:
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        return now_ts - float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _read_healing_state() -> Dict[str, Any]:
     base = Path("/var/lib/hestia/healing")
     summary = read_json(base / "summary.json", {})
     events = read_json(base / "events.json", [])
     if not isinstance(events, list):
         events = []
-    recent_24h = 0
-    now_ts = datetime.now(timezone.utc).timestamp()
-    for ev in events:
-        ts_val = ev.get("timestamp") or ev.get("time") or ""
-        try:
-            if isinstance(ts_val, (int, float)):
-                if now_ts - float(ts_val) <= 86400:
-                    recent_24h += 1
-            elif isinstance(ts_val, str) and ts_val:
-                dt = datetime.fromisoformat(ts_val.replace("Z", "+00:00"))
-                if now_ts - dt.timestamp() <= 86400:
-                    recent_24h += 1
-        except Exception:
-            pass
+    now_ts = time.time()
+    ages = [_event_age(ev, now_ts) for ev in events]
+    recent_24h = sum(age is not None and age <= 86400 for age in ages)
     return {
         "summary": summary,
         "events_count": len(events),
@@ -219,7 +230,14 @@ def _read_anomalies_state() -> Dict[str, Any]:
     }
 
 
+def _memory_mb(value: Any) -> int:
+    """systemd size ("512M", "2G") -> MB; "unlimited" reserves nothing countable."""
+    match = re.fullmatch(r"(\d+)([MG])", str(value or ""))
+    return int(match[1]) * (1024 if match[2] == "G" else 1) if match else 0
+
+
 def _read_governance_state() -> Dict[str, Any]:
+    """State files of nexvia-demand-engine.py (upper-case keys)."""
     gov_dir = Path("/var/lib/hestia/governance")
     domains: List[Dict[str, Any]] = []
     total_allocated_mb = 0
@@ -229,12 +247,11 @@ def _read_governance_state() -> Dict[str, Any]:
             if jf.name in ("ddos-guard.json", "docker-stats.snapshot.json"):
                 continue
             row = read_json(jf, {})
-            if not isinstance(row, dict) or "domain" not in row:
+            if not isinstance(row, dict) or "DOMAIN" not in row:
                 continue
             domains.append(row)
-            mem_max_mb = int(row.get("mem_max_mb", 0) or 0)
-            total_allocated_mb += mem_max_mb
-            if str(row.get("state", "")).lower() == "boosted":
+            total_allocated_mb += _memory_mb(row.get("MEMORY_MAX"))
+            if str(row.get("STATUS", "")).lower() == "boosted":
                 boosted_count += 1
     return {
         "domains_count": len(domains),
@@ -274,7 +291,7 @@ def _read_malware_state() -> Dict[str, Any]:
                     "user": mf.parent.parent.name,
                     "domain": mf.stem,
                     "threats": len(findings),
-                    "scanned_at": rep.get("scanned_at") or rep.get("timestamp"),
+                    "scanned_at": rep.get("scan_time"),
                 })
     return {
         "total_threats": total_threats,
@@ -440,7 +457,8 @@ def correlate_and_react(
             if lf.name.endswith(".error.log") or lf.name.endswith(".bytes"):
                 continue
             domain = lf.name[:-4]
-            evs = read_recent_log_events(lf, window_sec=waf_window)
+            # The panel's own log format has no quotes around the request
+            evs = read_recent_log_events(lf, window_sec=waf_window, include_native_request=True)
             if not evs:
                 continue
             summary = summarize_domain_events(evs)
@@ -492,9 +510,12 @@ def correlate_and_react(
 
     # Rule 3: Healing OOM <-> Resource Governance correlation
     for ev in healing.get("recent_events", [])[:10]:
-        root_cause = str(ev.get("root_cause", "") or ev.get("cause", "")).upper()
-        service = str(ev.get("service", "") or ev.get("target", ""))
-        if "OOM" in root_cause or "MAX_CHILDREN" in root_cause:
+        age = _event_age(ev, time.time())
+        if age is None or age > 1800:
+            continue
+        root_cause = str(ev.get("type", ""))
+        service = str(ev.get("service", ""))
+        if "OOM" in root_cause or "max_children" in str(ev.get("diagnosis", "")):
             inc = upsert_incident(
                 correlation_key=f"oom_healing:{service}",
                 title=f"Memory Pressure Triggered Healing on {service}",
@@ -512,11 +533,11 @@ def correlate_and_react(
         dom = str(an.get("domain", ""))
         metric = str(an.get("metric", ""))
         if metric in ("error_5xx", "error_rate", "requests") and str(an.get("severity", "")).lower() == "critical":
-            dom_gov = next((d for d in gov.get("domains", []) if d.get("domain") == dom), None)
+            dom_gov = next((d for d in gov.get("domains", []) if d.get("DOMAIN") == dom), None)
             evidence: Dict[str, Any] = {"anomaly": an}
             if dom_gov:
-                evidence["resource_state"] = dom_gov.get("state")
-                evidence["distress_score"] = dom_gov.get("score")
+                evidence["resource_state"] = dom_gov.get("STATUS")
+                evidence["distress_score"] = dom_gov.get("DEMAND_SCORE")
             inc = upsert_incident(
                 correlation_key=f"anomaly_domain:{dom}:{metric}",
                 title=f"Critical Domain Anomaly on {dom} ({metric})",
@@ -577,7 +598,7 @@ def correlate_and_react(
             last_seen = datetime.fromisoformat(inc["updated_at"]).timestamp()
             if key.startswith("anomaly_domain:"):
                 resolve_incident(inc["id"], actor="autopilot")
-            elif key.startswith("waf_offender:") and now - last_seen >= 1800:
+            elif key.startswith(("waf_offender:", "oom_healing:")) and now - last_seen >= 1800:
                 resolve_incident(inc["id"], actor="autopilot")
             elif key in immediate_keys and (key == "malware_detected" or now - last_seen >= 900):
                 resolve_incident(inc["id"], actor="autopilot")

@@ -64,7 +64,7 @@ if (!empty($services)) {
 						<?= tohtml($is_tr ? "Fiziksel Bellek (RAM)" : "Total System RAM") ?>
 					</div>
 					<h2 style="margin:6px 0 0 0; font-size:1.5rem; font-weight:bold; color:var(--color-text, #fff);">
-						<?= round(($live_ram["used_mb"] ?? 3072) / 1024, 1) ?> GB <span style="font-size:12px; font-weight:normal; color:var(--color-text-muted, #94a3b8);">/ <?= round(($live_ram["total_mb"] ?? 15974) / 1024, 1) ?> GB (<?= $live_ram["used_pct"] ?? 19 ?>%)</span>
+						<?= $live_ram ? round($live_ram["used_mb"] / 1024, 1) : "-" ?> GB <span style="font-size:12px; font-weight:normal; color:var(--color-text-muted, #94a3b8);">/ <?= $live_ram ? round($live_ram["total_mb"] / 1024, 1) : "-" ?> GB (<?= $live_ram["used_pct"] ?? "-" ?>%)</span>
 					</h2>
 				</div>
 				<div style="width:40px; height:40px; border-radius:8px; background:rgba(34, 197, 94, 0.12); display:flex; align-items:center; justify-content:center;">
@@ -72,7 +72,7 @@ if (!empty($services)) {
 				</div>
 			</div>
 			<div style="margin-top:10px; font-size:11.5px; color:var(--icon-color-green, #22c55e);">
-				🟢 <?= tohtml($is_tr ? "Boş/Kullanılabilir: " . round(($live_ram["free_mb"] ?? 12902) / 1024, 1) . " GB" : "Available: " . round(($live_ram["free_mb"] ?? 12902) / 1024, 1) . " GB") ?>
+				🟢 <?= tohtml(($is_tr ? "Boş/Kullanılabilir: " : "Available: ") . ($live_ram ? round($live_ram["free_mb"] / 1024, 1) : "-") . " GB") ?>
 			</div>
 		</div>
 
@@ -198,10 +198,11 @@ if (!empty($services)) {
 							<?php foreach ($domains as $d_key => $d_val): 
 								$d_name = $d_val["DOMAIN"] ?? $d_key;
 								$d_user = $d_val["USER"] ?? $user_plain;
+								$d_known = isset($d_val["MEMORY_USAGE_MB"]);
 								$d_mem = (int)($d_val["MEMORY_USAGE_MB"] ?? 0);
-								$d_high = $d_val["MEMORY_HIGH"] ?? "256M";
-								$d_cpu = $d_val["CPU_QUOTA"] ?? "100%";
-								$d_status = $d_val["STATUS"] ?? "active";
+								$d_high = $d_val["MEMORY_HIGH"] ?? "-";
+								$d_cpu = $d_val["CPU_QUOTA"] ?? "-";
+								$d_status = $d_val["STATUS"] ?? "unknown";
 								$d_prio = (int)($d_val["PRIORITY"] ?? 0);
 								$d_workers = (int)($d_val["PHP_WORKERS"] ?? 0);
 								$d_suspended = $d_val["SUSPENDED"] ?? "no";
@@ -244,7 +245,7 @@ if (!empty($services)) {
 									<!-- Live RAM Usage -->
 									<td style="padding: 12px 14px; vertical-align: middle; white-space: nowrap;">
 										<span style="font-weight: 700; font-size: 13.5px; color: <?= $d_mem > 512 ? 'var(--icon-color-orange, #f97316)' : 'var(--color-text, #fff)' ?>;">
-											<?= $d_mem > 0 ? $d_mem . " MB" : "<10 MB" ?>
+											<?= !$d_known ? "-" : ($d_mem > 0 ? $d_mem . " MB" : "&lt;10 MB") ?>
 										</span>
 										<?php 
 											if ($is_standalone) {
@@ -269,10 +270,10 @@ if (!empty($services)) {
 									<td style="padding: 12px 14px; vertical-align: middle; white-space: nowrap;">
 										<div style="font-size: 13px; font-weight: 700; color: <?= $d_req_1h > 100 ? 'var(--icon-color-blue, #38bdf8)' : 'var(--color-text, #fff)' ?>;">
 											<i class="fas fa-arrow-trend-up u-mr5" style="font-size: 11px;"></i>
-											<?= number_format($d_req_1h) ?> <?= tohtml($is_tr ? "istek" : "req") ?>
+											<?= $d_known ? number_format($d_req_1h) : "-" ?> <?= tohtml($is_tr ? "istek" : "req") ?>
 										</div>
 										<div style="font-size: 10.5px; color: var(--color-text-muted, #94a3b8); display: flex; gap: 6px;">
-											<span><i class="fas fa-bolt" style="color: var(--icon-color-orange, #f97316);"></i> <?= $d_dyn_1h ?> din/api</span>
+											<span><i class="fas fa-bolt" style="color: var(--icon-color-orange, #f97316);"></i> <?= $d_known ? $d_dyn_1h : "-" ?> din/api</span>
 											<?php if ($d_users_1h > 0): ?>
 												<span>· <i class="fas fa-users"></i> <?= $d_users_1h ?> tekil</span>
 											<?php endif; ?>
@@ -297,6 +298,10 @@ if (!empty($services)) {
 										<?php elseif ($d_status === 'boosted' || $d_status === 'vip'): ?>
 											<span class="badge badge-purple" style="font-size: 11px; padding: 4px 8px;">
 												<i class="fas fa-rocket u-mr5"></i><?= tohtml($is_tr ? "Güçlendirilmiş" : "Boosted") ?>
+											</span>
+										<?php elseif ($d_status === 'unknown'): ?>
+											<span class="badge badge-secondary" style="font-size: 11px; padding: 4px 8px;">
+												<i class="fas fa-circle-question u-mr5"></i><?= tohtml($is_tr ? "Henüz ölçülmedi" : "Not measured yet") ?>
 											</span>
 										<?php else: ?>
 											<span class="badge badge-info" style="font-size: 11px; padding: 4px 8px;">
@@ -409,9 +414,9 @@ if (!empty($services)) {
 							</tr>
 						<?php else: ?>
 							<?php foreach ($docker_apps as $a_name => $a_info):
-								$a_status = $a_info["STATUS"] ?? "running";
-								$a_type = $a_info["TEMPLATE"] ?? "docker";
-								$a_mem = $a_info["MEMORY_HIGH"] ?? "512M";
+								$a_status = $a_info["state"] ?? "unknown";
+								$a_type = "docker";
+								$a_mem = $a_info["memory"] ?? "-";
 							?>
 								<tr class="res-item-row" data-name="<?= tohtml(strtolower($a_name)) ?>" style="border-bottom: 1px solid var(--border-color, #334155);">
 									<td style="padding: 12px 14px; vertical-align: middle;">
@@ -424,8 +429,8 @@ if (!empty($services)) {
 										<?= tohtml($a_mem) ?>
 									</td>
 									<td style="padding: 12px 14px; vertical-align: middle; text-align: center;">
-										<span class="badge badge-success" style="font-size: 11px; padding: 4px 8px;">
-											🟢 <?= tohtml($a_status) ?>
+										<span class="badge <?= $a_status === "running" ? "badge-success" : ($a_status === "failed" ? "badge-danger" : "badge-secondary") ?>" style="font-size: 11px; padding: 4px 8px;">
+											<?= tohtml($a_status) ?>
 										</span>
 									</td>
 									<td style="padding: 12px 16px; vertical-align: middle; text-align: right; white-space: nowrap;">

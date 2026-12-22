@@ -3,7 +3,6 @@ title: Cache Governance
 description: Install Redis/Memcached, assign per-domain Redis databases, manage nginx FastCGI cache, purge caches and inspect hit ratios and slow SQL.
 ---
 
-
 Object caching and full-page caching in NexviaCP are first-class citizens: Redis or Memcached can be installed with one command, each domain can get a dedicated Redis database (auto-injected into its `.env`), nginx FastCGI caching can be toggled per domain, and a governance view collects Redis memory stats, hit/miss ratios, domain cache mappings and slow SQL summaries in one place.
 
 ## Commands
@@ -11,9 +10,9 @@ Object caching and full-page caching in NexviaCP are first-class citizens: Redis
 ### Install object cache backends
 
 ```bash
-v-add-sys-redis      # Redis server + PHP redis extension
-v-add-sys-memcached  # Memcached server + PHP memcached extension
-v-delete-sys-redis   # remove Redis
+v-add-sys-redis     # Redis server + PHP redis extension
+v-add-sys-memcached # Memcached server + PHP memcached extension
+v-delete-sys-redis  # remove Redis
 ```
 
 ### Assign a Redis database to a domain
@@ -43,6 +42,9 @@ v-purge-nginx-cache user domain.tld
 
 v-purge-web-domain-cache USER DOMAIN [CACHE_TYPE]
 v-purge-web-domain-cache admin mysite.com all
+
+# whole server: every Redis database and all nginx caches, or one Redis database
+v-purge-sys-cache [REDIS_DB]
 ```
 
 `v-purge-web-domain-cache` clears Redis keys **and** flushes the nginx FastCGI/proxy microcache for the domain in one call — use it after deploys or content changes.

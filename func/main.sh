@@ -76,6 +76,7 @@ E_DB=17
 E_RRD=18
 E_UPDATE=19
 E_RESTART=20
+E_BACKUP=21
 
 # Detect operating system
 detect_os() {
@@ -617,7 +618,7 @@ update_object_value() {
 	# CVE-2026-108390: reject single quotes and newlines in new values so
 	# untrusted input can never break out of KEY='val' in $USER_DATA/*.conf.
 	case "$5" in
-		*"'"*|*$'\n'*|*$'\r'*)
+		*"'"* | *$'\n'* | *$'\r'*)
 			check_result "$E_INVALID" "Invalid character in object value for $4"
 			;;
 	esac
@@ -1892,8 +1893,8 @@ user_exec() {
 # administrator are fine: only the part the user controls is checked.)
 is_user_path_nosymlink() {
 	local path="$1" home="$HOMEDIR/$user" home_real resolved
-	home_real=$(realpath -m -- "$home" 2>/dev/null)
-	resolved=$(realpath -m -- "$path" 2>/dev/null)
+	home_real=$(realpath -m -- "$home" 2> /dev/null)
+	resolved=$(realpath -m -- "$path" 2> /dev/null)
 	if [ -z "$home_real" ] || [ -z "$resolved" ] || [[ "$path" != "$home/"* ]] \
 		|| [ "$resolved" != "$home_real/${path#"$home"/}" ]; then
 		check_result "$E_FORBIDEN" "unsafe path (symlink or outside the user's home): $path"
@@ -1916,7 +1917,7 @@ user_env_edit() {
 	dir=$(dirname -- "$file")
 	tmp=$(user_exec mktemp -- "$dir/.env.nexvia.XXXXXX") || return 1
 	{
-		user_exec cat -- "$file" 2>/dev/null | grep -v -- "^${key}="
+		user_exec cat -- "$file" 2> /dev/null | grep -v -- "^${key}="
 		if [ "$set_value" = "1" ]; then
 			printf '%s="%s"\n' "$key" "$(printf '%s' "$value" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 		fi

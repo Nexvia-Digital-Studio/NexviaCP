@@ -2,6 +2,35 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased][NexviaCP] - Full audit
+
+### Security
+
+- **SQL files of a deployed repository no longer run as root.** The database
+  client executes `\!` lines, so a `schema.sql` (also one from a pull request)
+  could open a root shell. DB Studio had the same hole.
+- GitHub deploys, PR previews and rollbacks write to the customer's folder with
+  the customer's own privileges; a planted link can no longer redirect them.
+- The DDoS guard trusts `X-Forwarded-For` only from its own proxy.
+- Automatic bans never hit Cloudflare's edge addresses or the server's own IPs.
+
+### Fixed
+
+- phpPgAdmin single sign-on never worked and its clean-up could drop tables.
+- Failed Docker volume and restic backups were reported as successful.
+- Repeated WAF offenders are recognised in the panel's log format.
+- Domains could be suspended because of a wrong expiry date.
+- The repository list is no longer limited to 100 entries.
+- The resources page shows "not measured yet" instead of invented values.
+- The updates page compares the installed commit with GitHub.
+- Blue-green containers keep memory, CPU and isolation settings of the service.
+- Dovecot settings are validated before use and restored when rejected.
+- Editing a web domain does not wait for Cloudflare any more.
+
+### Added
+
+- `v-purge-sys-cache`, retention for cloud backups.
+
 ## [Unreleased][NexviaCP] - Customer panel authorization audit
 
 ### Security
@@ -42,15 +71,15 @@ panel installation.
 - **Zero-downtime, resource-friendly automatic redeploys for docker apps.**
   `v-update-docker-app`'s background worker now runs a blue-green deploy:
   new images are built/pulled while the old stack keeps serving (niced with
-  `nice 19`/`ionice idle` and serialized behind a *global* build lock, so
+  `nice 19`/`ionice idle` and serialized behind a _global_ build lock, so
   concurrent webhooks can never stampede the CPU/disk — slow is fine by
-  design), changed *stateless* services get a green copy on a fresh loopback
+  design), changed _stateless_ services get a green copy on a fresh loopback
   port (derived from the resolved compose config: same networks, env,
   volumes, healthcheck), the greens are health-gated — a container that
   never comes up is removed, the deploy fails loudly and the live stack
   stays untouched (rollback by construction) — and only then nginx is
   flipped to the green ports (registry rewrite + graceful reload, no dropped
-  requests) before the old containers retire. Changed *stateful* services
+  requests) before the old containers retire. Changed _stateful_ services
   (named volume / db-like name) are recreated by compose directly with a
   loud "short blip" note, ready-made `image:` references are now **pulled on
   every deploy** (previously a retagged image silently kept running the old
@@ -74,7 +103,7 @@ panel installation.
   (2) Services that publish no host port (internal-only, e.g. a private
   searxng) no longer try to join the green-flip — nginx can only flip ported
   services, so portless ones are recreated in place by `compose up -d
-  --no-deps` instead (short restart, no external traffic impact).
+--no-deps` instead (short restart, no external traffic impact).
   (3) Self-heal: a service with neither a compose (blue) nor a green
   container running — after manual deletion or an unexpected death — is put
   back into the recreate plan; before, the dry-run said "Create", the plan
@@ -82,7 +111,7 @@ panel installation.
 - **GitHub webhook deploys no longer stall on a dirty working tree.**
   `v-update-web-domain-git` replaced the bare `git pull` with
   fetch + `merge --ff-only`, falling back to an audited `reset --hard
-  origin/<branch>` when the site's tree is locally modified or diverged —
+origin/<branch>` when the site's tree is locally modified or diverged —
   the normal state for apps that overwrite tracked files at runtime (e.g.
   an e-commerce admin replacing committed `uploads/` images). Untracked
   runtime files (fresh uploads) are never deleted; overwritten paths and
@@ -111,7 +140,7 @@ panel installation.
   `v-change-web-domain-cgroup` and `v-update-web-domain-cgroup` were missing
   the `# Argument definition` block (`user=$1; domain=$2; ...`), so every
   positional argument arrived empty and the scripts failed with misleading
-  errors (e.g. "web domain  doesn't exist") — from the web UI as well.
+  errors (e.g. "web domain doesn't exist") — from the web UI as well.
 - **`memory_to_bytes()` is now defined before it is used.** In both
   `v-change-web-domain-cgroup` and `v-update-web-domain-cgroup` the helper
   was defined after the final `exit`, so it could never execute and all

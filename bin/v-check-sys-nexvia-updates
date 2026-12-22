@@ -5,14 +5,14 @@
 # Includes
 [ -f /etc/hestiacp/hestia.conf ] && source /etc/hestiacp/hestia.conf
 [ -f "$HESTIA/func/main.sh" ] && source "$HESTIA/func/main.sh"
-[ -f "$HESTIA/conf/hestia.conf" ] && source_conf "$HESTIA/conf/hestia.conf" 2>/dev/null || true
+[ -f "$HESTIA/conf/hestia.conf" ] && source_conf "$HESTIA/conf/hestia.conf" 2> /dev/null || true
 
 format=${1:-json}
 gh_token="$GITHUB_TOKEN"
 
 # Validate requested output format
 case "$format" in
-	json|text|shell)
+	json | text | shell)
 		;;
 	*)
 		echo "ERROR: Invalid format '$format' (supported: json, text, shell)."
@@ -27,49 +27,51 @@ trap 'rm -f "$tmp_nx" "$tmp_up"' EXIT
 # Feed the auth token via a curl config on stdin so it never appears
 # on the process command line (/proc safe)
 if [ -n "$gh_token" ]; then
-	printf 'header = "Authorization: Bearer %s"\n' "$gh_token" |
-		curl -s -K - -H "Accept: application/vnd.github+json" \
+	printf 'header = "Authorization: Bearer %s"\n' "$gh_token" \
+		| curl -s --connect-timeout 3 --max-time 8 -K - -H "Accept: application/vnd.github+json" \
 			"https://api.github.com/repos/Nexvia-Digital-Studio/NexviaCP/commits/main" \
-			> "$tmp_nx" 2>/dev/null
+			> "$tmp_nx" 2> /dev/null
 else
-	curl -s -H "Accept: application/vnd.github+json" \
+	curl -s --connect-timeout 3 --max-time 8 -H "Accept: application/vnd.github+json" \
 		"https://api.github.com/repos/Nexvia-Digital-Studio/NexviaCP/commits/main" \
-		> "$tmp_nx" 2>/dev/null
+		> "$tmp_nx" 2> /dev/null
 fi
-curl -s -H "Accept: application/vnd.github+json" "https://api.github.com/repos/hestiacp/hestiacp/releases/latest" > "$tmp_up" 2>/dev/null
+curl -s --connect-timeout 3 --max-time 8 -H "Accept: application/vnd.github+json" "https://api.github.com/repos/hestiacp/hestiacp/releases/latest" > "$tmp_up" 2> /dev/null
 
-python3 - "$tmp_nx" "$tmp_up" "$format" << 'PYEOF'
-import json, sys, os
+# Commit the panel was installed from (written by nexvia-apply-source.sh and
+# v-update-sys-nexvia)
+installed_sha=$(head -c 40 "$HESTIA/conf/nexvia-commit" 2> /dev/null)
+
+python3 - "$tmp_nx" "$tmp_up" "$format" "$installed_sha" << 'PYEOF'
+import json, sys
 
 tmp_nx = sys.argv[1]
 tmp_up = sys.argv[2]
 format_arg = sys.argv[3] if len(sys.argv) > 3 else "json"
 
-nexvia_data = {}
-try:
-    with open(tmp_nx, "r") as f:
-        nexvia_data = json.load(f)
-except:
-    pass
+def read_answer(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            answer = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return answer if isinstance(answer, dict) else {}
 
-upstream_data = {}
-try:
-    with open(tmp_up, "r") as f:
-        upstream_data = json.load(f)
-except:
-    pass
+nexvia_data = read_answer(tmp_nx)
+upstream_data = read_answer(tmp_up)
 
-sha = nexvia_data.get("sha", "latest")[:7] if isinstance(nexvia_data, dict) else "latest"
-full_sha = nexvia_data.get("sha", "latest") if isinstance(nexvia_data, dict) else "latest"
-msg = nexvia_data.get("commit", {}).get("message", "NexviaCP Core Updates") if isinstance(nexvia_data, dict) else "NexviaCP Core"
-date = nexvia_data.get("commit", {}).get("author", {}).get("date", "") if isinstance(nexvia_data, dict) else ""
-author = nexvia_data.get("commit", {}).get("author", {}).get("name", "Nexvia Digital Studio") if isinstance(nexvia_data, dict) else "Nexvia"
-html_url = nexvia_data.get("html_url", "https://github.com/Nexvia-Digital-Studio/NexviaCP") if isinstance(nexvia_data, dict) else "https://github.com/Nexvia-Digital-Studio/NexviaCP"
+installed = sys.argv[4] if len(sys.argv) > 4 else ""
 
-up_tag = upstream_data.get("tag_name", "v1.10.4") if isinstance(upstream_data, dict) else "v1.10.4"
-up_name = upstream_data.get("name", "Service Release") if isinstance(upstream_data, dict) else "Service Release"
-up_date = upstream_data.get("published_at", "") if isinstance(upstream_data, dict) else ""
-up_url = upstream_data.get("html_url", "https://github.com/hestiacp/hestiacp/releases") if isinstance(upstream_data, dict) else "https://github.com/hestiacp/hestiacp/releases"
+# An unreachable or refusing GitHub answers without these keys: say "unknown"
+# instead of showing made-up release data.
+commit = nexvia_data.get("commit") or {}
+author_info = commit.get("author") or {}
+full_sha = nexvia_data.get("sha") or ""
+sha = full_sha[:7]
+if full_sha and installed:
+    up_to_date = "yes" if full_sha == installed else "no"
+else:
+    up_to_date = "unknown"
 
 out = {
     "nexvia": {
@@ -77,26 +79,28 @@ out = {
         "branch": "main",
         "latest_sha": sha,
         "full_sha": full_sha,
-        "latest_message": msg,
-        "author": author,
-        "latest_date": date,
-        "commit_url": html_url,
-        "up_to_date": "yes"
+        "installed_sha": installed[:7],
+        "latest_message": commit.get("message") or "",
+        "author": author_info.get("name") or "",
+        "latest_date": author_info.get("date") or "",
+        "commit_url": nexvia_data.get("html_url") or "https://github.com/Nexvia-Digital-Studio/NexviaCP",
+        "up_to_date": up_to_date
     },
     "upstream_hestia": {
         "repo": "hestiacp/hestiacp",
-        "latest_version": up_tag,
-        "title": up_name,
-        "published_at": up_date,
-        "changelog_url": up_url
+        "latest_version": upstream_data.get("tag_name") or "",
+        "title": upstream_data.get("name") or "",
+        "published_at": upstream_data.get("published_at") or "",
+        "changelog_url": upstream_data.get("html_url") or "https://github.com/hestiacp/hestiacp/releases"
     }
 }
 
 if format_arg == "json":
     print(json.dumps(out, indent=4, ensure_ascii=False))
 else:
-    print(f"NexviaCP: {sha} - {msg}")
-    print(f"Upstream Hestia: {up_tag}")
+    print(f"NexviaCP: {sha or 'unknown'} - {commit.get('message') or ''}")
+    print(f"Installed: {installed[:7] or 'unknown'} (up to date: {up_to_date})")
+    print(f"Upstream Hestia: {upstream_data.get('tag_name') or 'unknown'}")
 PYEOF
 
 rm -f "$tmp_nx" "$tmp_up"

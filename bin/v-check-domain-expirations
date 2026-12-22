@@ -72,6 +72,8 @@ for user in $user_list; do
 	# We process line by line
 	while IFS= read -r line || [ -n "$line" ]; do
 		[ -z "$line" ] && continue
+		# Records without these keys must not inherit the previous domain's date
+		DOMAIN='' DATE='' TIME='' SUSPENDED='' EXPIRY_DATE='' EXPIRY_TYPE='' EXPIRY_UPDATED=''
 		parse_object_kv_list "$line"
 		[ -z "$DOMAIN" ] && continue
 

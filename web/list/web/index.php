@@ -238,9 +238,10 @@ if (!empty($_POST["deploy_repo"]) && ($_SESSION["userContext"] ?? "") === "admin
 				$return_var,
 			);
 			if ($return_var == 0) {
-				$_SESSION["ok_msg"] = $is_tr
-					? "Web sitesi başarıyla kuruldu ve yayınlandı: "
-					: _("Web site deployed successfully: ") . $_POST["deploy_domain"];
+				$_SESSION["ok_msg"] =
+					($is_tr
+						? "Web sitesi başarıyla kuruldu ve yayınlandı: "
+						: _("Web site deployed successfully: ")) . $v_domain_name;
 				// the deployer reports .env values still missing (post-deploy notice)
 				$req_keys = "";
 				if (is_array($output)) {

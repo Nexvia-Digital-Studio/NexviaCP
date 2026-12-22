@@ -210,8 +210,10 @@ _UNINDEXABLE_TYPES = {
     "json", "geometry", "point", "linestring", "polygon",
 }
 
-def _mysql_query_lines(sql, db=None):
+def _mysql_query_lines(sql, db=None, raw=False):
     cmd = ["mysql", "-N", "-B"]
+    if raw:
+        cmd.append("--raw")  # -B prints the line breaks of a JSON plan as "\\n"
     if db and re.match(r"^[a-zA-Z0-9_.-]{1,128}$", db):
         cmd.append(db)
     cmd.extend(["-e", sql])
@@ -300,7 +302,12 @@ def _run_explain_select(db_name, sample_sql):
         return None
     if re.search(r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|INTO\s+OUTFILE)\b", sample_sql, re.IGNORECASE):
         return None
-    lines = _mysql_query_lines("EXPLAIN FORMAT=JSON " + sample_sql.rstrip(";"), db=db_name)
+    # The sample is a customer's query from the log and this runs as root. The
+    # client could split it at ';' or run '\\!' when the customer's SQL mode reads
+    # quotes differently (NO_BACKSLASH_ESCAPES), so such samples are not explained.
+    if ";" in sample_sql.rstrip("; \t\r\n") or "\\" in sample_sql:
+        return None
+    lines = _mysql_query_lines("EXPLAIN FORMAT=JSON " + sample_sql.rstrip(";"), db=db_name, raw=True)
     if not lines:
         return None
     try:
@@ -559,6 +566,10 @@ total_slow_queries_count = 0
 if log_exists and log_size > 0:
     try:
         with open(target_log, 'r', encoding='utf-8', errors='ignore') as f:
+            # A log nobody rotates can be several GB: the recent part is enough
+            if log_size > 50 * 1024 * 1024:
+                f.seek(log_size - 50 * 1024 * 1024)
+                f.readline()
             current_entry = {}
             sql_buffer = []
             

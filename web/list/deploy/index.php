@@ -352,13 +352,28 @@ if ($v_domain === "") {
 	}
 
 	$deploy_domains = [];
+	$deploy_by_owner = [];
 	foreach ($raw_domains as $d_name => $d_info) {
 		if (!is_array($d_info)) {
 			continue;
 		}
 		$owner = (string) ($d_info["_owner"] ?? $target_user_plain);
-		$owner_arg = quoteshellarg($owner);
-		$d_deploy = nx_deploy_fetch_info($owner_arg, (string) $d_name, $d_info);
+		// One call per customer instead of one per domain
+		if (!isset($deploy_by_owner[$owner])) {
+			$all_out = [];
+			exec(
+				HESTIA_CMD . "v-list-web-domain-deploy " . quoteshellarg($owner) . " all json",
+				$all_out,
+				$all_rc,
+			);
+			$deploy_by_owner[$owner] =
+				$all_rc === 0 ? (json_decode(implode("\n", $all_out), true) ?: []) : [];
+		}
+		$d_deploy = nx_deploy_normalize_info(
+			$deploy_by_owner[$owner][$d_name] ?? [],
+			(string) $d_name,
+			$d_info,
+		);
 		$deploy_domains[$d_name] = [
 			"domain" => (string) $d_name,
 			"owner" => $owner,

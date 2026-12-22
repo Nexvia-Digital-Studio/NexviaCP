@@ -194,7 +194,8 @@ psql_connect() {
 psql_query() {
 	sql_tmp=$(mktemp)
 	echo "$1" > $sql_tmp
-	psql -h $HOST -U $USER -p $PORT -f "$sql_tmp" 2> /dev/null
+	# $2: database to run in (default: the one named like the administrator)
+	psql -h $HOST -U $USER -p $PORT ${2:+-d "$2"} -f "$sql_tmp" 2> /dev/null
 	rm -f $sql_tmp
 }
 
@@ -436,36 +437,36 @@ delete_mysql_database_temp_user() {
 }
 
 # NexviaCP: PostgreSQL temp user for phpPgAdmin SSO (mirrors the mysql helper).
+# The temporary role is a member of the database's own user and works as that user
+# from login on, so what is created through phpPgAdmin belongs to the customer and
+# survives the temporary role. The role name has capitals: it needs the quotes.
 add_pgsql_database_temp_user() {
+	local minutes=60 expires
+	[[ "$ttl" =~ ^[1-9][0-9]*$ ]] && minutes=$ttl
 	psql_connect $host
 
 	dbpass_esc=$(sql_escape "$dbpass")
 
-	# Create a LOGIN role scoped to the single target database only.
-	query="CREATE ROLE $dbuser WITH LOGIN PASSWORD '$dbpass_esc' VALID UNTIL now() + interval '1 hour'"
+	# VALID UNTIL accepts only a literal, not an expression
+	expires=$(date -u -d "+$minutes minutes" '+%Y-%m-%d %H:%M:%S+00')
+	query="CREATE ROLE \"$dbuser\" WITH LOGIN PASSWORD '$dbpass_esc' VALID UNTIL '$expires'"
+	psql_query "$query" > /dev/null
+	query="GRANT $DBUSER TO \"$dbuser\""
+	psql_query "$query" > /dev/null
+	query="ALTER ROLE \"$dbuser\" SET role TO $DBUSER"
 	psql_query "$query" > /dev/null
 
-	query="GRANT CONNECT ON DATABASE $database TO $dbuser"
-	psql_query "$query" > /dev/null
-
-	# Grant schema + table privileges on the existing objects.
-	query="GRANT USAGE ON SCHEMA public TO $dbuser"
-	psql_query "$query" > /dev/null
-	query="GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public TO $dbuser"
-	psql_query "$query" > /dev/null
-	query="GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO $dbuser"
-	psql_query "$query" > /dev/null
-	# Let the temp user create new tables that inherit the default privileges.
-	query="ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO $dbuser"
-	psql_query "$query" > /dev/null
+	query="SELECT 'ready' FROM pg_roles WHERE rolname='$dbuser' AND rolconfig IS NOT NULL"
+	psql_query "$query" | grep -q ready
 }
 
 delete_pgsql_database_temp_user() {
 	psql_connect $host
-	# Revoke + drop role
-	query="DROP OWNED BY $dbuser"
-	psql_query "$query" > /dev/null 2>&1 || true
-	query="DROP ROLE IF EXISTS $dbuser"
+	# DROP OWNED also drops tables: hand them to the customer first. If that did not
+	# work the role still owns something and DROP ROLE refuses, so nothing is lost.
+	query="REASSIGN OWNED BY \"$dbuser\" TO $DBUSER"
+	psql_query "$query" "$database" > /dev/null
+	query="DROP ROLE IF EXISTS \"$dbuser\""
 	psql_query "$query" > /dev/null
 }
 
