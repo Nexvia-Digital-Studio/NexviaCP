@@ -66,41 +66,17 @@ demo_sanitize_name() {
 # is fed via GIT_ASKPASS, never in the URL or on the command line.
 demo_git() {
 	local run_user="${DEMO_GIT_USER:-$DEMO_POOL_USER}"
-	local run_group="$DEMO_POOL_GROUP"
-	[ "$run_user" = "$DEMO_BUILD_USER" ] && run_group="$DEMO_BUILD_GROUP"
-	local use_token=0 a askpass="" rc dir_next=0 repo_dir=""
-	for a in "$@"; do
-		[[ "$a" =~ ^https://github\.com/ ]] && use_token=1
-		# On fetch/reset the remote URL is NOT an argument — it lives in the
-		# repo's .git/config. Probe the -C <dir> repo for a github remote,
-		# otherwise private-repo fetches run without credentials and 401.
-		if [ "$dir_next" = "1" ]; then
-			repo_dir="$a"
-			dir_next=0
-		elif [ "$a" = "-C" ]; then
-			dir_next=1
-		fi
-	done
-	if [ "$use_token" = "0" ] && [ -n "$repo_dir" ] \
-		&& grep -q 'https://github\.com/' "$repo_dir/.git/config" 2>/dev/null; then
-		use_token=1
-	fi
-	if [ "$use_token" = "1" ] && [ -n "$GITHUB_TOKEN" ]; then
-		askpass=$(mktemp /tmp/nexvia-demo-askpass.XXXXXX)
-		printf '#!/bin/sh\nprintf "%%s\\n" "$NEXVIA_GIT_TOKEN"\n' > "$askpass"
-		chmod 700 "$askpass"
-		chown "$run_user:$run_group" "$askpass"
-		runuser -u "$run_user" -- env HOME="$DEMO_DEMOS_DIR" \
-			NEXVIA_GIT_TOKEN="$GITHUB_TOKEN" GIT_ASKPASS="$askpass" \
-			GIT_TERMINAL_PROMPT=0 git -c credential.helper= "$@"
-		rc=$?
-		rm -f "$askpass"
-	else
-		runuser -u "$run_user" -- env HOME="$DEMO_DEMOS_DIR" \
-			GIT_TERMINAL_PROMPT=0 git -c credential.helper= "$@"
-		rc=$?
-	fi
-	return $rc
+	# Never carries the server token: these users run customer code, which
+	# could read it. Org repos are fetched by root (see demo_org_bundle).
+	runuser -u "$run_user" -- env HOME="$DEMO_DEMOS_DIR" \
+		GIT_TERMINAL_PROMPT=0 git -c credential.helper= "$@"
+}
+
+# Root-side fetch of an org repo: prints a token-free bundle of BRANCH that the
+# demo's git user can clone/fetch offline (the pool user has no TCP egress).
+demo_org_bundle() {
+	# $1 = slug, $2 = repo url, $3 = branch
+	make_org_bundle "${DEMO_GIT_USER:-$DEMO_POOL_USER}" "$1" "$2" "$3"
 }
 
 # Turn git clone stderr (file $1) into a one-line, token-free reason for
@@ -108,18 +84,18 @@ demo_git() {
 demo_clone_error_reason() {
 	local errfile="$1" repo="$2" raw last hint=""
 	raw=$(sed -E 's/(github_pat_|gh[pousr]_)[A-Za-z0-9_]+/***/g; s#https://[^@/ ]+@#https://#g' \
-		"$errfile" 2>/dev/null | tr -d '\r')
-	last=$(grep -E '^(fatal|error):' <<<"$raw" | tail -n 1 | cut -c1-200)
-	[ -n "$last" ] || last=$(grep -v '^\s*$' <<<"$raw" | grep -v '^Cloning into' | tail -n 1 | cut -c1-200)
-	if [ -z "$GITHUB_TOKEN" ] && grep -qiE 'not found|could not read Username|Authentication failed|terminal prompts disabled' <<<"$raw"; then
+		"$errfile" 2> /dev/null | tr -d '\r')
+	last=$(grep -E '^(fatal|error):' <<< "$raw" | tail -n 1 | cut -c1-200)
+	[ -n "$last" ] || last=$(grep -v '^\s*$' <<< "$raw" | grep -v '^Cloning into' | tail -n 1 | cut -c1-200)
+	if [ -z "$GITHUB_TOKEN" ] && grep -qiE 'not found|could not read Username|Authentication failed|terminal prompts disabled' <<< "$raw"; then
 		hint="no GITHUB_TOKEN is configured and ${repo} is private or does not exist — set one in Server > GitHub"
-	elif grep -qiE 'Repository not found|could not read Username|terminal prompts disabled|returned error: 404' <<<"$raw"; then
+	elif grep -qiE 'Repository not found|could not read Username|terminal prompts disabled|returned error: 404' <<< "$raw"; then
 		hint="repository not found or the GitHub token cannot access it — add ${repo} to the token's repository access (fine-grained PAT: Repository access + Contents: Read) or check the name"
-	elif grep -qiE 'Authentication failed|Invalid username or (password|token)|returned error: 401' <<<"$raw"; then
+	elif grep -qiE 'Authentication failed|Invalid username or (password|token)|returned error: 401' <<< "$raw"; then
 		hint="GitHub rejected the token (expired or revoked) — create a new token and save it in Server > GitHub"
-	elif grep -qiE 'returned error: 403|SAML|SSO' <<<"$raw"; then
+	elif grep -qiE 'returned error: 403|SAML|SSO' <<< "$raw"; then
 		hint="access denied (403) — the organization may require approving or SSO-authorizing the token for ${repo}"
-	elif grep -qiE 'No space left' <<<"$raw"; then
+	elif grep -qiE 'No space left' <<< "$raw"; then
 		hint="no space left on the server disk"
 	elif demo_clone_is_network_error "$errfile"; then
 		hint="network error talking to github.com (retried 3 times)"
@@ -134,7 +110,7 @@ demo_clone_error_reason() {
 
 # True when git clone stderr (file $1) looks like a transient network error.
 demo_clone_is_network_error() {
-	grep -qiE 'Could not resolve host|Failed to connect|timed out|Connection refused|Connection reset|RPC failed|early EOF|unexpected disconnect|HTTP/2 stream|SSL_ERROR|GnuTLS|returned error: 5[0-9][0-9]' "$1" 2>/dev/null
+	grep -qiE 'Could not resolve host|Failed to connect|timed out|Connection refused|Connection reset|RPC failed|early EOF|unexpected disconnect|HTTP/2 stream|SSL_ERROR|GnuTLS|returned error: 5[0-9][0-9]' "$1" 2> /dev/null
 }
 
 # Publish the clone (.src[/subdir]) into the served tree, then normalize
@@ -160,10 +136,10 @@ demo_fix_perms() {
 	# demo kind (pool user for plain demos, build user for --build demos)
 	# and must survive republishes, since git fetch on update runs as that
 	# user. It stays mode 700 so nginx can never traverse into the clone.
-	( cd "$base" && find . -name .src -prune -o -print0 | xargs -0 -r chown "$DEMO_POOL_USER:$DEMO_POOL_GROUP" )
-	( cd "$base" && find . -name .src -prune -o -type d -exec chmod 755 {} + )
-	( cd "$base" && find . -name .src -prune -o -type f -exec chmod 644 {} + )
-	chmod 700 "$base/.src" 2>/dev/null || true
+	(cd "$base" && find . -name .src -prune -o -print0 | xargs -0 -r chown "$DEMO_POOL_USER:$DEMO_POOL_GROUP")
+	(cd "$base" && find . -name .src -prune -o -type d -exec chmod 755 {} +)
+	(cd "$base" && find . -name .src -prune -o -type f -exec chmod 644 {} +)
+	chmod 700 "$base/.src" 2> /dev/null || true
 	chmod 755 "$base"
 }
 
@@ -177,13 +153,13 @@ demo_build_run() {
 	# $1 slug, $2 build_cmd
 	local dir="$DEMO_DEMOS_DIR/$1"
 	[ -d "$dir/.src" ] || return 1
-	id "$DEMO_BUILD_USER" >/dev/null 2>&1 || {
+	id "$DEMO_BUILD_USER" > /dev/null 2>&1 || {
 		echo " [!] build user $DEMO_BUILD_USER missing — run: v-ensure-demo-sites" >&2
 		return 1
 	}
 	chown -R "$DEMO_BUILD_USER:$DEMO_BUILD_GROUP" "$dir/.src"
 	install -d -m 700 -o "$DEMO_BUILD_USER" -g "$DEMO_BUILD_GROUP" \
-		"$DEMO_DEMOS_DIR/.npm" "$DEMO_DEMOS_DIR/.cache" "$DEMO_DEMOS_DIR/.config" 2>/dev/null || true
+		"$DEMO_DEMOS_DIR/.npm" "$DEMO_DEMOS_DIR/.cache" "$DEMO_DEMOS_DIR/.config" 2> /dev/null || true
 	runuser -u "$DEMO_BUILD_USER" -- \
 		env HOME="$DEMO_DEMOS_DIR" \
 		PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
@@ -205,7 +181,7 @@ demo_build_run() {
 # once it declares its own, so they must be injected inside it).
 demo_gen_nginx_conf() {
 	local slug="$1" owner="$2" repo="$3" branch="$4" env_params="${5:-}"
-	cat > "$DEMO_NGINX_DIR/$slug.conf" <<NXV_DEMO_EOF
+	cat > "$DEMO_NGINX_DIR/$slug.conf" << NXV_DEMO_EOF
 # Nexvia demo site: $slug (owner: $owner) — $repo @$branch
 # Managed by v-add-demo-site / v-delete-demo-site — DO NOT EDIT.
 location = /$slug {
@@ -259,7 +235,7 @@ NXV_DEMO_EOF
 # Validate config, then graceful reload (never a hard restart — the panel
 # itself is proxied through this nginx instance; restart = CF 521).
 demo_nginx_apply() {
-	nginx -t >/dev/null 2>&1 || return 1
+	nginx -t > /dev/null 2>&1 || return 1
 	systemctl reload nginx || return 1
 }
 
@@ -277,7 +253,7 @@ demo_purge_cache() {
 		grep -q "demo-sites" "$conf" || continue
 		domain=$(basename "$conf" .ssl.conf)
 		for uc in "$HESTIA"/data/users/*/web.conf; do
-			if grep -q "^DOMAIN='$domain' " "$uc" 2>/dev/null; then
+			if grep -q "^DOMAIN='$domain' " "$uc" 2> /dev/null; then
 				# /usr/local/hestia/data/users/<user>/web.conf -> <user>
 				owner=$(basename "$(dirname "$uc")")
 				break
@@ -288,7 +264,7 @@ demo_purge_cache() {
 	if [ -z "$owner" ] || [ -z "$domain" ] || [ ! -x "$BIN/v-purge-web-domain-cache" ]; then
 		return 0
 	fi
-	$BIN/v-purge-web-domain-cache "$owner" "$domain" all >/dev/null 2>&1 \
+	$BIN/v-purge-web-domain-cache "$owner" "$domain" all > /dev/null 2>&1 \
 		&& echo "[*] Panel domain cache purged ($domain)." \
 		|| echo "[!] Panel domain cache purge reported an error ($domain)."
 }
@@ -333,7 +309,7 @@ demo_db_provision() {
 	dbn="demo_${hex}"
 	dbu="d${hex}"
 	pass=$(openssl rand -hex 16) || return 1
-	mysql <<SQL || return 1
+	mysql << SQL || return 1
 DROP DATABASE IF EXISTS \`$dbn\`;
 DROP USER IF EXISTS \`$dbu\`@'localhost';
 DROP USER IF EXISTS \`$dbu\`@'127.0.0.1';
@@ -353,7 +329,7 @@ demo_db_drop() {
 	[[ "$hex" =~ ^[a-f0-9]{16}$ ]] || return 0
 	dbn="demo_${hex}"
 	dbu="d${hex}"
-	mysql <<SQL 2>/dev/null
+	mysql << SQL 2> /dev/null
 DROP DATABASE IF EXISTS \`$dbn\`;
 DROP USER IF EXISTS \`$dbu\`@'localhost';
 DROP USER IF EXISTS \`$dbu\`@'127.0.0.1';
@@ -423,16 +399,16 @@ demo_install_detect() {
 	done
 	while IFS= read -r f; do
 		case "${f##*/}" in
-			uninstall*|*uninstall*|reinstall*)
+			uninstall* | *uninstall* | reinstall*)
 				continue
 				;;
 		esac
 		echo "php $f"
 		return 0
-	done < <(cd "$root" 2>/dev/null && find . -maxdepth 3 \
+	done < <(cd "$root" 2> /dev/null && find . -maxdepth 3 \
 		\( -name .git -o -name node_modules -o -name vendor \) -prune -o \
 		-type f \( -iname 'install*.php' -o -iname 'setup*.php' \) \
-		-print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort)
+		-print 2> /dev/null | sed 's|^\./||' | LC_ALL=C sort)
 	return 1
 }
 
@@ -443,10 +419,10 @@ demo_install_detect() {
 # Allocate an unused loopback port in 10100-10999 (dedicated demo range).
 demo_docker_alloc_port() {
 	local p used_ports
-	used_ports=$(ss -tlnH 2>/dev/null | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
+	used_ports=$(ss -tlnH 2> /dev/null | awk '{print $4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -u)
 	for p in $(seq 10100 10999); do
 		if ! printf '%s\n' "$used_ports" | grep -qx "$p" \
-			&& ! grep -rq "DOCKER_PORT='$p'" "$HESTIA"/data/users/*/demo-sites/*.conf 2>/dev/null; then
+			&& ! grep -rq "DOCKER_PORT='$p'" "$HESTIA"/data/users/*/demo-sites/*.conf 2> /dev/null; then
 			echo "$p"
 			return 0
 		fi
@@ -468,7 +444,7 @@ demo_docker_detect_port() {
 			return 0
 		fi
 	fi
-	if ls "$src"/*.csproj >/dev/null 2>&1 || ls "$src"/*.sln >/dev/null 2>&1; then
+	if ls "$src"/*.csproj > /dev/null 2>&1 || ls "$src"/*.sln > /dev/null 2>&1; then
 		echo "8080"
 		return 0
 	fi
@@ -497,7 +473,10 @@ demo_docker_up() {
 	local img="nexvia-demo-${slug}:latest"
 	local df="$src/Dockerfile"
 
-	command -v docker >/dev/null 2>&1 || { echo " [!] docker not installed" >&2; return 1; }
+	command -v docker > /dev/null 2>&1 || {
+		echo " [!] docker not installed" >&2
+		return 1
+	}
 	[ -d "$src" ] || return 1
 	demo_docker_preflight "$src" || return 1
 
@@ -505,7 +484,7 @@ demo_docker_up() {
 	if [ ! -f "$df" ]; then
 		if [ -f "$src/package.json" ]; then
 			df="$src/.nexvia-demo.Dockerfile"
-			cat > "$df" <<DOCKER_NODE_EOF
+			cat > "$df" << DOCKER_NODE_EOF
 FROM node:22-alpine
 WORKDIR /app
 COPY package*.json ./
@@ -520,9 +499,9 @@ ENV PORT=${cport}
 EXPOSE ${cport}
 CMD ["npm", "start"]
 DOCKER_NODE_EOF
-		elif ls "$src"/*.csproj >/dev/null 2>&1 || ls "$src"/*.sln >/dev/null 2>&1; then
+		elif ls "$src"/*.csproj > /dev/null 2>&1 || ls "$src"/*.sln > /dev/null 2>&1; then
 			df="$src/.nexvia-demo.Dockerfile"
-			cat > "$df" <<DOCKER_NET_EOF
+			cat > "$df" << DOCKER_NET_EOF
 FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
 WORKDIR /src
 COPY . .
@@ -546,7 +525,7 @@ DOCKER_NET_EOF
 		--build-arg "BASE_PATH=/${slug}/" \
 		-t "$img" "$src" || return 1
 
-	docker rm -f "$cname" >/dev/null 2>&1 || true
+	docker rm -f "$cname" > /dev/null 2>&1 || true
 	docker run -d \
 		--name "$cname" \
 		--restart unless-stopped \
@@ -558,21 +537,21 @@ DOCKER_NET_EOF
 		-e "PORT=${cport}" \
 		-e "ASPNETCORE_URLS=http://+:${cport}" \
 		-p "127.0.0.1:${host_port}:${cport}" \
-		"$img" >/dev/null || return 1
+		"$img" > /dev/null || return 1
 }
 
 demo_docker_down() {
 	local slug="$1"
 	local cname="nexvia-demo-${slug}"
 	local img="nexvia-demo-${slug}:latest"
-	command -v docker >/dev/null 2>&1 || return 0
-	docker rm -f "$cname" >/dev/null 2>&1 || true
-	docker rmi -f "$img" >/dev/null 2>&1 || true
+	command -v docker > /dev/null 2>&1 || return 0
+	docker rm -f "$cname" > /dev/null 2>&1 || true
+	docker rmi -f "$img" > /dev/null 2>&1 || true
 }
 
 demo_gen_docker_nginx_conf() {
 	local slug="$1" owner="$2" repo="$3" branch="$4" host_port="$5"
-	cat > "$DEMO_NGINX_DIR/$slug.conf" <<NXV_DEMO_DOCKER_EOF
+	cat > "$DEMO_NGINX_DIR/$slug.conf" << NXV_DEMO_DOCKER_EOF
 # Nexvia Docker runtime demo site: $slug (owner: $owner) — $repo @$branch
 # Managed by v-add-demo-site --engine=docker / v-delete-demo-site — DO NOT EDIT.
 location = /$slug {

@@ -23,6 +23,8 @@ source /etc/hestiacp/hestia.conf
 source $HESTIA/func/main.sh
 # shellcheck source=/usr/local/hestia/func/demo-site.sh
 source $HESTIA/func/demo-site.sh
+# shellcheck source=/usr/local/hestia/func/git-auth.sh
+source $HESTIA/func/git-auth.sh
 # load config file
 source_conf "$HESTIA/conf/hestia.conf"
 
@@ -71,11 +73,20 @@ fi
 #                       Action                             #
 #----------------------------------------------------------#
 
-if ! demo_git -C "$r_dir/.src" fetch --depth 1 origin "$r_branch" 2>/dev/null; then
+# The URL comes from the root-owned registry, never from .src/.git/config.
+r_url=$(demo_reg_key "$reg" "REPO_URL")
+fetch_from=(--depth 1 origin "$r_branch")
+if is_org_repo_url "$r_url"; then
+	bundle=$(demo_org_bundle "$slug" "$r_url" "$r_branch") \
+		|| check_result "$E_CONNECT" "git fetch failed for $slug (repo removed? credentials?)"
+	trap 'rm -f "$bundle"' EXIT
+	fetch_from=("$bundle" "refs/heads/$r_branch")
+fi
+if ! demo_git -C "$r_dir/.src" fetch "${fetch_from[@]}" 2> /dev/null; then
 	check_result "$E_CONNECT" "git fetch failed for $slug (repo removed? credentials?)"
 fi
-demo_git -C "$r_dir/.src" reset --hard FETCH_HEAD >/dev/null 2>&1
-new_commit=$(demo_git -C "$r_dir/.src" rev-parse --short HEAD 2>/dev/null || echo "")
+demo_git -C "$r_dir/.src" reset --hard FETCH_HEAD > /dev/null 2>&1
+new_commit=$(demo_git -C "$r_dir/.src" rev-parse --short HEAD 2> /dev/null || echo "")
 
 # Docker runtime demo update path
 if [ "$r_engine" = "docker" ]; then

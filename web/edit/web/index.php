@@ -37,18 +37,26 @@ check_return_code_redirect($return_var, $output, "/list/web/");
 $data = json_decode(implode("", $output), true);
 unset($output);
 
-$is_tr = (($_SESSION['language'] ?? '') === 'tr' || ($_SESSION['LANGUAGE'] ?? '') === 'tr');
+$is_tr = ($_SESSION["language"] ?? "") === "tr" || ($_SESSION["LANGUAGE"] ?? "") === "tr";
 
 // Action: Manual Git Pull & Rebuild for Domain
 if (!empty($_GET["git_pull"]) || !empty($_POST["git_pull"])) {
 	$csrf_data = !empty($_POST["git_pull"]) ? $_POST : $_GET;
 	if (verify_csrf($csrf_data)) {
 		$output = [];
-		exec(HESTIA_CMD . "v-update-web-domain-git " . $user . " " . quoteshellarg($v_domain), $output, $return_var);
+		exec(
+			HESTIA_CMD . "v-update-web-domain-git " . $user . " " . quoteshellarg($v_domain),
+			$output,
+			$return_var,
+		);
 		if ($return_var == 0) {
-			$_SESSION["ok_msg"] = $is_tr ? "Web sitesi GitHub'dan başarıyla güncellendi (Pull & Build tamamlandı)." : _("Repository successfully pulled and updated from GitHub.");
+			$_SESSION["ok_msg"] = $is_tr
+				? "Web sitesi GitHub'dan başarıyla güncellendi (Pull & Build tamamlandı)."
+				: _("Repository successfully pulled and updated from GitHub.");
 		} else {
-			$_SESSION["error_msg"] = ($is_tr ? "Git Pull hatası: " : _("Git pull error: ")) . implode(" ", array_slice($output, -3));
+			$_SESSION["error_msg"] =
+				($is_tr ? "Git Pull hatası: " : _("Git pull error: ")) .
+				implode(" ", array_slice($output, -3));
 		}
 		$redirect_params = ["domain" => $v_domain, "token" => $_SESSION["token"]];
 		if (!empty($_GET["user"])) {
@@ -73,9 +81,23 @@ if (!empty($_POST["save_env_secret"])) {
 	$env_k = quoteshellarg(trim($_POST["env_key"] ?? ""));
 	$env_v = quoteshellarg(trim($_POST["env_value"] ?? ""));
 	if (!empty($_POST["env_key"]) && !empty($_POST["env_value"])) {
-		exec(HESTIA_CMD . "v-set-web-domain-env " . $user . " " . quoteshellarg($v_domain) . " " . $env_k . " " . $env_v, $output, $return_var);
+		exec(
+			HESTIA_CMD .
+				"v-set-web-domain-env " .
+				$user .
+				" " .
+				quoteshellarg($v_domain) .
+				" " .
+				$env_k .
+				" " .
+				$env_v,
+			$output,
+			$return_var,
+		);
 		if ($return_var == 0) {
-			$_SESSION["ok_msg"] = $is_tr ? "Ortam değişkeni (.env) güvenle kaydedildi." : _("Environment secret saved securely.");
+			$_SESSION["ok_msg"] = $is_tr
+				? "Ortam değişkeni (.env) güvenle kaydedildi."
+				: _("Environment secret saved securely.");
 		} else {
 			$_SESSION["error_msg"] = $is_tr ? "Hata oluştu." : _("Error saving secret.");
 		}
@@ -88,36 +110,77 @@ if (!empty($_POST["save_env_secret"])) {
 if (!empty($_GET["delete_env"]) && !empty($_GET["key"])) {
 	if (verify_csrf($_GET) && $v_can_manage_env) {
 		$env_k = quoteshellarg(trim($_GET["key"]));
-		exec(HESTIA_CMD . "v-delete-web-domain-env " . $user . " " . quoteshellarg($v_domain) . " " . $env_k, $output, $return_var);
-		$_SESSION["ok_msg"] = $is_tr ? "Ortam değişkeni (.env) başarıyla silindi." : _("Environment secret deleted.");
-		header("Location: /edit/web/?domain=" . urlencode($v_domain) . "&token=" . $_SESSION["token"]);
+		exec(
+			HESTIA_CMD .
+				"v-delete-web-domain-env " .
+				$user .
+				" " .
+				quoteshellarg($v_domain) .
+				" " .
+				$env_k,
+			$output,
+			$return_var,
+		);
+		$_SESSION["ok_msg"] = $is_tr
+			? "Ortam değişkeni (.env) başarıyla silindi."
+			: _("Environment secret deleted.");
+		header(
+			"Location: /edit/web/?domain=" . urlencode($v_domain) . "&token=" . $_SESSION["token"],
+		);
 		exit();
 	}
 }
 
 // Fetch masked domain .env secrets
 $domain_env_secrets = $v_can_manage_env
-	? (json_decode(shell_exec(HESTIA_CMD . "v-list-web-domain-env " . $user . " " . quoteshellarg($v_domain) . " json"), true) ?: [])
+	? (json_decode(
+		shell_exec(
+			HESTIA_CMD .
+				"v-list-web-domain-env " .
+				$user .
+				" " .
+				quoteshellarg($v_domain) .
+				" json",
+		),
+		true,
+	) ?:
+	[])
 	: [];
 
 // Check Cloudflare DNS & Zone Status
-$cf_dns_enabled = (($_SESSION["DNS_API_PROVIDER"] ?? "") === "cloudflare");
+$cf_dns_enabled = ($_SESSION["DNS_API_PROVIDER"] ?? "") === "cloudflare";
 $cf_zone_status = null;
 if ($cf_dns_enabled) {
 	if (!empty($_GET["check_cf_zone"])) {
 		if (verify_csrf($_GET)) {
-			$check_raw = shell_exec(HESTIA_CMD . "v-check-remote-dns-domain-cloudflare " . quoteshellarg($v_domain) . " json");
+			$check_raw = shell_exec(
+				HESTIA_CMD .
+					"v-check-remote-dns-domain-cloudflare " .
+					quoteshellarg($v_domain) .
+					" json",
+			);
 			$cf_zone_status = json_decode($check_raw, true);
 			if ($cf_zone_status && !empty($cf_zone_status["success"])) {
 				if (!empty($cf_zone_status["is_delegated"])) {
-					$_SESSION["ok_msg"] = $is_tr ? "Cloudflare Zone aktif! Nameserver yönlendirmesi doğrulandı." : "Cloudflare Zone is active and nameservers are verified.";
+					$_SESSION["ok_msg"] = $is_tr
+						? "Cloudflare Zone aktif! Nameserver yönlendirmesi doğrulandı."
+						: "Cloudflare Zone is active and nameservers are verified.";
 				} else {
-					$_SESSION["error_msg"] = $is_tr ? "Nameserver yönlendirmesi henüz tamamlanmadı. Atanan NS: " . ($cf_zone_status["assigned_nameservers_str"] ?? "") : "Nameservers not yet delegated. Assigned NS: " . ($cf_zone_status["assigned_nameservers_str"] ?? "");
+					$_SESSION["error_msg"] = $is_tr
+						? "Nameserver yönlendirmesi henüz tamamlanmadı. Atanan NS: " .
+							($cf_zone_status["assigned_nameservers_str"] ?? "")
+						: "Nameservers not yet delegated. Assigned NS: " .
+							($cf_zone_status["assigned_nameservers_str"] ?? "");
 				}
 			}
 		}
 	} else {
-		$check_raw = shell_exec(HESTIA_CMD . "v-check-remote-dns-domain-cloudflare " . quoteshellarg($v_domain) . " json");
+		$check_raw = shell_exec(
+			HESTIA_CMD .
+				"v-check-remote-dns-domain-cloudflare " .
+				quoteshellarg($v_domain) .
+				" json",
+		);
 		$cf_zone_status = json_decode($check_raw, true);
 	}
 }
@@ -171,13 +234,15 @@ $v_proxy_ext = str_replace(",", ", ", $data[$v_domain]["PROXY_EXT"]);
 $v_stats = $data[$v_domain]["STATS"];
 
 // NexviaCP Git Auto-Deploy fields (via v-list-web-domain-git).
-$git_info_raw = shell_exec(HESTIA_CMD . "v-list-web-domain-git " . $user . " " . quoteshellarg($v_domain) . " json");
+$git_info_raw = shell_exec(
+	HESTIA_CMD . "v-list-web-domain-git " . $user . " " . quoteshellarg($v_domain) . " json",
+);
 $git_info = json_decode($git_info_raw, true) ?: [];
 $v_is_git = ($git_info["IS_GIT"] ?? "no") === "yes";
 $v_git_repo = $git_info["REPO_URL"] ?? ($data[$v_domain]["GIT_REPO"] ?? "");
 $v_git_branch = $git_info["BRANCH"] ?? ($data[$v_domain]["GIT_BRANCH"] ?? "main");
 $v_git_secret = $git_info["DEPLOY_SECRET"] ?? ($data[$v_domain]["GIT_DEPLOY_SECRET"] ?? "");
-$v_git_webhook_url = $git_info["WEBHOOK_URL"] ?? ("https://" . $v_domain . "/deploy.php");
+$v_git_webhook_url = $git_info["WEBHOOK_URL"] ?? "https://" . $v_domain . "/deploy.php";
 $v_git_commit_hash = $git_info["COMMIT_HASH"] ?? "";
 $v_git_commit_msg = $git_info["COMMIT_MSG"] ?? "";
 $v_git_commit_date = $git_info["COMMIT_DATE"] ?? "";
@@ -287,15 +352,21 @@ if (!empty($_SESSION["PROXY_SYSTEM"])) {
 if (($_SESSION["userContext"] ?? "") !== "admin") {
 	// ...except the one already assigned by an admin, so saving the form
 	// does not silently switch the domain to another template.
-	$templates = array_values(array_diff(
-		(array) $templates,
-		array_diff(nexvia_admin_only_web_templates(), [trim((string) $v_template, "'")]),
-	));
+	$templates = array_values(
+		array_diff(
+			(array) $templates,
+			array_diff(nexvia_admin_only_web_templates(), [trim((string) $v_template, "'")]),
+		),
+	);
 	if (isset($proxy_templates)) {
-		$proxy_templates = array_values(array_diff(
-			(array) $proxy_templates,
-			array_diff(nexvia_admin_only_web_templates(), [trim((string) $v_proxy_template, "'")]),
-		));
+		$proxy_templates = array_values(
+			array_diff(
+				(array) $proxy_templates,
+				array_diff(nexvia_admin_only_web_templates(), [
+					trim((string) $v_proxy_template, "'"),
+				]),
+			),
+		);
 	}
 }
 
@@ -320,13 +391,19 @@ if (!empty($_POST["save"])) {
 	if (($_SESSION["userContext"] ?? "") !== "admin") {
 		foreach (["v_template", "v_proxy_template"] as $tpl_field) {
 			$tpl_value = (string) ($_POST[$tpl_field] ?? "");
-			$tpl_current = trim((string) ($tpl_field === "v_template" ? $v_template : $v_proxy_template), "'");
+			$tpl_current = trim(
+				(string) ($tpl_field === "v_template" ? $v_template : $v_proxy_template),
+				"'",
+			);
 			if (
 				$tpl_value !== "" &&
 				$tpl_value !== $tpl_current &&
 				in_array($tpl_value, nexvia_admin_only_web_templates(), true)
 			) {
-				$_SESSION["error_msg"] = __tr("This template is reserved for administrators.", "Bu şablon yalnızca yöneticiler içindir.");
+				$_SESSION["error_msg"] = __tr(
+					"This template is reserved for administrators.",
+					"Bu şablon yalnızca yöneticiler içindir.",
+				);
 				header("Location: /edit/web/?domain=" . urlencode($v_domain));
 				exit();
 			}
@@ -808,7 +885,11 @@ if (!empty($_POST["save"])) {
 			if ($disable_git && !empty($v_git_repo)) {
 				// Disable git auto-deploy for this domain.
 				exec(
-					HESTIA_CMD . "v-delete-web-domain-git " . $user . " " . quoteshellarg($v_domain),
+					HESTIA_CMD .
+						"v-delete-web-domain-git " .
+						$user .
+						" " .
+						quoteshellarg($v_domain),
 					$output,
 					$return_var,
 				);
@@ -822,17 +903,31 @@ if (!empty($_POST["save"])) {
 				exec(
 					HESTIA_CMD .
 						"v-add-web-domain-git " .
-						$user . " " .
-						quoteshellarg($v_domain) . " " .
-						quoteshellarg($post_repo) . " " .
-						quoteshellarg($post_branch),
+						$user .
+						" " .
+						quoteshellarg($v_domain) .
+						" " .
+						quoteshellarg($post_repo) .
+						" " .
+						quoteshellarg($post_branch) .
+						" " .
+						(($_SESSION["userContext"] ?? "") === "admin" ? "yes" : "no"),
 					$output,
 					$return_var,
 				);
 				check_return_code($return_var, $output);
 				unset($output);
 				// Refresh the git fields from the backend so the secret shows up.
-				exec(HESTIA_CMD . "v-list-web-domain " . $user . " " . quoteshellarg($v_domain) . " json", $output, $return_var);
+				exec(
+					HESTIA_CMD .
+						"v-list-web-domain " .
+						$user .
+						" " .
+						quoteshellarg($v_domain) .
+						" json",
+					$output,
+					$return_var,
+				);
 				if ($return_var === 0) {
 					$refresh = json_decode(implode("", $output), true);
 					if (isset($refresh[$v_domain])) {
@@ -842,15 +937,24 @@ if (!empty($_POST["save"])) {
 					}
 				}
 				unset($output);
-			} elseif (!$disable_git && $post_repo !== "" && $post_branch !== trim($v_git_branch, "'")) {
+			} elseif (
+				!$disable_git &&
+				$post_repo !== "" &&
+				$post_branch !== trim($v_git_branch, "'")
+			) {
 				// Only the branch changed; re-run setup with the new branch.
 				exec(
 					HESTIA_CMD .
 						"v-add-web-domain-git " .
-						$user . " " .
-						quoteshellarg($v_domain) . " " .
-						quoteshellarg($post_repo) . " " .
-						quoteshellarg($post_branch),
+						$user .
+						" " .
+						quoteshellarg($v_domain) .
+						" " .
+						quoteshellarg($post_repo) .
+						" " .
+						quoteshellarg($post_branch) .
+						" " .
+						(($_SESSION["userContext"] ?? "") === "admin" ? "yes" : "no"),
 					$output,
 					$return_var,
 				);
@@ -868,15 +972,25 @@ if (!empty($_POST["save"])) {
 		if (
 			empty($_SESSION["error_msg"]) &&
 			($_SESSION["userContext"] ?? "") === "admin" &&
-			(isset($_POST["v_web_cgroup_high"]) || isset($_POST["v_web_cgroup_max"]) || isset($_POST["v_web_cpu_quota"]))
+			(isset($_POST["v_web_cgroup_high"]) ||
+				isset($_POST["v_web_cgroup_max"]) ||
+				isset($_POST["v_web_cpu_quota"]))
 		) {
-			$post_high = trim($_POST["v_web_cgroup_high"] ?? trim((string) $v_web_cgroup_high, "'"));
+			$post_high = trim(
+				$_POST["v_web_cgroup_high"] ?? trim((string) $v_web_cgroup_high, "'"),
+			);
 			$post_max = trim($_POST["v_web_cgroup_max"] ?? trim((string) $v_web_cgroup_max, "'"));
 			$post_cpu = trim($_POST["v_web_cpu_quota"] ?? trim((string) $v_web_cpu_quota, "'"));
 			// Treat "unlimited" sentinel consistently.
-			if ($post_high === "unlimited") $post_high = "";
-			if ($post_max === "unlimited") $post_max = "";
-			if ($post_cpu === "unlimited") $post_cpu = "";
+			if ($post_high === "unlimited") {
+				$post_high = "";
+			}
+			if ($post_max === "unlimited") {
+				$post_max = "";
+			}
+			if ($post_cpu === "unlimited") {
+				$post_cpu = "";
+			}
 
 			$cur_high = trim($v_web_cgroup_high, "'");
 			$cur_max = trim($v_web_cgroup_max, "'");
@@ -890,10 +1004,14 @@ if (!empty($_POST["save"])) {
 				exec(
 					HESTIA_CMD .
 						"v-change-web-domain-cgroup " .
-						$user . " " .
-						quoteshellarg($v_domain) . " " .
-						quoteshellarg($arg_high) . " " .
-						quoteshellarg($arg_max) . " " .
+						$user .
+						" " .
+						quoteshellarg($v_domain) .
+						" " .
+						quoteshellarg($arg_high) .
+						" " .
+						quoteshellarg($arg_max) .
+						" " .
 						quoteshellarg($arg_cpu),
 					$output,
 					$return_var,
@@ -1311,7 +1429,12 @@ if (!empty($_POST["save"])) {
 	// The statistics-authorization fields are only rendered for administrators;
 	// a customer saving the form must not silently drop an existing stats login.
 	$v_stats_auth_editable = ($_SESSION["userContext"] ?? "") === "admin";
-	if (!empty($v_stats_user) && empty($_POST["v_stats_auth"]) && empty($_SESSION["error_msg"]) && $v_stats_auth_editable) {
+	if (
+		!empty($v_stats_user) &&
+		empty($_POST["v_stats_auth"]) &&
+		empty($_SESSION["error_msg"]) &&
+		$v_stats_auth_editable
+	) {
 		exec(
 			HESTIA_CMD . "v-delete-web-domain-stats-user " . $user . " " . quoteshellarg($v_domain),
 			$output,
@@ -1324,7 +1447,12 @@ if (!empty($_POST["save"])) {
 	}
 
 	// Change web stats user or password
-	if (empty($v_stats_user) && !empty($_POST["v_stats_auth"]) && empty($_SESSION["error_msg"]) && $v_stats_auth_editable) {
+	if (
+		empty($v_stats_user) &&
+		!empty($_POST["v_stats_auth"]) &&
+		empty($_SESSION["error_msg"]) &&
+		$v_stats_auth_editable
+	) {
 		if (empty($_POST["v_stats_user"])) {
 			$errors[] = _("Username");
 		}
@@ -1364,7 +1492,12 @@ if (!empty($_POST["save"])) {
 	}
 
 	// Add web stats authorization
-	if (!empty($v_stats_user) && !empty($_POST["v_stats_auth"]) && empty($_SESSION["error_msg"]) && $v_stats_auth_editable) {
+	if (
+		!empty($v_stats_user) &&
+		!empty($_POST["v_stats_auth"]) &&
+		empty($_SESSION["error_msg"]) &&
+		$v_stats_auth_editable
+	) {
 		if (empty($_POST["v_stats_user"])) {
 			$errors[] = _("Username");
 		}
@@ -1649,7 +1782,10 @@ if (!empty($_POST["save"])) {
 					$from_name = !empty($_SESSION["FROM_NAME"])
 						? $_SESSION["FROM_NAME"]
 						: $_SESSION["APP_NAME"];
-					$template = get_email_template("ftpaccount_created", $_SESSION["language"] ?? "");
+					$template = get_email_template(
+						"ftpaccount_created",
+						$_SESSION["language"] ?? "",
+					);
 					if (!empty($template)) {
 						preg_match("/<subject>(.*?)<\/subject>/si", $template, $matches);
 						$subject = $matches[1];
