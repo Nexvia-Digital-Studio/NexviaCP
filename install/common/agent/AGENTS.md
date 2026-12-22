@@ -97,6 +97,8 @@ ssh panel 'nexvia v-list-webhook-secret' | tr -d '\n' | jq -Rs \
 	| gh api repos/ORG/REPO/hooks --input - --jq .id
 ```
 
+Sitelerin `public_html` klasöründeki `deploy.php` panelin eski alıcısıdır; GitHub'a o adresi yazmayın, dosyayı repoya eklemeyin.
+
 `PANEL` adresi `nexvia harita` çıktısının ilk satırındadır. Önce var mı bakın: `gh api repos/ORG/REPO/hooks --jq '.[].config.url'`.
 
 | İhtiyaç                           | Komut                                                                                                             |
