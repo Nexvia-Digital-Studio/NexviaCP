@@ -155,6 +155,12 @@ def _read_aide_state() -> Dict[str, Any]:
     except Exception:
         pass
 
+    by_category = report.get("by_category") if isinstance(report.get("by_category"), dict) else {}
+    if by_category:
+        security_changes = int(by_category.get("critical", 0) or 0) + int(by_category.get("suspicious", 0) or 0)
+    else:
+        security_changes = sum(int(report.get(k, 0) or 0) for k in ("added", "removed", "changed"))
+
     if not installed:
         status = "unconfigured"
     elif initializing:
@@ -175,6 +181,12 @@ def _read_aide_state() -> Dict[str, Any]:
         "removed": int(report.get("removed", 0) or 0),
         "changed": int(report.get("changed", 0) or 0),
         "checked_at": report.get("checked_at") or report.get("timestamp") or report.get("date"),
+        "by_category": by_category,
+        "new_by_category": report.get("new_by_category") if isinstance(report.get("new_by_category"), dict) else {},
+        # Findings that point at tampering (system paths, scripts dropped in
+        # upload/cache folders). Older reports without categories count
+        # every entry, as before.
+        "security_changes": security_changes,
         "raw": report,
     }
 
@@ -347,11 +359,11 @@ def compute_scores(
         shield -= pen
         shield_reasons.append({"penalty": -pen, "source": "malware", "reason": f"{malware['total_threats']} active malware finding(s)"})
 
-    aide_changes = aide["added"] + aide["removed"] + aide["changed"]
+    aide_changes = aide["security_changes"]
     if aide_changes > 0:
         pen = min(20, 10 + aide_changes)
         shield -= pen
-        shield_reasons.append({"penalty": -pen, "source": "aide", "reason": f"AIDE detected {aide_changes} system file change(s)"})
+        shield_reasons.append({"penalty": -pen, "source": "aide", "reason": f"AIDE detected {aide_changes} security-relevant file change(s)"})
 
     if cves["php_vulnerable_count"] > 0:
         shield -= 20
@@ -530,7 +542,7 @@ def correlate_and_react(
             new_incidents.append(inc)
 
     # Rule 5: High-risk combined security posture (Malware + AIDE or Malware + PHP CVE)
-    aide_changes = aide["added"] + aide["removed"] + aide["changed"]
+    aide_changes = aide["security_changes"]
     if malware["total_threats"] > 0 and (aide_changes > 0 or cves["php_vulnerable_count"] > 0):
         inc = upsert_incident(
             correlation_key="security_posture_compound",
