@@ -1,3 +1,4 @@
+#!/bin/bash
 #===========================================================================#
 # NexviaCP Docker Compose application helpers (admin-only feature)          #
 #                                                                           #
