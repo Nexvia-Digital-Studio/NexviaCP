@@ -164,22 +164,27 @@ if [ -f "$exim_conf" ]; then
 	fi
 fi
 
-# Tools of the customer deploy engine (missing on servers installed earlier)
-missing_pkgs=''
-command -v rsync > /dev/null 2>&1 || missing_pkgs="$missing_pkgs rsync"
-python3 -c 'import ensurepip' > /dev/null 2>&1 || missing_pkgs="$missing_pkgs python3-venv"
-# Laravel's default database and apps with an external PostgreSQL need these.
+# Tools of the customer deploy engine (missing on servers installed earlier) and the
+# PHP extensions Laravel's default database and external PostgreSQL need. Installing
+# an extension can pull every package of that PHP version to a new release; that is
+# the administrator's decision, so such a package is only reported here.
+wanted_pkgs=''
+command -v rsync > /dev/null 2>&1 || wanted_pkgs="$wanted_pkgs rsync"
+python3 -c 'import ensurepip' > /dev/null 2>&1 || wanted_pkgs="$wanted_pkgs python3-venv"
 for fpm in /usr/sbin/php-fpm[0-9]*; do
 	ver=${fpm#/usr/sbin/php-fpm}
 	for ext in sqlite3 pgsql; do
-		[ -x "$fpm" ] && ! dpkg -s "php$ver-$ext" > /dev/null 2>&1 && missing_pkgs="$missing_pkgs php$ver-$ext"
+		[ -x "$fpm" ] && ! dpkg -s "php$ver-$ext" > /dev/null 2>&1 && wanted_pkgs="$wanted_pkgs php$ver-$ext"
 	done
 done
-if [ -n "$missing_pkgs" ]; then
-	# shellcheck disable=SC2086
-	{ apt-get update -qq && apt-get install -y -qq $missing_pkgs; } > /dev/null 2>&1 \
-		|| echo "[ ! ] Could not install:$missing_pkgs (customer deploys need them)"
-fi
+[ -z "$wanted_pkgs" ] || apt-get update -qq > /dev/null 2>&1
+for pkg in $wanted_pkgs; do
+	# "Inst name [installed version] (new version)" is an upgrade
+	if plan=$(apt-get install -s "$pkg" 2> /dev/null) && ! grep -qE '^(Remv|Inst [^ ]+ \[)' <<< "$plan"; then
+		DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$pkg" > /dev/null 2>&1 && continue
+	fi
+	echo "[!] $pkg is missing and was not installed (it would upgrade other packages): apt-get install $pkg"
+done
 
 # Cron job behind automatic SSL (no-op when it exists)
 "$HESTIA/bin/v-add-cron-letsencrypt-job" > /dev/null 2>&1 || true
