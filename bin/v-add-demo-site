@@ -244,9 +244,14 @@ for attempt in 1 2 3; do
 	clone_rc=0
 	: > "$clone_err"
 	if is_org_repo_url "$repo_url"; then
-		if bundle=$(demo_org_bundle "$slug" "$repo_url" "$branch" 2> "$clone_err") \
-			|| bundle=$(demo_org_bundle "$slug" "$repo_url" master 2>> "$clone_err"); then
-			demo_git clone -- "$bundle" "$demo_dir/.src" 2>> "$clone_err" \
+		# A bundle has no HEAD: name the branch, or clone checks out nothing.
+		src_branch="$branch"
+		bundle=$(demo_org_bundle "$slug" "$repo_url" "$src_branch" 2> "$clone_err") || {
+			src_branch="master"
+			bundle=$(demo_org_bundle "$slug" "$repo_url" "$src_branch" 2>> "$clone_err")
+		}
+		if [ -n "$bundle" ] && [ -f "$bundle" ]; then
+			demo_git clone -b "$src_branch" -- "$bundle" "$demo_dir/.src" 2>> "$clone_err" \
 				&& demo_git -C "$demo_dir/.src" remote set-url origin "$repo_url" || clone_rc=1
 			rm -f "$bundle"
 		else
