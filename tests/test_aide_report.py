@@ -87,6 +87,19 @@ class ExplainTest(unittest.TestCase):
             self.apt = True
             self.assertFalse(report.explained("changed", tool, 0))
 
+    def test_ucf_file_must_be_registered_and_as_shipped(self):
+        ini = self.put(self.tmp / "a.ini", "good")
+        sums = {"/usr/share/x/a.ini": {hashlib.md5(b"good").hexdigest()}}
+        report.shipped_sums.cache_clear()
+        self.addCleanup(report.shipped_sums.cache_clear)
+        with mock.patch.object(report, "package_sums", lambda: sums):
+            with mock.patch.object(report, "ucf_paths", lambda: {ini}):
+                self.assertTrue(report.explained("added", ini, 0))
+                self.put(self.tmp / "a.ini", "edited")
+                self.assertFalse(report.explained("added", ini, 0))
+            self.put(self.tmp / "a.ini", "good")
+            self.assertFalse(report.explained("added", ini, 0))
+
     def test_new_setuid_bit_is_reported(self):
         tool = self.put(self.tmp / "tool", "good")
         os.chmod(tool, 0o4755)

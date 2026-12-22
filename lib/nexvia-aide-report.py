@@ -82,6 +82,26 @@ def package_paths():
     return paths
 
 
+@functools.lru_cache(None)
+def ucf_paths():
+    """Configuration files that packages install through ucf (PHP modules, for example)."""
+    try:
+        with open("/var/lib/ucf/registry", errors="replace") as handle:
+            return {line.split()[1] for line in handle if len(line.split()) > 1}
+    except OSError:
+        return set()
+
+
+@functools.lru_cache(None)
+def shipped_sums():
+    return set().union(*package_sums().values())
+
+
+def installed_by_ucf(path):
+    """Registered by a package and still exactly as some package ships it."""
+    return re.sub(r"\.(ucf|dpkg)-(dist|new|old)$", "", path) in ucf_paths() and digest(path, "md5") in shipped_sums()
+
+
 def names_of(path):
     """/usr/bin/x is packaged as /bin/x on systems with merged /usr."""
     return [path] + ([path[4:]] if re.match(r"^/usr/(s?bin|lib)/", path) else [])
@@ -131,13 +151,14 @@ def explained(kind, path, since):
         # No content to compare: accept what package operations usually touch
         usual = path.startswith(("/boot/", "/usr/bin/", "/usr/sbin/", "/usr/lib/", "/etc/alternatives/", "/etc/rc")) \
             or any(name in package_paths() for name in names_of(path)) \
-            or (os.path.islink(path) and any(n in package_paths() for n in names_of(os.path.realpath(path))))
+            or (os.path.islink(path) and any(n in package_paths() for n in names_of(os.path.realpath(path)))) \
+            or (os.path.islink(path) and installed_by_ucf(os.path.realpath(path)))
         return usual and packages_changed_since(since)
     if os.path.isfile(path) and os.stat(path).st_mode & 0o6000 and kind == "changed":
         # A setuid bit is not part of the package's checksum
         return any(digest(path, "md5") in package_sums().get(n, ()) for n in names_of(path)) \
             and packages_changed_since(since)
-    return any(digest(path, "md5") in package_sums().get(name, ()) for name in names_of(path))
+    return any(digest(path, "md5") in package_sums().get(name, ()) for name in names_of(path)) or installed_by_ucf(path)
 
 
 def main():
