@@ -4,7 +4,8 @@
 #
 # example: v-process-auto-le-queue
 #
-# Reads $HESTIA/data/queue/auto-le.queue (lines: USER|DOMAIN|EPOCH|ATTEMPTS).
+# Reads $HESTIA/data/queue/auto-le.queue (lines: USER|DOMAIN|EPOCH|ATTEMPTS); the
+# entry of a mail domain is "mail:DOMAIN" and covers mail.DOMAIN and webmail.DOMAIN.
 # For each pending domain:
 #   - Drops the entry if the domain is gone or already has SSL.
 #   - Waits until public DNS leads to this server, directly or through Cloudflare.
@@ -48,37 +49,48 @@ notify() {
 	$BIN/v-add-user-notification "$1" "$2" "$3" "$4" > /dev/null 2>&1 || true
 }
 
-while IFS='|' read -r user domain added attempts next <&3; do
-	[ -n "$user" ] && [ -n "$domain" ] || continue
+while IFS='|' read -r user entry added attempts next <&3; do
+	[ -n "$user" ] && [ -n "$entry" ] || continue
+	domain=${entry#mail:}
+	mail='' conf='web.conf' name=$domain
+	[ "$entry" != "$domain" ] && mail='yes' conf='mail.conf' name="mail.$domain"
 	now=$(date +%s)
 	[[ "$added" =~ ^[0-9]+$ ]] || added=$now
 	[[ "$attempts" =~ ^[0-9]+$ ]] || attempts=0
 	[[ "$next" =~ ^[0-9]+$ ]] || next=0
 	[ "$next" -gt "$now" ] && continue
 
-	row=$(grep -F "DOMAIN='$domain' " "$HESTIA/data/users/$user/web.conf" 2> /dev/null | head -n1)
+	row=$(grep -F "DOMAIN='$domain' " "$HESTIA/data/users/$user/$conf" 2> /dev/null | head -n1)
 	if [ -z "$row" ] || [[ "$row" == *" SSL='yes'"* ]]; then
-		auto_ssl_set "$user" "$domain"
+		auto_ssl_set "$user" "$entry"
 		continue
 	fi
 	[[ "$row" == *" SUSPENDED='yes'"* ]] && continue
 
-	state=$(dns_state "$domain")
+	state=$(dns_state "$name")
+	# The mail certificate also covers the webmail address
+	if [ -n "$mail" ] && [[ "$row" != *" WEBMAIL=''"* ]]; then
+		case "$(dns_state "webmail.$domain")" in
+			here | cloudflare) ;;
+			*) state='elsewhere' ;;
+		esac
+	fi
 	age=$((now - added))
 	if [ "$state" != 'here' ] && [ "$state" != 'cloudflare' ]; then
 		if [ "$age" -gt "$MAX_WAIT" ]; then
-			auto_ssl_set "$user" "$domain"
-			$BIN/v-log-action "$user" "Warning" "SSL" "Automatic SSL stopped: DNS of $domain never pointed to this server."
-			notify "$user" "SSL alınamadı: $domain" "Domain 14 gündür bu sunucuya yönlendirilmedi. DNS A kaydını düzelttikten sonra Yayınla sayfasından SSL alın." "warning"
+			auto_ssl_set "$user" "$entry"
+			$BIN/v-log-action "$user" "Warning" "SSL" "Automatic SSL stopped: DNS of $name never pointed to this server."
+			notify "$user" "SSL alınamadı: $name" "$name 14 gündür bu sunucuya yönlendirilmedi. DNS A kaydını düzelttikten sonra panelden SSL alın." "warning"
 		elif [ "$age" -gt 86400 ]; then
-			auto_ssl_set "$user" "$domain" "$added" "$attempts" $((now + 1800))
+			auto_ssl_set "$user" "$entry" "$added" "$attempts" $((now + 1800))
 		fi
 		continue
 	fi
 
 	# One name that does not lead here would fail the whole certificate.
 	aliases='' pending_alias=''
-	list=$(sed -n "s/.* ALIAS='\([^']*\)'.*/\1/p" <<< "$row")
+	list=''
+	[ -z "$mail" ] && list=$(sed -n "s/.* ALIAS='\([^']*\)'.*/\1/p" <<< "$row")
 	for alias in ${list//,/ }; do
 		[[ "$alias" == \** ]] && continue
 		case "$(dns_state "$alias")" in
@@ -91,21 +103,21 @@ while IFS='|' read -r user domain added attempts next <&3; do
 	# The www record often follows the main one a few minutes later.
 	[ -n "$pending_alias" ] && [ "$age" -lt 1800 ] && continue
 
-	if $BIN/v-add-letsencrypt-domain "$user" "$domain" "$aliases" > /dev/null 2>&1; then
-		auto_ssl_set "$user" "$domain"
+	if $BIN/v-add-letsencrypt-domain "$user" "$domain" "$aliases" $mail > /dev/null 2>&1; then
+		auto_ssl_set "$user" "$entry"
 		# Behind Cloudflare a redirect could loop ("Flexible" mode), so only when direct.
-		[ "$state" = 'here' ] && $BIN/v-add-web-domain-ssl-force "$user" "$domain" 'yes' > /dev/null 2>&1
-		$BIN/v-log-action "$user" "Info" "SSL" "Automatic SSL certificate issued for $domain${aliases:+ ($aliases)}."
-		notify "$user" "SSL hazır: $domain" "<strong>$domain</strong> artık https ile açılıyor." "success"
+		[ -z "$mail" ] && [ "$state" = 'here' ] && $BIN/v-add-web-domain-ssl-force "$user" "$domain" 'yes' > /dev/null 2>&1
+		$BIN/v-log-action "$user" "Info" "SSL" "Automatic SSL certificate issued for $name${aliases:+ ($aliases)}."
+		notify "$user" "SSL hazır: $name" "<strong>$name</strong> için sertifika kuruldu." "success"
 	else
 		pause="${BACKOFF[$attempts]}"
 		attempts=$((attempts + 1))
 		if [ -n "$pause" ]; then
-			auto_ssl_set "$user" "$domain" "$added" "$attempts" $(($(date +%s) + pause))
+			auto_ssl_set "$user" "$entry" "$added" "$attempts" $(($(date +%s) + pause))
 		else
-			auto_ssl_set "$user" "$domain"
-			$BIN/v-log-action "$user" "Warning" "SSL" "Automatic SSL stopped after $attempts failed attempts for $domain."
-			notify "$user" "SSL alınamadı: $domain" "Let's Encrypt $attempts denemede sertifika vermedi. Domainin bu sunucuya yönlendiğini ve varsa CAA kaydını kontrol edip Yayınla sayfasından yeniden deneyin." "warning"
+			auto_ssl_set "$user" "$entry"
+			$BIN/v-log-action "$user" "Warning" "SSL" "Automatic SSL stopped after $attempts failed attempts for $name."
+			notify "$user" "SSL alınamadı: $name" "Let's Encrypt $attempts denemede sertifika vermedi. Domainin bu sunucuya yönlendiğini ve varsa CAA kaydını kontrol edip panelden yeniden deneyin." "warning"
 		fi
 	fi
 done 3< <(cat "$AUTO_SSL_QUEUE")

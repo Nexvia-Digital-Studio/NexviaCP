@@ -1,0 +1,52 @@
+#!/bin/bash
+# One entry point to the panel for people and coding agents (installed to
+# /usr/local/bin/nexvia by install/nexvia-apply-source.sh).
+
+HESTIA='/usr/local/hestia'
+GUIDE="$HESTIA/install/common/agent/AGENTS.md"
+
+as_root() {
+	if [ "$(id -u)" -eq 0 ]; then
+		"$@"
+	elif [ -n "$CF_TRUSTED" ]; then
+		sudo -n env CF_TRUSTED="$CF_TRUSTED" "$@"
+	else
+		sudo -n "$@"
+	fi
+}
+
+case "$1" in
+	'' | rehber | help | --help | -h) cat "$GUIDE" ;;
+	harita | map) as_root "$HESTIA/bin/v-list-sys-map" "${2:-text}" ;;
+	kontrol | check)
+		[ -n "$2" ] || {
+			echo "Kullanım: nexvia kontrol DOMAIN" >&2
+			exit 1
+		}
+		as_root "$HESTIA/bin/v-check-domain-setup" "$2"
+		;;
+	ara | search)
+		[ -n "$2" ] || {
+			echo "Kullanım: nexvia ara KELİME" >&2
+			exit 1
+		}
+		cd "$HESTIA/bin" && grep -im1 "^# info:.*$2" v-* | sed 's/:# info:/  —/' | sort
+		# shellcheck disable=SC2010
+		ls | grep -i -- "$2" | sed 's/$/  (ad eşleşti)/'
+		;;
+	v-*)
+		if [[ "$1" == */* ]] || [ ! -f "$HESTIA/bin/$1" ]; then
+			echo "Böyle bir komut yok: $1  (aramak için: nexvia ara KELİME)" >&2
+			exit 1
+		fi
+		if [ "$2" = '--help' ] || [ "$2" = '-h' ]; then
+			sed -n '2,/^$/s/^# \{0,1\}//p' "$HESTIA/bin/$1"
+			exit
+		fi
+		as_root "$HESTIA/bin/$1" "${@:2}"
+		;;
+	*)
+		echo "Bilinmeyen: $1.  Kullanım: nexvia [rehber | harita | kontrol DOMAIN | ara KELİME | v-KOMUT ...]" >&2
+		exit 1
+		;;
+esac

@@ -147,7 +147,7 @@ def _read_aide_state() -> Dict[str, Any]:
     hestia = get_hestia_dir()
     report = read_json(hestia / "data" / "aide" / "last-check.json", {})
     installed = Path("/etc/cron.d/nexvia-aide").exists() or bool(report)
-    db_ready = Path("/var/lib/aide/aide.db").exists() or Path("/var/lib/aide/aide.db.gz").exists()
+    db_ready = Path("/var/lib/aide/nexvia.db").exists()
     initializing = False
     try:
         chk = subprocess.run(["pgrep", "-x", "aide"], capture_output=True, timeout=2, check=False)

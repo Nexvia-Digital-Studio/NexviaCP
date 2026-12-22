@@ -25,13 +25,21 @@ echo "[*] [$(date +'%Y-%m-%d %H:%M:%S')] Invoked (Target: ${1:-all})"
 target_repo=$(echo "$1" | sed 's/[^a-zA-Z0-9._-]//g')
 
 # Serialize concurrent webhook runs: parallel syncs on the same docroot would
-# race (simultaneous git pull / chmod passes).
-lock_file="/var/log/hestia/github-webhook.lock"
-exec 9>"$lock_file"
-if ! flock -n 9; then
-	echo "[!] Another sync is already running; skipping this run."
+# race (simultaneous git pull / chmod passes). A run that finds another one busy
+# waits, it is never dropped. One waiting run per repository is enough: it
+# fetches after it got the lock, so it also delivers every push before that.
+exec 8> "/var/log/hestia/github-webhook.${target_repo:-all}.wait"
+if ! flock -n 8; then
+	echo "[*] A sync of '${target_repo:-all}' is already waiting and will include this push."
 	exit 0
 fi
+exec 9> "/var/log/hestia/github-webhook.lock"
+if ! flock -w 3600 9; then
+	echo "[!] FAILED: another sync is busy for an hour; '${target_repo:-all}' was not updated."
+	$BIN/v-add-user-notification admin "GitHub Sync" "'${target_repo:-all}' güncellenemedi: önceki yayın bir saattir bitmedi. Bakın: /var/log/hestia/github-webhook.log" 2> /dev/null || true
+	exit 1
+fi
+flock -u 8
 
 echo "[*] [$(date +'%Y-%m-%d %H:%M:%S')] Scanning domains for GitHub sync (Target: ${target_repo:-all})..."
 
@@ -53,7 +61,7 @@ for u_dir in "$HOMEDIR"/*; do
 		# NOT keep them on the webhook sync path. (Read the user's web.conf
 		# directly: get_object_value is bound to $USER_DATA and resolves to the
 		# wrong file inside this multi-user loop.)
-		domain_repo=$(sed -n "s/^DOMAIN='$domain' .*GIT_REPO='\([^']*\)'.*$/\1/p" "$HESTIA/data/users/$user/web.conf" 2>/dev/null | head -1)
+		domain_repo=$(sed -n "s/^DOMAIN='$domain' .*GIT_REPO='\([^']*\)'.*$/\1/p" "$HESTIA/data/users/$user/web.conf" 2> /dev/null | head -1)
 		if [ -z "$domain_repo" ]; then
 			continue
 		fi
@@ -71,22 +79,22 @@ for u_dir in "$HOMEDIR"/*; do
 		echo "[*] Triggering update for domain: $domain (User: $user)..."
 		# Run update in parallel subshell; record failures for the summary.
 		(
-			$BIN/v-update-web-domain-git "$user" "$domain" >/dev/null 2>&1
+			$BIN/v-update-web-domain-git "$user" "$domain" > /dev/null 2>&1
 			rc=$?
 			if [ $rc -ne 0 ]; then
 				echo "[!] FAILED: v-update-web-domain-git $user $domain (exit $rc)"
 				# Fail loudly: a silent deploy failure is how a site stays stale
 				# for days without anyone noticing.
-				$BIN/v-add-user-notification "$user" "GitHub Sync" "'$domain' için GitHub dağıtımı BAŞARISIZ (exit $rc). Ayrıntılar: /var/log/hestia/github-webhook.log — sorun giderildikten sonra 'v-update-web-domain-git $user $domain' ile yeniden deneyin." 2>/dev/null || true
+				$BIN/v-add-user-notification "$user" "GitHub Sync" "'$domain' için GitHub dağıtımı BAŞARISIZ (exit $rc). Ayrıntılar: /var/log/hestia/github-webhook.log — sorun giderildikten sonra 'v-update-web-domain-git $user $domain' ile yeniden deneyin." 2> /dev/null || true
 			fi
 			exit $rc
-		) &
+		) 8>&- 9>&- &
 		sync_pids+=($!)
 		sync_domains+=("$user/$domain")
 		running_jobs=$((running_jobs + 1))
 
 		if [ "$running_jobs" -ge "$max_jobs" ]; then
-			wait -n 2>/dev/null || wait "${sync_pids[0]}" 2>/dev/null || true
+			wait -n 2> /dev/null || wait "${sync_pids[0]}" 2> /dev/null || true
 			running_jobs=$((running_jobs - 1))
 		fi
 	done
@@ -96,7 +104,7 @@ done
 failed=0
 if [ ${#sync_pids[@]} -gt 0 ]; then
 	for i in "${!sync_pids[@]}"; do
-		if ! wait "${sync_pids[$i]}" 2>/dev/null; then
+		if ! wait "${sync_pids[$i]}" 2> /dev/null; then
 			failed=$((failed + 1))
 		fi
 	done
@@ -123,14 +131,14 @@ for reg_dir in "$HESTIA"/data/users/*/demo-sites; do
 		(
 			$BIN/v-update-demo-site "$d_owner" "$d_slug"
 			exit $?
-		) &
+		) 8>&- 9>&- &
 		demo_pids+=($!)
 	done
 done
 
 demo_failed=0
 for i in "${!demo_pids[@]}"; do
-	if ! wait "${demo_pids[$i]}" 2>/dev/null; then
+	if ! wait "${demo_pids[$i]}" 2> /dev/null; then
 		demo_failed=$((demo_failed + 1))
 	fi
 done
@@ -164,13 +172,13 @@ for app_conf in "$HESTIA"/data/docker-apps/*/app.conf; do
 	(
 		$BIN/v-update-docker-app "$app_name"
 		exit $?
-	) &
+	) 8>&- 9>&- &
 	docker_pids+=($!)
 done
 
 docker_failed=0
 for i in "${!docker_pids[@]}"; do
-	if ! wait "${docker_pids[$i]}" 2>/dev/null; then
+	if ! wait "${docker_pids[$i]}" 2> /dev/null; then
 		docker_failed=$((docker_failed + 1))
 	fi
 done
@@ -190,7 +198,7 @@ if [ -n "$target_repo" ] && [ "$total" -eq 0 ]; then
 	zero_match=1
 	echo "[!] WARNING: push received for '$target_repo' but no domain, demo site or docker app on this server is connected to that repository — nothing was updated."
 	echo "    Connect the site with: v-add-web-domain-git <user> <domain> <repo-url> — publish a demo with: v-add-demo-site <user> <repo> — or deploy the compose stack with: v-add-docker-app <app> <repo-url>."
-	$BIN/v-add-user-notification admin "GitHub Sync" "GitHub'dan '${target_repo}' deposuna push geldi ama bu depoya bağlı site/demo/docker uygulaması yok — hiçbir şey güncellenmedi. Siteyi bağlamak için: v-add-web-domain-git kullanıcı domain repo-url · Demo yayınlamak için: v-add-demo-site kullanıcı repo · Compose uygulaması kurmak için: v-add-docker-app uyguluma repo-url" 2>/dev/null || true
+	$BIN/v-add-user-notification admin "GitHub Sync" "GitHub'dan '${target_repo}' deposuna push geldi ama bu depoya bağlı site/demo/docker uygulaması yok — hiçbir şey güncellenmedi. Siteyi bağlamak için: v-add-web-domain-git kullanıcı domain repo-url · Demo yayınlamak için: v-add-demo-site kullanıcı repo · Compose uygulaması kurmak için: v-add-docker-app uyguluma repo-url" 2> /dev/null || true
 fi
 
 if [ "$failed" -gt 0 ]; then

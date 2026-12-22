@@ -117,3 +117,11 @@ Ortam: `nexvia-ng` (yalnız nginx) ve `nexvia-ap` (Apache+nginx+mail+DNS), gerç
 | CPU/RAM sınırı                                                                                                                     | -                                  | %100 CPU, 1 GB RAM sınırı tuttu; diğer site etkilenmedi |
 
 Denenmeyenler: gerçek Let's Encrypt, gerçek Cloudflare, bulut yedek yükleme, disk kotası, sayfaların tarayıcı görünümü.
+
+## Sunucuya bağlanan ajanlar, webhook ve AIDE (22 Aralık 2026)
+
+42. Ajanlar ilk komutta takılıyordu: `sudo v-...` sunucuda "command not found" veriyor. Tek giriş komutu `nexvia` eklendi (rehber, harita, kontrol, ara, `v-...`). Rehber yönetici hesaplarına `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` olarak bağlanır, bağlantıda stderr'e tek satır ipucu yazılır.
+43. Webhook push kaybediyordu: 15 saniyelik bekleme ikinci push'u 429 ile reddediyordu, çalışan başka bir yayın varken gelen push atlanıyordu ve arka plandaki Docker derlemesi kilidi derleme bitene kadar tutuyordu. Şimdi her repo için bir çalışma sırada bekler. Test: 5 art arda push, 2 çalışma, son commit yayında.
+44. Mail SSL'i elle kurulan tek adımdı. `v-add-mail-domain` artık `mail:DOMAIN` olarak otomatik SSL sırasına yazar; `mail` ve `webmail` buraya gelince sertifika alınır.
+45. AIDE bütün diski izliyordu, referans hiç ilerlemiyordu, paket ve panel güncellemeleri de sayılıyordu (195 bin "değişiklik"). Kendi ayarı ve veritabanı var; yalnızca açıklanamayan değişiklik bir kez bildirilir. Test: 81 paket değişikliği sayılmadı, 6 saldırı izinin altısı bulundu, gönderilemeyen mail ertesi çalışmada tekrarlandı.
+46. Bilinen sınır: PAM dosyalarını yeniden yazan bir paket (`/etc/pam.d/common-*`) bildirilir. Bilerek böyle, giriş ayarı sessizce değişmemeli.

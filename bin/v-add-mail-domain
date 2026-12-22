@@ -228,6 +228,11 @@ if [ "$DNS_API_PROVIDER" = "cloudflare" ] && [ "${CF_AUTO_ZONE:-yes}" != "no" ];
 		|| $BIN/v-log-action "$user" "Warning" "DNS" "Cloudflare mail DNS sync failed for $domain"
 fi
 
+# Certificate for mail.DOMAIN and webmail.DOMAIN as soon as DNS leads here
+# shellcheck source=/usr/local/hestia/func/auto-ssl.sh
+source "$HESTIA/func/auto-ssl.sh"
+auto_ssl_enqueue "$user" "mail:$domain"
+
 # Logging
 $BIN/v-log-action "$user" "Info" "Mail" "Added new mail domain ($domain)."
 log_event "$OK" "$ARGUMENTS"

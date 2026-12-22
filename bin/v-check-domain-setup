@@ -1,0 +1,31 @@
+#!/bin/bash
+# info: check DNS, SSL, deployment and mail of a domain
+# options: DOMAIN
+#
+# example: v-check-domain-setup example.com
+#
+# Changes nothing. Prints the command that fixes each missing part; exit code 1
+# when something is missing.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+export HESTIA HOMEDIR
+domain=$1
+check_args '1' "$#" 'DOMAIN'
+is_format_valid 'domain'
+/usr/bin/python3 -I "$HESTIA/lib/nexvia-sys-map.py" check "$domain"
+exit $?

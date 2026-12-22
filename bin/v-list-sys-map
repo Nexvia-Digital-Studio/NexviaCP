@@ -1,0 +1,27 @@
+#!/bin/bash
+# info: list every site with its repository, webhook and SSL state
+# options: [FORMAT]
+#
+# example: v-list-sys-map json
+#
+# Shows which user, repository, branch and container serve each domain.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+export HESTIA HOMEDIR
+/usr/bin/python3 -I "$HESTIA/lib/nexvia-sys-map.py" map "${1:-text}"
+exit $?

@@ -348,6 +348,29 @@ opcache.revalidate_freq=2
 PHPPERF
 fi
 
+# Guide and "nexvia" command for administrators and the coding agents they connect
+install -m 755 "$SRC_DIR/install/common/agent/nexvia" /usr/local/bin/nexvia
+agent_dir="$HESTIA/install/common/agent"
+while IFS=: read -r name _ uid _ _ home shell; do
+	[ "$uid" -eq 0 ] || [ "$uid" -ge 1000 ] || continue
+	[[ "$shell" == *bash ]] && [ -d "$home" ] || continue
+	# Administrators only: accounts that may run everything through sudo
+	[ "$uid" -eq 0 ] || sudo -l -U "$name" 2> /dev/null | grep -q 'NOPASSWD: ALL$' || continue
+	# Files that exist already belong to their owner and are left alone
+	for target in AGENTS.md CLAUDE.md GEMINI.md .codex/AGENTS.md .claude/CLAUDE.md .gemini/GEMINI.md; do
+		[ -d "$(dirname "$home/$target")" ] && [ ! -e "$home/$target" ] && [ ! -L "$home/$target" ] \
+			&& ln -s "$agent_dir/AGENTS.md" "$home/$target" && chown -h "$name:" "$home/$target"
+	done
+	if [ -f "$home/.bashrc" ] && ! grep -q 'agent/hint.sh' "$home/.bashrc"; then
+		# First line: the default .bashrc returns early for "ssh host command"
+		sed -i "1i [ -r $agent_dir/hint.sh ] \&\& . $agent_dir/hint.sh # NexviaCP" "$home/.bashrc"
+	fi
+done < /etc/passwd
+
+# The AIDE check compares changed panel files with this source tree
+mkdir -p "$HESTIA/data/aide"
+echo "$SRC_DIR" > "$HESTIA/data/aide/source"
+
 #----------------------------------------------------------#
 #                 5. Restart the panel                      #
 #----------------------------------------------------------#
