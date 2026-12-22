@@ -50,7 +50,7 @@
 		"prettier-plugin-sql": "^0.20.0",
 		"vitepress": "^1.6.4",
 		"vitest": "^4.1.10",
-		"vue": "^3.5.40"
+		"vue": "^3.5.48"
 	},
 	"browserslist": [
 		"defaults"
