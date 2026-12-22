@@ -157,6 +157,26 @@ Gece yedeği kendiliğinden çalışır; dosyalar `/backup` altındadır.
 Mail istemcisi: IMAP `mail.DOMAIN` 993 SSL, SMTP `mail.DOMAIN` 465 SSL veya 587 STARTTLS, kullanıcı adı tam mail
 adresi. Webmail: `https://webmail.DOMAIN`.
 
+Posta kutusuna giriş gerçekten çalışıyor mu (parola ekrana ve geçmişe düşmez):
+
+```bash
+read -rsp 'Parola: ' P
+(
+	printf 'a1 LOGIN "%s" "%s"\r\na2 LOGOUT\r\n' HESAP@DOMAIN "$P"
+	sleep 2
+) \
+	| timeout 8 openssl s_client -quiet -connect 127.0.0.1:993 2> /dev/null | grep -E '^a1'
+unset P # "Logged in" beklenir
+```
+
+**"Yapım aşamasında" sayfası** (repo henüz yokken; repoya bağlı sitede yapmayın): `index.html` dosyasını koyun,
+sahibini düzeltin, DNS'i beklemeden deneyin. Repo bağlanınca bu sayfanın yerini repo alır.
+
+```bash
+sudo install -o KULLANICI -g KULLANICI -m 644 index.html /home/KULLANICI/web/DOMAIN/public_html/index.html
+curl -s --resolve DOMAIN:80:SUNUCU_IP http://DOMAIN/ | grep -i '<title>'
+```
+
 ## 8. Panelin kendisini güncellemek
 
 NexviaCP reposunda değiştir → test → `main`'e push → sunucuda:
