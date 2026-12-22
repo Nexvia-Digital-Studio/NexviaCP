@@ -99,6 +99,8 @@ source /etc/hestiacp/hestia.conf
 source $HESTIA/func/main.sh
 # shellcheck source=/usr/local/hestia/func/demo-site.sh
 source $HESTIA/func/demo-site.sh
+# shellcheck source=/usr/local/hestia/func/git-auth.sh
+source $HESTIA/func/git-auth.sh
 # load config file
 source_conf "$HESTIA/conf/hestia.conf"
 
@@ -121,7 +123,7 @@ fi
 if [ -n "$install_cmd" ]; then
 	# The registry stores single-quoted values — keep quotes/newlines out.
 	case "$install_cmd" in
-		*"'"*|*$'\n'*)
+		*"'"* | *$'\n'*)
 			check_result "$E_INVALID" "invalid --install command (no quotes or newlines)"
 			;;
 	esac
@@ -136,7 +138,7 @@ if [ -n "$branch" ] && [[ ! "$branch" =~ ^[A-Za-z0-9._/-]{1,100}$ ]]; then
 fi
 if [ -n "$subdir" ]; then
 	case "$subdir" in
-		/*|*..*|*\ *)
+		/* | *..* | *\ *)
 			check_result "$E_INVALID" "invalid SUBDIR (relative path inside the repo, e.g. 'web')"
 			;;
 	esac
@@ -146,7 +148,7 @@ for _cmd_name in install_cmd build_cmd; do
 	declare -n _cmd_value="$_cmd_name"
 	# The registry stores single-quoted values — keep quotes/newlines out.
 	case "$_cmd_value" in
-		*"'"*|*$'\n'*)
+		*"'"* | *$'\n'*)
 			check_result "$E_INVALID" "invalid --${_cmd_name%_cmd} command (no quotes or newlines)"
 			;;
 	esac
@@ -155,7 +157,7 @@ for _cmd_name in install_cmd build_cmd; do
 done
 if [ -n "$dist_dir" ]; then
 	case "$dist_dir" in
-		/*|*..*|*\ *)
+		/* | *..* | *\ *)
 			check_result "$E_INVALID" "invalid DIST (relative folder inside the repo, e.g. 'dist')"
 			;;
 	esac
@@ -202,7 +204,7 @@ name=$(demo_sanitize_name "${name_input:-$repo_name}")
 # Infrastructure must exist (user, dirs, php pool). Deployed/ensured by
 # v-update-sys-nexvia; refuse with a helpful message instead of failing
 # half-way on fresh installs.
-id "$DEMO_POOL_USER" >/dev/null 2>&1 \
+id "$DEMO_POOL_USER" > /dev/null 2>&1 \
 	|| check_result "$E_NOTEXIST" "demo infrastructure missing — run: v-ensure-demo-sites"
 mkdir -p "$DEMO_NGINX_DIR" "$DEMO_DEMOS_DIR"
 chmod 755 "$DEMO_NGINX_DIR" "$DEMO_DEMOS_DIR"
@@ -240,12 +242,23 @@ demo_reset_src() {
 # failed) are retried with a short backoff; other errors stop at once.
 for attempt in 1 2 3; do
 	clone_rc=0
-	: >"$clone_err"
-	demo_git clone --depth 1 -b "$branch" -- "$repo_url" "$demo_dir/.src" 2>"$clone_err" || {
-		# Requested branch may not exist — fall back to the repo default.
-		demo_reset_src
-		demo_git clone --depth 1 -- "$repo_url" "$demo_dir/.src" 2>>"$clone_err" || clone_rc=1
-	}
+	: > "$clone_err"
+	if is_org_repo_url "$repo_url"; then
+		if bundle=$(demo_org_bundle "$slug" "$repo_url" "$branch" 2> "$clone_err") \
+			|| bundle=$(demo_org_bundle "$slug" "$repo_url" master 2>> "$clone_err"); then
+			demo_git clone -- "$bundle" "$demo_dir/.src" 2>> "$clone_err" \
+				&& demo_git -C "$demo_dir/.src" remote set-url origin "$repo_url" || clone_rc=1
+			rm -f "$bundle"
+		else
+			clone_rc=1
+		fi
+	else
+		demo_git clone --depth 1 -b "$branch" -- "$repo_url" "$demo_dir/.src" 2> "$clone_err" || {
+			# Requested branch may not exist — fall back to the repo default.
+			demo_reset_src
+			demo_git clone --depth 1 -- "$repo_url" "$demo_dir/.src" 2>> "$clone_err" || clone_rc=1
+		}
+	fi
 	[ "$clone_rc" = "0" ] && break
 	demo_clone_is_network_error "$clone_err" || break
 	[ "$attempt" = "3" ] && break
@@ -263,8 +276,8 @@ rm -f "$clone_err"
 
 # Record the branch that is actually checked out (the fallback above may
 # have landed on the default branch instead of the requested one).
-real_branch=$(demo_git -C "$demo_dir/.src" symbolic-ref --short HEAD 2>/dev/null || echo "$branch")
-commit=$(demo_git -C "$demo_dir/.src" rev-parse --short HEAD 2>/dev/null || echo "")
+real_branch=$(demo_git -C "$demo_dir/.src" symbolic-ref --short HEAD 2> /dev/null || echo "$branch")
+commit=$(demo_git -C "$demo_dir/.src" rev-parse --short HEAD 2> /dev/null || echo "")
 
 if [ -n "$subdir" ] && [ ! -d "$demo_dir/.src/$subdir" ]; then
 	rm -rf "$demo_dir"
@@ -284,7 +297,7 @@ if [ "$engine" = "docker" ]; then
 		check_result "$E_INVALID" "docker runtime demo build/start failed"
 	fi
 	demo_gen_docker_nginx_conf "$slug" "$user" "$repo_norm" "$real_branch" "$host_port"
-	if ! nginx -t >/dev/null 2>&1; then
+	if ! nginx -t > /dev/null 2>&1; then
 		rm -f "$DEMO_NGINX_DIR/$slug.conf"
 		demo_docker_down "$slug"
 		rm -rf "$demo_dir"
@@ -294,7 +307,7 @@ if [ "$engine" = "docker" ]; then
 
 	mkdir -p "$HESTIA/data/users/$user/demo-sites"
 	reg=$(demo_reg_file "$user" "$slug")
-	cat > "$reg" <<NXV_REG_DOCKER_EOF
+	cat > "$reg" << NXV_REG_DOCKER_EOF
 SLUG='$slug'
 NAME='$name'
 REPO='$repo_norm'
@@ -373,14 +386,14 @@ if [ "$db_flag" = "1" ]; then
 		rm -rf "$demo_dir"
 		check_result "$E_CONNECT" "failed to create the demo database (mysql reachable as root?)"
 	}
-	read -r db_name db_user db_pass <<EOF
+	read -r db_name db_user db_pass << EOF
 $prov
 EOF
 	db_params=$(demo_db_fastcgi_params "$db_name" "$db_user" "$db_pass" "$db_prefix")
 fi
 
 demo_gen_nginx_conf "$slug" "$user" "$repo_norm" "$real_branch" "$db_params"
-if ! nginx -t >/dev/null 2>&1; then
+if ! nginx -t > /dev/null 2>&1; then
 	rm -f "$DEMO_NGINX_DIR/$slug.conf"
 	[ -n "$db_name" ] && demo_db_drop "$slug"
 	rm -rf "$demo_dir"
@@ -391,7 +404,7 @@ systemctl reload nginx
 # Registry entry (sourceable key='val', one file per demo).
 mkdir -p "$HESTIA/data/users/$user/demo-sites"
 reg=$(demo_reg_file "$user" "$slug")
-cat > "$reg" <<NXV_REG_EOF
+cat > "$reg" << NXV_REG_EOF
 SLUG='$slug'
 NAME='$name'
 REPO='$repo_norm'
