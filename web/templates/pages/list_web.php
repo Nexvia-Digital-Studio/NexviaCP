@@ -560,7 +560,7 @@
 						<option value=""><?= tohtml(__tr("-- Select Repository --", "-- Depo Seçiniz --")) ?></option>
 						<?php foreach ($github_repos as $rname => $rdata): ?>
 							<option value="<?= tohtml($rname) ?>">
-								<?= tohtml($rdata["NAME"] ?? $rname) ?> (<?= tohtml($rdata["LANGUAGE"] ?? "Web") ?>) <?= ($rdata["PRIVATE"] ?? "") === "yes" ? "🔒" : "" ?>
+								<?= tohtml($rname) ?> (<?= tohtml($rdata["LANGUAGE"] ?? "Web") ?>) <?= ($rdata["PRIVATE"] ?? "") === "yes" ? "🔒" : "" ?>
 							</option>
 						<?php endforeach; ?>
 					<?php endif; ?>

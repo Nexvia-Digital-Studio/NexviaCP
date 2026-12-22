@@ -802,12 +802,12 @@ if [ "$db" != 'no' ] && [ -n "$DB_SYSTEM" ]; then
 			mysql)
 				delete_mysql_database
 				rebuild_mysql_database
-				import_mysql_database $database_dump
+				import_mysql_database "$database_dump" | tee -a $tmpdir/restore.log
 				;;
 			pgsql)
 				delete_pgsql_database
 				rebuild_pgsql_database
-				import_pgsql_database $database_dump
+				import_pgsql_database "$database_dump" | tee -a $tmpdir/restore.log
 				;;
 		esac
 	done

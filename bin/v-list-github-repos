@@ -129,8 +129,10 @@ try:
     repos = json.load(sys.stdin)
     out = {}
     if isinstance(repos, list):
+        # Without an organization several accounts are listed and names can repeat
+        key = "name" if sys.argv[1] else "full_name"
         for r in repos:
-            out[r.get("name", "")] = {
+            out[r.get(key, "")] = {
                 "NAME": r.get("name", ""),
                 "FULL_NAME": r.get("full_name", ""),
                 "PRIVATE": "yes" if r.get("private") else "no",
@@ -144,7 +146,7 @@ try:
     print(json.dumps(out, indent=4))
 except Exception as e:
     print(json.dumps({"error": str(e)}))
-')
+' "$gh_org")
 		if [ -n "$formatted" ] && ! echo "$formatted" | grep -q '"error":'; then
 			mkdir -p "$CACHE_DIR"
 			tmp_cache="${CACHE}.tmp.$$"
@@ -166,14 +168,15 @@ else
 import sys, json
 repos = json.load(sys.stdin)
 if isinstance(repos, list):
+    key = "name" if sys.argv[1] else "full_name"
     for r in repos:
-        name = r.get("name", "")[:23].ljust(23)
+        name = r.get(key, "").ljust(23)
         branch = r.get("default_branch", "main")[:8].ljust(8)
         priv = ("yes" if r.get("private") else "no").ljust(8)
         lang = (r.get("language") or "Other")[:13].ljust(13)
         updated = r.get("updated_at", "")[:20]
         print(f"{name}  {branch}  {priv}  {lang}  {updated}")
-'
+' "$gh_org"
 	fi
 fi
 

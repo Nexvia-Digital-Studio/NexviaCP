@@ -78,7 +78,7 @@ fi
 # Build repository URL (token stays OFF the URL/argv — auth goes through
 # GIT_ASKPASS at clone time)
 if [[ ! "$repo_url" =~ ^https?:// ]] && [[ ! "$repo_url" =~ ^git@ ]]; then
-	if [ -n "$GITHUB_ORG" ]; then
+	if [ -n "$GITHUB_ORG" ] && [[ "$repo_input" != */* ]]; then
 		repo_url="https://github.com/${GITHUB_ORG}/${repo_input}.git"
 	else
 		repo_url="https://github.com/${repo_input}.git"

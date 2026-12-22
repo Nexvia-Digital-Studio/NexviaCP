@@ -92,7 +92,9 @@ fi
 # Build full git repository URL (same convention as v-deploy-github-repo)
 repo_url="$repo_input"
 if [[ ! "$repo_input" =~ ^https?:// ]] && [[ ! "$repo_input" =~ ^git@ ]]; then
-	if [ -n "$GITHUB_ORG" ]; then
+	if [[ "$repo_input" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+		repo_url="https://github.com/${repo_input}.git"
+	elif [ -n "$GITHUB_ORG" ]; then
 		repo_url="https://github.com/${GITHUB_ORG}/${repo_input}.git"
 	else
 		json_error "GitHub token/org not configured. Provide full git URL."
@@ -115,16 +117,16 @@ if [ -n "$GITHUB_TOKEN" ] && [[ "$repo_url" =~ ^https://github.com/ ]]; then
 	printf '#!/bin/sh\nprintf "%%s\\n" "$NEXVIA_GIT_TOKEN"\n' > "$askpass"
 	chmod 700 "$askpass"
 	if NEXVIA_GIT_TOKEN="$GITHUB_TOKEN" GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 \
-		git -c credential.helper= clone --depth 1 -b "$branch" -- "$repo_url" "$clone_dir" 2>/dev/null; then
+		git -c credential.helper= clone --depth 1 -b "$branch" -- "$repo_url" "$clone_dir" 2> /dev/null; then
 		clone_success=1
 	elif NEXVIA_GIT_TOKEN="$GITHUB_TOKEN" GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0 \
-		git -c credential.helper= clone --depth 1 -- "$repo_url" "$clone_dir" 2>/dev/null; then
+		git -c credential.helper= clone --depth 1 -- "$repo_url" "$clone_dir" 2> /dev/null; then
 		clone_success=1
 	fi
 else
-	if git clone --depth 1 -b "$branch" -- "$repo_url" "$clone_dir" 2>/dev/null; then
+	if git clone --depth 1 -b "$branch" -- "$repo_url" "$clone_dir" 2> /dev/null; then
 		clone_success=1
-	elif git clone --depth 1 -- "$repo_url" "$clone_dir" 2>/dev/null; then
+	elif git clone --depth 1 -- "$repo_url" "$clone_dir" 2> /dev/null; then
 		clone_success=1
 	fi
 fi
@@ -134,7 +136,7 @@ if [ "$clone_success" -ne 1 ] || [ ! -d "$clone_dir" ]; then
 fi
 
 # Fall back to the repository's default branch name when -b clone fell back
-detected_branch=$(git -C "$clone_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "$branch")
+detected_branch=$(git -C "$clone_dir" rev-parse --abbrev-ref HEAD 2> /dev/null || echo "$branch")
 
 if ! python3 "$scanner" "${scanner_flags[@]}" "$clone_dir" "$detected_branch"; then
 	json_error "Repository scan analysis failed"

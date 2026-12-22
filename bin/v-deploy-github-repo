@@ -54,6 +54,9 @@ if [[ ! "$repo_input" =~ ^https?:// ]] && [[ ! "$repo_input" =~ ^git@ ]]; then
 	if [ -d "$repo_input" ]; then
 		# local repository directory (tests / pre-staged code)
 		repo_slug=$(basename "$repo_input" | sed -e 's#\.git$##')
+	elif [[ "$repo_input" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+		repo_url="https://github.com/${repo_input}.git"
+		repo_slug="${repo_input//\//_}"
 	elif [ -n "$GITHUB_ORG" ]; then
 		repo_url="https://github.com/${GITHUB_ORG}/${repo_input}.git"
 	else

@@ -99,12 +99,12 @@ for db in "${databases[@]}"; do
 			mysql)
 				delete_mysql_database
 				rebuild_mysql_database
-				import_mysql_database $database_dump
+				import_mysql_database "$database_dump"
 				;;
 			pgsql)
 				delete_pgsql_database
 				rebuild_pgsql_database
-				import_pgsql_database $database_dump
+				import_pgsql_database "$database_dump"
 				;;
 		esac
 	fi

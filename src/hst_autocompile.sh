@@ -848,7 +848,7 @@ if [ "$HESTIA_B" = true ]; then
 	for BUILD_ARCH in $arch; do
 		for os in $supported_os; do
 			mkdir -p $BUILD_DIR_HESTIA/usr/local/hestia
-			cp -rf bin func install web ops $BUILD_DIR_HESTIA/usr/local/hestia/
+			cp -rf bin func install lib web ops $BUILD_DIR_HESTIA/usr/local/hestia/
 
 			# Set permissions
 			find $BUILD_DIR_HESTIA/usr/local/hestia/ -type f -exec chmod -x {} \;

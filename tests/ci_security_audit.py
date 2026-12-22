@@ -352,6 +352,22 @@ def test_return_codes_and_encoding():
             used = set(re.findall(r"\$\{?(E_[A-Z]+)", data.decode("utf-8", "replace")))
             undefined += [f"{name}: {code}" for code in sorted(used - defined)]
 
+    # A dump may contain "\\!" and SQL for other databases: it runs as the customer
+    with open(os.path.join(REPO_ROOT, "func", "rebuild.sh"), encoding="utf-8") as f:
+        rebuild = f.read()
+    for name in ("import_mysql_database", "import_pgsql_database"):
+        body = rebuild.split(f"\n{name}() {{", 1)[-1].split("\n}\n", 1)[0]
+        if "user_exec env HOME=/nonexistent" in body and "-U $USER" not in body and "-u $USER" not in body:
+            record_pass(f"Database import: {name} uses the customer's own privileges")
+        else:
+            record_fail(f"Database import: {name} runs a dump as administrator", "func/rebuild.sh")
+    with open(os.path.join(REPO_ROOT, "src", "hst_autocompile.sh"), encoding="utf-8") as f:
+        package = f.read()
+    if "cp -rf bin func install lib " in package:
+        record_pass("Package: lib/ is part of the hestia package")
+    else:
+        record_fail("Package: lib/ is missing in the hestia package", "src/hst_autocompile.sh")
+
     if undefined:
         record_fail("Return Codes: undefined E_* constant", ", ".join(undefined))
     else:

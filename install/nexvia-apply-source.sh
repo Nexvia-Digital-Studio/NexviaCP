@@ -74,6 +74,14 @@ if [ -f /etc/fail2ban/jail.local ]; then
 	systemctl restart fail2ban || echo "[!] fail2ban could not be restarted"
 fi
 
+# Debian enables a daily "freshclam-once" next to the daemon that already updates
+# hourly; the daemon holds the log file, so the daily run always fails.
+if systemctl is-enabled --quiet clamav-freshclam.service 2> /dev/null \
+	&& systemctl cat clamav-freshclam-once.timer > /dev/null 2>&1; then
+	systemctl disable --now clamav-freshclam-once.timer clamav-freshclam-once.service > /dev/null 2>&1
+	systemctl reset-failed clamav-freshclam-once.service 2> /dev/null
+fi
+
 # Older NexviaCP installers wrote Listen lines that collide with the ones of
 # v-add-sys-ip, so Apache could not start.
 if grep -qsx 'Listen 8443 https' /etc/apache2/ports.conf && grep -qs '^Listen .*:8443' /etc/apache2/conf.d/*.conf; then
@@ -373,6 +381,36 @@ done < /etc/passwd
 # The AIDE check compares changed panel files with this source tree
 mkdir -p "$HESTIA/data/aide"
 echo "$SRC_DIR" > "$HESTIA/data/aide/source"
+
+# PHP libraries of the panel, when composer.lock changed. They are installed in a
+# folder of their own and take the place of the running ones only when they load.
+update_panel_libraries() {
+	local lib="$HESTIA/web/inc" php="$HESTIA/php/bin/php" admin composer stage
+	cmp -s "$lib/composer.lock" "$lib/vendor/.nexvia-lock" && return 0
+	admin=$(sed -n "s/^ROOT_USER='\(.*\)'$/\1/p" "$HESTIA/conf/hestia.conf")
+	admin=${admin:-admin}
+	composer=$(getent passwd "$admin" | cut -d: -f6)/.composer/composer
+	[ -d "$lib/vendor" ] && [ -f "$composer" ] || return 1
+
+	echo "[*] Updating the PHP libraries of the panel..."
+	stage=$(mktemp -d "$HESTIA/.libraries.XXXXXX") || return 1
+	cp "$lib/composer.json" "$lib/composer.lock" "$stage/"
+	chown -R "$admin:" "$stage"
+	if ! runuser -u "$admin" -- env HOME="$stage" COMPOSER_HOME="$stage/.composer" timeout 300 \
+		"$php" "$composer" --quiet --no-interaction --no-dev --no-scripts --no-plugins --working-dir="$stage" install \
+		|| ! chown -R -h root:root "$stage/vendor" || ! chmod -R u=rwX,go=rX "$stage/vendor" \
+		|| [ "$("$php" -r 'require $argv[1]; echo (new Symfony\Component\HtmlSanitizer\HtmlSanitizer(new Symfony\Component\HtmlSanitizer\HtmlSanitizerConfig()))->sanitize("ok"), (int) class_exists("PHPMailer\\PHPMailer\\PHPMailer"), (int) class_exists("RobThree\\Auth\\TwoFactorAuth");' "$stage/vendor/autoload.php" 2> /dev/null)" != 'ok11' ]; then
+		rm -rf "${stage:?}"
+		return 1
+	fi
+	cp "$lib/composer.lock" "$stage/vendor/.nexvia-lock"
+	mv "$lib/vendor" "$stage/previous" && mv "$stage/vendor" "$lib/vendor" || {
+		[ -d "$lib/vendor" ] || mv "$stage/previous" "$lib/vendor"
+		return 1
+	}
+	rm -rf "${stage:?}"
+}
+update_panel_libraries || echo "[!] PHP libraries of the panel were not updated, the installed ones stay in use"
 
 #----------------------------------------------------------#
 #                 5. Restart the panel                      #

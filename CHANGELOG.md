@@ -9,6 +9,10 @@ All notable changes to this project will be documented in this file.
 - **SQL files of a deployed repository no longer run as root.** The database
   client executes `\!` lines, so a `schema.sql` (also one from a pull request)
   could open a root shell. DB Studio had the same hole.
+- **Database dumps are imported with the customer's own privileges**, not as
+  root and database administrator (`v-import-database`, user and restic restore,
+  change of database owner). A dump can only reach its own database; a failed
+  import is reported and a failed owner change keeps the original database.
 - GitHub deploys, PR previews and rollbacks write to the customer's folder with
   the customer's own privileges; a planted link can no longer redirect them.
 - The DDoS guard trusts `X-Forwarded-For` only from its own proxy.
@@ -20,7 +24,14 @@ All notable changes to this project will be documented in this file.
 - Failed Docker volume and restic backups were reported as successful.
 - Repeated WAF offenders are recognised in the panel's log format.
 - Domains could be suspended because of a wrong expiry date.
-- The repository list is no longer limited to 100 entries.
+- The repository list is no longer limited to 100 entries. Without a configured
+  organization repositories are listed as `owner/name`, so equal names of
+  different accounts no longer hide each other.
+- The daily `clamav-freshclam-once` run, which always collided with the update
+  daemon, is disabled.
+- The `hestia` package contains `lib/`.
+- npm and Composer packages with known vulnerabilities are updated; the panel's PHP
+  libraries are replaced only after the new ones load.
 - The resources page shows "not measured yet" instead of invented values.
 - The updates page compares the installed commit with GitHub.
 - Blue-green containers keep memory, CPU and isolation settings of the service.

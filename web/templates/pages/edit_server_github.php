@@ -257,7 +257,7 @@
 					<?php foreach ($gh_repos as $rname => $rdata): ?>
 						<div class="units-table-row">
 							<div class="units-table-cell units-table-heading-cell u-text-bold">
-								<i class="fab fa-github u-mr5"></i> <?= tohtml($rdata["NAME"] ?? $rname) ?>
+								<i class="fab fa-github u-mr5"></i> <?= tohtml($rname) ?>
 							</div>
 							<div class="units-table-cell u-text-center">
 								<span class="badge badge-info" style="font-size:11px; padding: 2px 6px;">

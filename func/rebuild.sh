@@ -909,26 +909,72 @@ rebuild_pgsql_database() {
 	psql -h $HOST -U $USER -p $PORT -c "$query" > /dev/null 2>&1
 }
 
-# Import MySQL dump
+# Statements of a dump that only an administrator may run. Views, triggers and
+# routines get the account that imports them as definer: the one named in the dump
+# may not exist here. INSERT lines never start with these words.
+mysql_dump_filter='/^(\/\*!|CREATE |ALTER )/s/DEFINER ?= ?(`[^`]*`|'"'[^']*'"'|[^ @*]+)@(`[^`]*`|'"'[^']*'"'|[^ @*]+)/DEFINER=CURRENT_USER/
+/^SET @@SESSION\.SQL_LOG_BIN ?=/d'
+
+# import_mysql_database FILE
+# The client runs commands ("\!") named in a dump and an administrator's connection
+# reaches every database. A dump therefore runs with the customer's system user and
+# the database's own account. Its password is only known as a hash, so the account
+# accepts a second, random one until the import has ended.
 import_mysql_database() {
+	local dump="$1" client='mysql' host='' login='' pass='' account='' errors='' rc=0 lock
+	local -a options=(--binary-mode --local-infile=0) address=() accounts=()
 
-	host_str=$(grep "HOST='$HOST'" $HESTIA/conf/mysql.conf)
-	parse_object_kv_list "$host_str"
-	if [ -z $HOST ] || [ -z $USER ] || [ -z $PASSWORD ]; then
-		echo "Error: mysql config parsing failed"
-		log_event "$E_PARSING" "$ARGUMENTS"
-		exit "$E_PARSING"
+	mysql_connect "$HOST"
+	[ -f '/usr/bin/mariadb' ] && client='mariadb'
+	address=(-h "$HOST")
+	[ "$HOST" != 'localhost' ] && address+=(-P "$PORT")
+
+	exec {lock}> "/run/nexvia-import-$DBUSER.lock"
+	flock "$lock"
+
+	if [ "$mysql_fork" = 'mariadb' ]; then
+		pass="$(openssl rand -hex 24)Aa1-"
+		for host in '%' 'localhost'; do
+			login=$(mysql_query_raw "SHOW CREATE USER \`$DBUSER\`@\`$host\`")
+			[[ "$login" =~ IDENTIFIED\ (BY\ PASSWORD|VIA\ mysql_native_password\ USING)\ \'(\*[0-9A-F]{40})\' ]] || continue
+			account="\`$DBUSER\`@\`$host\`"
+			login="${BASH_REMATCH[2]}"
+			if mysql_query "ALTER USER $account IDENTIFIED VIA mysql_native_password USING '$login' OR mysql_native_password USING PASSWORD('$pass')" > /dev/null; then
+				accounts+=("$account IDENTIFIED BY PASSWORD '$login'")
+			fi
+		done
 	fi
-	if [ -f '/usr/bin/mariadb' ]; then
-		mariadb -h $HOST -u $USER -p$PASSWORD $DB < $1 > /dev/null 2>&1
+
+	if [ "${#accounts[@]}" -gt 0 ] \
+		&& MYSQL_PWD="$pass" user_exec env HOME=/nonexistent "$client" "${address[@]}" -u "$DBUSER" -e 'SELECT 1' "$DB" > /dev/null 2>&1; then
+		errors=$(
+			LC_ALL=C sed -E "$mysql_dump_filter" "$dump" \
+				| MYSQL_PWD="$pass" user_exec env HOME=/nonexistent "$client" "${options[@]}" "${address[@]}" -u "$DBUSER" "$DB" 2>&1 > /dev/null
+			exit "${PIPESTATUS[1]}"
+		)
+		rc=$?
 	else
-		mysql -h $HOST -u $USER -p$PASSWORD $DB < $1 > /dev/null 2>&1
+		# Servers without a second password (MySQL, MariaDB before 10.4)
+		errors=$("$client" --defaults-file="$mycnf" "${options[@]}" "$DB" < "$dump" 2>&1 > /dev/null)
+		rc=$?
 	fi
 
+	for account in "${accounts[@]}"; do
+		mysql_query "ALTER USER $account" > /dev/null \
+			|| echo "Warning: could not remove the temporary password of $DBUSER"
+	done
+	exec {lock}>&-
+
+	if [ "$rc" -ne 0 ]; then
+		echo "Error: import into $DB stopped: $(grep -m 1 ERROR <<< "$errors" | cut -c 1-300)"
+		return 1
+	fi
 }
 
-# Import PostgreSQL dump
+# import_pgsql_database FILE
+# As above: psql runs commands, and a superuser can start programs on the server.
 import_pgsql_database() {
+	local dump="$1" role='' pass='' errors='' rc=0 failed=0
 
 	unset PORT
 	host_str=$(grep "HOST='$HOST'" $HESTIA/conf/pgsql.conf)
@@ -942,5 +988,22 @@ import_pgsql_database() {
 		exit "$E_PARSING"
 	fi
 
-	psql -h $HOST -U $USER -p $PORT $DB < $1 > /dev/null 2>&1
+	# A temporary login that acts as the owner of the database
+	role="nximport_$(openssl rand -hex 8)"
+	pass=$(openssl rand -hex 24)
+	psql_query "CREATE ROLE $role LOGIN PASSWORD '$pass' IN ROLE $DBUSER;
+		ALTER ROLE $role SET role TO '${DBUSER,,}';" > /dev/null
+
+	errors=$(PGPASSWORD="$pass" user_exec env HOME=/nonexistent psql -X -q -h "$HOST" -U "$role" -p "$PORT" "$DB" < "$dump" 2>&1 > /dev/null)
+	rc=$?
+
+	psql_query "REASSIGN OWNED BY $role TO $DBUSER; DROP OWNED BY $role;" "$DB" > /dev/null
+	psql_query "DROP ROLE $role" > /dev/null
+
+	# psql goes on after an error
+	failed=$(grep -c 'ERROR:' <<< "$errors")
+	if [ "$rc" -ne 0 ] || [ "$failed" -gt 0 ]; then
+		echo "Warning: $failed statements failed while importing $DB: $(grep -m 1 ERROR <<< "$errors" | cut -c 1-300)"
+	fi
+	return "$rc"
 }

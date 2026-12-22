@@ -168,7 +168,7 @@ usort($v_rows, fn($a, $b) => strcmp($b["UPDATED"] ?? "", $a["UPDATED"] ?? ""));
 						<option value="__custom__">🌍 <?= tohtml(__tr("İstediğim GitHub reposu — linkini gireceğim…", "İstediğim GitHub reposu — linkini gireceğim…")) ?></option>
 						<?php foreach ($github_repos as $rname => $rdata) { ?>
 							<option value="<?= tohtml($rname) ?>">
-								<?= tohtml($rdata["NAME"] ?? $rname) ?> (<?= tohtml($rdata["LANGUAGE"] ?? "Web") ?>)<?= ($rdata["PRIVATE"] ?? "") === "yes" ? " 🔒" : "" ?>
+								<?= tohtml($rname) ?> (<?= tohtml($rdata["LANGUAGE"] ?? "Web") ?>)<?= ($rdata["PRIVATE"] ?? "") === "yes" ? " 🔒" : "" ?>
 							</option>
 						<?php } ?>
 					</select>
