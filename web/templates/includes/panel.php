@@ -236,6 +236,7 @@ $nx_uri = $_SERVER["REQUEST_URI"] ?? "/";
 $nx_tab_meta = [
 	"USER" => [_("Users"), "/list/user/", _("Users"), $nx_tr("Manage accounts, packages, and quotas", "Hesapları, paketleri ve kotaları yönetin")],
 	"WEB" => [_("Web"), "/list/web/", _("Web Domains"), $nx_tr("Domains, SSL certificates, and web routing", "Alan adları, SSL sertifikaları ve web yönlendirme")],
+	"DEPLOY" => [$nx_tr("Deploy", "Yayınla"), "/list/deploy/", $nx_tr("Deployments", "Yayınlama"), $nx_tr("Connect GitHub repositories, builds, environment variables, and SSL", "GitHub depoları, derlemeler, ortam değişkenleri ve SSL yönetimi")],
 	"DNS" => [_("DNS"), "/list/dns/", _("DNS Zones"), $nx_tr("DNS zones and authoritative records", "DNS bölgeleri ve kayıt yönetimi")],
 	"MAIL" => [_("Mail"), "/list/mail/", _("Mail Domains"), $nx_tr("Mail domains, accounts, and anti-spam settings", "Posta alan adları, hesaplar ve yönlendirmeler")],
 	"DB" => [_("Databases"), "/list/db/", _("Databases"), $nx_tr("Database instances and user credentials", "Veritabanları ve erişim bilgileri")],
@@ -541,6 +542,16 @@ try {
 		<div class="nx-nav-group" data-group-label="<?= $nx_tr("Tools", "Araçlar") ?>">
 			<div class="nx-nav-group-title"><?= $nx_tr("Tools", "Araçlar") ?></div>
 			<ul class="nx-nav-list">
+
+				<!-- Deploy (customers & admins) -->
+				<?php if (isset($_SESSION["WEB_SYSTEM"]) && !empty($_SESSION["WEB_SYSTEM"]) && ($nx_admin_overview || ($panel[$user]["WEB_DOMAINS"] ?? "0") != "0")) { ?>
+					<li class="nx-nav-item">
+						<a class="nx-nav-link <?php if ($TAB == "DEPLOY") { echo "active"; } ?>" href="/list/deploy/" title="<?= $nx_tr("Deploy", "Yayınla") ?>" <?= $TAB == "DEPLOY" ? 'aria-current="page"' : "" ?>>
+							<i class="fas fa-rocket nx-nav-icon"></i>
+							<span class="nx-nav-label"><?= $nx_tr("Deploy", "Yayınla") ?></span>
+						</a>
+					</li>
+				<?php } ?>
 
 				<!-- File Manager -->
 				<?php if (isset($_SESSION["FILE_MANAGER"]) && !empty($_SESSION["FILE_MANAGER"]) && $_SESSION["FILE_MANAGER"] == "true") { ?>

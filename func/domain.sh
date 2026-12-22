@@ -10,6 +10,23 @@
 #                        WEB                               #
 #----------------------------------------------------------#
 
+# Point the domain at an application template (node-js, dotnet, docker-app...) or back
+# to "default". With Apache behind nginx these are templates of the proxy, not of Apache.
+# Usage: set_app_template USER DOMAIN TEMPLATE
+set_app_template() {
+	local extensions
+	if [ -z "$PROXY_SYSTEM" ]; then
+		$BIN/v-change-web-domain-tpl "$1" "$2" "$3" 'yes'
+		return
+	fi
+	if [ "$3" = 'default' ]; then
+		$BIN/v-change-web-domain-tpl "$1" "$2" 'default' 'no' || return
+	fi
+	extensions=$($BIN/v-list-web-domain "$1" "$2" json | jq -r '.[].PROXY_EXT // empty')
+	$BIN/v-change-web-domain-proxy-tpl "$1" "$2" "$3" ${extensions:+"$extensions"} \
+		${extensions:+'yes'}
+}
+
 # Web template check
 is_web_template_valid() {
 	if [ -n "$WEB_SYSTEM" ]; then
@@ -1156,7 +1173,7 @@ is_base_domain_owner() {
 		if [ "$object" != "none" ]; then
 			get_base_domain $object
 			web=$(grep -F -H -h "DOMAIN='$basedomain'" $HESTIA/data/users/*/web.conf)
-			if [ "$ENFORCE_SUBDOMAIN_OWNERSHIP" = "yes" ]; then
+			if [ "${ENFORCE_SUBDOMAIN_OWNERSHIP:-yes}" != "no" ]; then
 				if [ -n "$web" ]; then
 					parse_object_kv_list "$web"
 					if [ -z "$ALLOW_USERS" ] || [ "$ALLOW_USERS" != "yes" ]; then

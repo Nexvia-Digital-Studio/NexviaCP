@@ -24,6 +24,8 @@ source $HESTIA/func/domain.sh
 source $HESTIA/func/db.sh
 # shellcheck source=/usr/local/hestia/func/backup.sh
 source $HESTIA/func/backup.sh
+# shellcheck source=/usr/local/hestia/func/backup-deploy.sh
+source $HESTIA/func/backup-deploy.sh
 # load config file
 source_conf "$HESTIA/conf/hestia.conf"
 
@@ -51,6 +53,8 @@ tmpdir="/home/$user/backup/"
 # We delete the backup dir first make sure all old database has been cleared
 rm -fr "/home/$user/backup/"
 mkdir -p "$tmpdir"
+# Password hash, private keys and deploy tokens: for root only
+chmod 700 "$tmpdir"
 
 # Backup sys configs
 echo "-- SYSTEM --" | tee $BACKUP/$user.log
@@ -206,6 +210,11 @@ if [ -n "$WEB_SYSTEM" ] && [ "$WEB" != '*' ]; then
 		if [ "$SSL" = 'yes' ]; then
 			cp $HOMEDIR/$user/conf/web/$domain/ssl/$domain.* conf/
 			cp $USER_DATA/ssl/$domain.* hestia/
+		fi
+
+		# Deploy settings, app service and Docker volumes
+		if ! backup_web_deploy "$user" "$domain" "$tmpdir/web/$domain/hestia" 2>&1; then
+			echo "$(date "+%F %T") WARNING: application data of $domain is incomplete" | tee -a $BACKUP/$user.log
 		fi
 	done
 

@@ -1,0 +1,54 @@
+#!/bin/bash
+# info: save the deploy settings of a web domain
+# options: USER DOMAIN
+#
+# example: v-save-web-domain-deploy user example.com < settings.json
+#
+# Settings are read as JSON from stdin so that the token never appears in argv.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+user=$1
+domain=$2
+domain_idn=$2
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '2' "$#" 'USER DOMAIN'
+is_format_valid 'user' 'domain'
+is_object_valid 'user' 'USER' "$user"
+is_object_valid 'web' 'DOMAIN' "$domain"
+is_object_unsuspended 'user' 'USER' "$user"
+is_object_unsuspended 'web' 'DOMAIN' "$domain"
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+export HESTIA HOMEDIR ROOT_USER
+/usr/bin/python3 -I "$HESTIA/lib/nexvia_deploy.py" save "$user" "$domain"
+rc=$?
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+[ "$rc" -eq 0 ] && $BIN/v-log-action "$user" "Info" "Web" "Deploy settings saved (Domain: $domain)."
+log_event "$rc" "$ARGUMENTS"
+
+exit "$rc"

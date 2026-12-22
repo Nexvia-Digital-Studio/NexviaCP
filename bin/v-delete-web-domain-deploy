@@ -1,0 +1,51 @@
+#!/bin/bash
+# info: disconnect a web domain from its git repository
+# options: USER DOMAIN
+#
+# example: v-delete-web-domain-deploy user example.com
+#
+# Stops the application and returns the domain to a plain site. Docker volumes are kept.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+user=$1
+domain=$2
+domain_idn=$2
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '2' "$#" 'USER DOMAIN'
+is_format_valid 'user' 'domain'
+is_object_valid 'user' 'USER' "$user"
+is_object_valid 'web' 'DOMAIN' "$domain"
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+export HESTIA HOMEDIR ROOT_USER
+/usr/bin/python3 -I "$HESTIA/lib/nexvia_deploy.py" delete "$user" "$domain"
+rc=$?
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+[ "$rc" -eq 0 ] && $BIN/v-log-action "$user" "Info" "Web" "Deploy removed (Domain: $domain)."
+log_event "$rc" "$ARGUMENTS"
+
+exit "$rc"

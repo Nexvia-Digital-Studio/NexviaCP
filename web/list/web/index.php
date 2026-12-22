@@ -110,7 +110,7 @@ if (!empty($_POST["deploy_repo"]) && ($_SESSION["userContext"] ?? "") === "admin
 		$v_channel = $_POST["deploy_channel"] ?? "git";
 		$v_compose = trim($_POST["deploy_compose"] ?? "docker-compose.yml");
 		$v_app_name = strtolower(
-			preg_replace("/[^a-Za-z0-9-]+/", "-", $_POST["deploy_app_name"] ?? ""),
+			preg_replace("/[^A-Za-z0-9-]+/", "-", $_POST["deploy_app_name"] ?? ""),
 		);
 		$v_app_name = trim($v_app_name, "-");
 		$deploy_error = "";

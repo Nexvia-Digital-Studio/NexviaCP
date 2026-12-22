@@ -1,0 +1,56 @@
+#!/bin/bash
+# info: put an earlier release of a web domain live
+# options: USER DOMAIN RELEASE
+#
+# example: v-rollback-web-domain-release user example.com 20260101120000
+#
+# Uses the files that were built then; nothing is built again.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+user=$1
+domain=$2
+domain_idn=$2
+release=$3
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '3' "$#" 'USER DOMAIN RELEASE'
+is_format_valid 'user' 'domain'
+is_object_valid 'user' 'USER' "$user"
+is_object_valid 'web' 'DOMAIN' "$domain"
+is_object_unsuspended 'user' 'USER' "$user"
+is_object_unsuspended 'web' 'DOMAIN' "$domain"
+[[ "$release" =~ ^[0-9]{14}$ ]] || check_result "$E_INVALID" "invalid RELEASE"
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+export HESTIA HOMEDIR ROOT_USER
+/usr/bin/python3 -I "$HESTIA/lib/nexvia_deploy.py" rollback "$user" "$domain" "$release"
+rc=$?
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+[ "$rc" -eq 0 ] && $BIN/v-log-action "$user" "Info" "Web" "Release $release restored (Domain: $domain)."
+log_event "$rc" "$ARGUMENTS"
+
+exit "$rc"

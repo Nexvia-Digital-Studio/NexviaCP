@@ -85,7 +85,7 @@ software="acl apache2 apache2-suexec-custom apache2-utils at awstats bc bind9 bs
   php$fpm_v php$fpm_v-apcu php$fpm_v-bz2 php$fpm_v-cgi php$fpm_v-cli php$fpm_v-common php$fpm_v-curl php$fpm_v-gd
   php$fpm_v-imagick php$fpm_v-imap php$fpm_v-intl php$fpm_v-ldap php$fpm_v-mbstring php$fpm_v-mysql
   php$fpm_v-pgsql php$fpm_v-pspell php$fpm_v-readline php$fpm_v-xml php$fpm_v-zip postgresql postgresql-contrib
-  proftpd-basic quota rrdtool rsyslog spamd sysstat unrar-free unzip util-linux vim-common vsftpd xxd whois zip zstd bubblewrap restic"
+  proftpd-basic quota rrdtool rsyslog spamd sysstat unrar-free unzip util-linux vim-common vsftpd xxd whois zip zstd bubblewrap restic python3-venv rsync"
 
 installer_dependencies="apt-transport-https ca-certificates curl dirmngr gnupg openssl wget sudo"
 
@@ -1053,7 +1053,7 @@ if [ "$phpfpm" = 'yes' ]; then
          php$fpm_v-curl php$fpm_v-fpm php$fpm_v-gd php$fpm_v-intl
          php$fpm_v-mysql php$fpm_v-soap php$fpm_v-xml php$fpm_v-zip
          php$fpm_v-mbstring php$fpm_v-bz2 php$fpm_v-pspell
-         php$fpm_v-imagick"
+         php$fpm_v-imagick php$fpm_v-sqlite3 php$fpm_v-pgsql"
 	software="$software $fpm"
 fi
 
@@ -1129,7 +1129,6 @@ fi
 if [ "$postgresql" = 'no' ]; then
 	software=$(echo "$software" | sed -e "s/postgresql-contrib//")
 	software=$(echo "$software" | sed -e "s/postgresql//")
-	software=$(echo "$software" | sed -e "s/php$fpm_v-pgsql//")
 fi
 if [ "$fail2ban" = 'no' ]; then
 	software=$(echo "$software" | sed -e "s/fail2ban//")
@@ -1802,10 +1801,9 @@ if [ "$apache" = 'yes' ]; then
 
 	echo "# Powered by hestia" > /etc/apache2/sites-available/default
 	echo "# Powered by hestia" > /etc/apache2/sites-available/default-ssl
-	cat > /etc/apache2/ports.conf << 'EOF'
-Listen 8080
-Listen 8443 https
-EOF
+	# Each server IP brings its own Listen lines (v-add-sys-ip); a second one for
+	# all addresses here would stop Apache with "Address already in use".
+	echo "# Powered by hestia" > /etc/apache2/ports.conf
 	echo -e "/home\npublic_html/cgi-bin" > /etc/apache2/suexec/www-data
 	touch /var/log/apache2/access.log /var/log/apache2/error.log
 	mkdir -p /var/log/apache2/domains
@@ -2338,6 +2336,8 @@ if [ "$fail2ban" = 'yes' ]; then
 		chmod 640 /var/log/auth.log
 	fi
 	cp -rf $HESTIA_INSTALL_DIR/fail2ban /etc/
+	install -D -m 644 /etc/fail2ban/nexvia-service.conf /etc/systemd/system/fail2ban.service.d/nexvia.conf
+	systemctl daemon-reload
 	if [ "$dovecot" = 'no' ]; then
 		fline=$(cat /etc/fail2ban/jail.local | grep -n dovecot-iptables -A 2)
 		fline=$(echo "$fline" | grep enabled | tail -n1 | cut -f 1 -d -)
@@ -2607,6 +2607,7 @@ echo "15 02 * * * sudo /usr/local/hestia/bin/v-update-sys-queue disk" >> /var/sp
 echo "10 00 * * * sudo /usr/local/hestia/bin/v-update-sys-queue traffic" >> /var/spool/cron/crontabs/hestiaweb
 echo "30 03 * * * sudo /usr/local/hestia/bin/v-update-sys-queue webstats" >> /var/spool/cron/crontabs/hestiaweb
 echo "*/5 * * * * sudo /usr/local/hestia/bin/v-update-sys-queue backup" >> /var/spool/cron/crontabs/hestiaweb
+echo "*/5 * * * * sudo /usr/local/hestia/bin/v-update-sys-queue letsencrypt" >> /var/spool/cron/crontabs/hestiaweb
 echo "*/5 * * * * sudo /usr/local/hestia/bin/v-monitor-sys-healing" >> /var/spool/cron/crontabs/hestiaweb
 echo "10 05 * * * sudo /usr/local/hestia/bin/v-backup-users" >> /var/spool/cron/crontabs/hestiaweb
 echo "20 00 * * * sudo /usr/local/hestia/bin/v-update-user-stats" >> /var/spool/cron/crontabs/hestiaweb
@@ -2634,6 +2635,10 @@ $HESTIA/bin/v-change-sys-port $port > /dev/null 2>&1
 
 # Create default configuration files
 $HESTIA/bin/v-update-sys-defaults
+
+# The panel is this fork: upstream's "hestia" package would overwrite it on the
+# next "apt upgrade". hestia-nginx and hestia-php keep getting updates.
+printf 'Package: hestia\nPin: origin apt.hestiacp.com\nPin-Priority: -1\n' > /etc/apt/preferences.d/nexvia
 
 # Update remaining packages since repositories have changed
 echo -ne "[ * ] Installing remaining software updates..."

@@ -88,12 +88,24 @@ if (!empty($_POST["ok"])) {
 
 		// Set custom or preset expiration duration if specified (Admin only, otherwise defaults to 1y)
 		if ($domain_added) {
-			$v_expiry_input = (($_SESSION["userContext"] ?? "") === "admin") ? ($_POST["v_expiry"] ?? "1y") : "1y";
+			$v_expiry_input =
+				($_SESSION["userContext"] ?? "") === "admin" ? $_POST["v_expiry"] ?? "1y" : "1y";
 			if ($v_expiry_input === "custom" && !empty($_POST["v_expiry_custom_date"])) {
 				$v_expiry_input = trim($_POST["v_expiry_custom_date"]);
 			}
 			if (!empty($v_expiry_input)) {
-				exec(HESTIA_CMD . "v-set-web-domain-expiry " . $user . " " . quoteshellarg($v_domain) . " " . quoteshellarg($v_expiry_input) . " 'no'", $exp_out, $exp_rc);
+				exec(
+					HESTIA_CMD .
+						"v-set-web-domain-expiry " .
+						$user .
+						" " .
+						quoteshellarg($v_domain) .
+						" " .
+						quoteshellarg($v_expiry_input) .
+						" 'no'",
+					$exp_out,
+					$exp_rc,
+				);
 				unset($exp_out);
 			}
 		}
@@ -135,15 +147,17 @@ if (!empty($_POST["ok"])) {
 		unset($output);
 	}
 
-	// Flush field values on success
+	// Redirect to deploy page on success
 	if (empty($_SESSION["error_msg"])) {
-		$_SESSION["ok_msg"] = htmlify_trans(
-			sprintf(_("Domain {%s} has been created successfully."), htmlentities($v_domain)),
-			"</a>",
-			'<a href="/edit/web/?domain=' . htmlentities($v_domain) . '">',
+		$_SESSION["ok_msg"] = sprintf(
+			__tr(
+				"Domain %s has been created successfully. You can now connect a repository and deploy it.",
+				"%s alan adı başarıyla oluşturuldu. Şimdi bir depo bağlayıp yayınlayabilirsiniz.",
+			),
+			$v_domain,
 		);
-		unset($v_domain);
-		unset($v_aliases);
+		header("Location: /list/deploy/?" . http_build_query(["domain" => $v_domain]));
+		exit();
 	}
 }
 // Define user variables

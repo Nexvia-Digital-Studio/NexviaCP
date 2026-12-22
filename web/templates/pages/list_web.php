@@ -414,6 +414,16 @@
 						</li>
 						<?php if ($read_only !== "true") { ?>
 							<?php if ($data[$key]["SUSPENDED"] == "no") { ?>
+								<li class="units-table-row-action" data-key-action="href">
+									<a
+										class="units-table-row-action-link"
+										href="/list/deploy/?<?= tohtml(http_build_query(array_filter(["domain" => $key, "user" => (!empty($admin_overview) ? ($value["_owner"] ?? "") : "")]))) ?>"
+										title="<?= tohtml(__tr("Deploy", "Yayınla")) ?>"
+									>
+										<i class="fas fa-rocket icon-blue"></i>
+										<span class="u-hide-desktop"><?= tohtml(__tr("Deploy", "Yayınla")) ?></span>
+									</a>
+								</li>
 								<?php if ($is_git_domain) { ?>
 									<li class="units-table-row-action" data-key-action="href">
 										<a

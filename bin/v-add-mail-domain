@@ -25,6 +25,8 @@ reject=${8-no}
 source /etc/hestiacp/hestia.conf
 # shellcheck source=/usr/local/hestia/func/main.sh
 source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/cloudflare.sh
+source $HESTIA/func/cloudflare.sh
 # shellcheck source=/usr/local/hestia/func/domain.sh
 source $HESTIA/func/domain.sh
 # shellcheck source=/usr/local/hestia/func/ip.sh
@@ -73,6 +75,7 @@ is_package_full 'MAIL_DOMAINS'
 is_dir_symlink $HOMEDIR/$user/mail
 
 is_base_domain_owner "$domain"
+is_cf_zone_free "$user" "$domain_idn"
 
 # Perform verification if read-only mode is enabled
 check_hestia_demo_mode

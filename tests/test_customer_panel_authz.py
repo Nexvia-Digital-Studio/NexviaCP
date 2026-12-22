@@ -62,6 +62,18 @@ cmd = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 with open(os.environ["NX_MOCK_LOG"], "a") as fh:
     fh.write(json.dumps([cmd] + args) + "\n")
+stdin_data = ""
+if (
+    cmd in ("v-save-web-domain-deploy", "v-check-web-domain-webhook")
+    or (cmd == "v-set-web-domain-env" and len(args) >= 4 and args[3] == "-")
+):
+    try:
+        stdin_data = sys.stdin.read()
+    except Exception:
+        stdin_data = ""
+    if "NX_MOCK_STDIN_LOG" in os.environ:
+        with open(os.environ["NX_MOCK_STDIN_LOG"], "a") as fh:
+            fh.write(json.dumps({"cmd": cmd, "args": args, "stdin": stdin_data}) + "\n")
 fx = json.load(open(os.environ["NX_MOCK_FIXTURES"]))
 def out(obj, rc=0):
     print(json.dumps(obj) if not isinstance(obj, str) else obj)
@@ -90,6 +102,32 @@ if cmd == "v-list-web-domain-apps":
     out(fx.get("web_domain_apps", {}))
 if cmd == "v-list-docker-app-databases":
     out(fx.get("docker_dbs", {}))
+if cmd == "v-list-web-domain-deploy":
+    u, d = args[0], args[1]
+    out(fx.get("deploy", {}).get(f"{u}:{d}", {
+        "conf": {"REPO": "", "BRANCH": "main", "APP_TYPE": "auto"},
+        "status": {"state": "idle", "step": "", "release": "", "commit": "", "message": "",
+                   "trigger": "", "started": 0, "finished": 0, "type": "", "error": "", "live_release": ""},
+        "releases": [],
+        "HAS_TOKEN": False,
+        "WEBHOOK_SECRET": "",
+    }))
+if cmd == "v-list-web-domain-deploy-log":
+    u, d = args[0], args[1]
+    out(fx.get("deploy_log", {}).get(f"{u}:{d}", ""))
+if cmd == "v-check-web-domain-dns":
+    u, d = args[0], args[1]
+    out(fx.get("deploy_dns", {}).get(f"{u}:{d}", {
+        "domain": d, "expected": ["192.0.2.10"], "resolved": ["192.0.2.10"],
+        "points_here": True, "cloudflare": False, "ssl": False, "message": "DNS OK",
+    }))
+if cmd == "v-list-web-domain-env":
+    u, d = args[0], args[1]
+    out(fx.get("domain_env", {}).get(f"{u}:{d}", {}))
+if cmd == "v-check-web-domain-webhook":
+    d = args[0] if args else ""
+    allowed = fx.get("webhook_accept", [])
+    sys.exit(0 if d in allowed else 10)
 if cmd == "v-list-dns-domains":
     out(fx.get("dns", {}).get(args[0], {}))
 if cmd == "v-list-mail-domains":
@@ -221,6 +259,11 @@ class Panel:
         src = src.replace('define("HESTIA_CMD", "/usr/bin/sudo /usr/local/hestia/bin/");',
                           'define("HESTIA_CMD", "' + mockbin + '/");')
         open(main, "w").write(src)
+        wh_deploy = os.path.join(self.web, "webhook", "deploy", "index.php")
+        if os.path.exists(wh_deploy):
+            wsrc = open(wh_deploy).read()
+            wsrc = wsrc.replace("/usr/bin/sudo /usr/local/hestia/bin/", mockbin + "/")
+            open(wh_deploy, "w").write(wsrc)
         os.makedirs(os.path.join(self.web, "inc", "vendor"), exist_ok=True)
         with open(os.path.join(self.web, "inc", "vendor", "autoload.php"), "w") as fh:
             fh.write(VENDOR_SHIM)
@@ -228,6 +271,7 @@ class Panel:
         with open(os.path.join(self.web, "__t", "login.php"), "w") as fh:
             fh.write(LOGIN_HELPER)
         self.log = os.path.join(self.tmp, "calls.log")
+        self.stdin_log = os.path.join(self.tmp, "stdin.log")
         self.fx = os.path.join(self.tmp, "fixtures.json")
         self.write_fixtures(fixtures())
         prepend = os.path.join(self.tmp, "prepend.php")
@@ -238,12 +282,13 @@ class Panel:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
-        env = dict(os.environ, NX_MOCK_LOG=self.log, NX_MOCK_FIXTURES=self.fx, HESTIA=self.tmp)
+        env = dict(os.environ, NX_MOCK_LOG=self.log, NX_MOCK_STDIN_LOG=self.stdin_log,
+                   NX_MOCK_FIXTURES=self.fx, HESTIA=self.tmp)
         self.proc = subprocess.Popen(
             ["php", "-d", "session.save_path=" + sess, "-d", "auto_prepend_file=" + prepend, "-d", "display_errors=0",
              "-d", "log_errors=1", "-d", "error_log=" + os.path.join(self.tmp, "php.log"),
              "-S", f"127.0.0.1:{self.port}", "-t", self.web],
-            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(50):
             try:
                 socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
@@ -281,6 +326,18 @@ class Panel:
                 self.cookie = v.split(";", 1)[0]
         return resp.status, resp.getheader("Location") or "", text
 
+    def request_raw(self, method, path, body=None, extra_headers=None, with_cookie=False):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        headers = {"Host": f"127.0.0.1:{self.port}"}
+        if with_cookie and self.cookie:
+            headers["Cookie"] = self.cookie
+        if extra_headers:
+            headers.update(extra_headers)
+        conn.request(method, path, body=body, headers=headers)
+        resp = conn.getresponse()
+        text = resp.read().decode("utf-8", "replace")
+        return resp.status, resp.getheader("Location") or "", text
+
     def login(self, user="musteri", ctx="user", look=""):
         self.cookie = ""
         q = urllib.parse.urlencode({"u": user, "ctx": ctx, "look": look})
@@ -288,10 +345,18 @@ class Panel:
 
     def reset_log(self):
         open(self.log, "w").close()
+        open(self.stdin_log, "w").close()
 
     def calls(self):
         try:
             with open(self.log) as fh:
+                return [json.loads(line) for line in fh if line.strip()]
+        except FileNotFoundError:
+            return []
+
+    def stdin_calls(self):
+        try:
+            with open(self.stdin_log) as fh:
                 return [json.loads(line) for line in fh if line.strip()]
         except FileNotFoundError:
             return []
@@ -593,6 +658,232 @@ def run_php_tests():
         check(not p.called("v-backup-cloud-sync"),
               "suspended (read-only) customer cannot save/sync/restore cloud backup",
               f"calls={p.called('v-backup-cloud-sync')}")
+
+        # --- Customer Deploy (/list/deploy/) & Webhook (/webhook/deploy/) ---
+        fx_dp = fixtures()
+        fx_dp["deploy"] = {
+            "musteri:musteri.example": {
+                "conf": {"REPO": "https://github.com/acme/site", "BRANCH": "main", "APP_TYPE": "node"},
+                "status": {"state": "live", "step": "done", "release": "20261222120000",
+                           "commit": "abc1234", "message": "Initial", "trigger": "panel",
+                           "started": 1700000000, "finished": 1700000010, "type": "node",
+                           "error": "", "live_release": "20261222120000"},
+                "releases": [
+                    {"id": "20261222120000", "live": True, "commit": "abc1234"},
+                    {"id": "20261221110000", "live": False, "commit": "def5678"},
+                ],
+                "HAS_TOKEN": True,
+                "WEBHOOK_SECRET": "whsec_demo_12345",
+            },
+        }
+        fx_dp["domain_env"] = {
+            "musteri:musteri.example": {
+                "API_SECRET": {"KEY": "API_SECRET", "MASKED": "••••••", "EXISTS": "yes"},
+            },
+        }
+        fx_dp["webhook_accept"] = ["musteri.example"]
+        p.write_fixtures(fx_dp)
+
+        # Customer opens own deploy list & single domain deploy page
+        p.login("musteri", "user")
+        status, _, list_body = p.request("GET", "/list/deploy/")
+        list_txt = html.unescape(list_body)
+        check(status == 200 and "musteri.example" in list_txt,
+              "customer can open /list/deploy/ domain list", f"status={status}")
+        check('href="/list/deploy/"' in list_txt,
+              "menu: customer sees Deploy (/list/deploy/) link")
+
+        status, _, dp_body = p.request("GET", "/list/deploy/?domain=musteri.example")
+        dp_txt = html.unescape(dp_body)
+        check(status == 200 and "https://github.com/acme/site" in dp_txt,
+              "customer can open /list/deploy/?domain=musteri.example", f"status={status}")
+        check("/webhook/deploy/?domain=musteri.example" in dp_txt,
+              "deploy page shows /webhook/deploy/ URL")
+        check('<option value="docker"' not in dp_txt,
+              "deploy page hides docker app_type when CUSTOMER_DOCKER is not yes")
+
+        # Entry points: list/web row action & edit/web customer redirect hint (no deploy.php)
+        _, _, web_list_body = p.request("GET", "/list/web/")
+        check('/list/deploy/?domain=musteri.example' in html.unescape(web_list_body),
+              "web list row includes Deploy link for customer")
+        _, _, edit_web_body = p.request("GET", "/edit/web/?domain=musteri.example")
+        edit_web_txt = html.unescape(edit_web_body)
+        check('/list/deploy/?domain=musteri.example' in edit_web_txt and "deploy.php" not in edit_web_txt,
+              "edit web replaces customer deploy.php hint with link to /list/deploy/")
+
+        # /add/web/ removes app preset & redirects to /list/deploy/?domain=X on success
+        _, _, add_web_body = p.request("GET", "/add/web/")
+        check("v_app_preset" not in add_web_body,
+              "add web form no longer renders ignored application preset")
+        status, loc, _ = p.request("POST", "/add/web/", {
+            "token": TOKEN, "ok": "Add", "v_domain": "yeni.example", "v_ip": "192.0.2.10",
+        })
+        check(status in (301, 302, 303) and "/list/deploy/?domain=yeni.example" in loc,
+              "add web redirects to /list/deploy/?domain=X after success", f"status={status} loc={loc}")
+
+        # Customer cannot view or mutate another user's domain (including via user=)
+        deploy_mut_cmds = {
+            "v-save-web-domain-deploy", "v-schedule-web-domain-deploy",
+            "v-rollback-web-domain-release", "v-delete-web-domain-deploy",
+            "v-add-letsencrypt-domain", "v-set-web-domain-env", "v-delete-web-domain-env",
+        }
+        p.reset_log()
+        status, loc, _ = p.request("GET", "/list/deploy/?domain=baskasi.example")
+        check(status in (301, 302, 303) and "/list/deploy/" in loc,
+              "deploy: foreign domain GET redirects", f"status={status} loc={loc}")
+        status, loc, _ = p.request("GET", "/list/deploy/?domain=baskasi.example&user=baskasi")
+        check(status in (301, 302, 303) and "/list/deploy/" in loc,
+              "deploy: foreign domain GET with user=baskasi redirects", f"status={status} loc={loc}")
+        status, _, _ = p.request("GET", "/list/deploy/?domain=baskasi.example&user=baskasi&ajax=status")
+        check(status == 403, "deploy: foreign domain AJAX status returns 403", f"status={status}")
+        for post_data in (
+            {"token": TOKEN, "deploy_action": "save_and_deploy", "repo": "https://github.com/a/b", "branch": "main", "app_type": "auto"},
+            {"token": TOKEN, "deploy_action": "redeploy"},
+            {"token": TOKEN, "deploy_action": "rollback", "release": "20261221110000"},
+            {"token": TOKEN, "deploy_action": "issue_ssl"},
+            {"token": TOKEN, "deploy_action": "env_set", "env_key": "FOO", "env_value": "bar"},
+            {"token": TOKEN, "deploy_action": "env_delete", "env_key": "FOO"},
+            {"token": TOKEN, "deploy_action": "disconnect"},
+        ):
+            p.request("POST", "/list/deploy/?domain=baskasi.example&user=baskasi", post_data)
+        touched = sorted({c[0] for c in p.calls()} & (deploy_mut_cmds | {"v-list-web-domain-deploy", "v-list-web-domain-env"}))
+        check(not touched, "deploy: customer cannot touch foreign domain even with user=", f"called={touched}")
+
+        # CSRF enforced on every deploy POST action
+        p.reset_log()
+        for post_data in (
+            {"token": "badtoken", "deploy_action": "save_deploy", "repo": "https://github.com/a/b", "branch": "main", "app_type": "auto"},
+            {"token": "badtoken", "deploy_action": "save_and_deploy", "repo": "https://github.com/a/b", "branch": "main", "app_type": "auto"},
+            {"token": "badtoken", "deploy_action": "redeploy"},
+            {"token": "badtoken", "deploy_action": "rollback", "release": "20261221110000"},
+            {"token": "badtoken", "deploy_action": "issue_ssl"},
+            {"token": "badtoken", "deploy_action": "env_set", "env_key": "FOO", "env_value": "bar"},
+            {"token": "badtoken", "deploy_action": "env_bulk", "env_bulk_text": "FOO=bar"},
+            {"token": "badtoken", "deploy_action": "env_delete", "env_key": "API_SECRET"},
+            {"token": "badtoken", "deploy_action": "disconnect"},
+        ):
+            st_csrf, loc_csrf, _ = p.request("POST", "/list/deploy/?domain=musteri.example", post_data)
+            check(st_csrf in (301, 302, 303) and "/login" in loc_csrf,
+                  f"deploy CSRF enforced on {post_data['deploy_action']}",
+                  f"status={st_csrf} loc={loc_csrf}")
+        csrf_mut = sorted({c[0] for c in p.calls()} & deploy_mut_cmds)
+        check(not csrf_mut, "deploy: no mutating command runs on bad CSRF", f"called={csrf_mut}")
+
+        # Token & env values never appear in recorded argv or rendered HTML (sent on stdin only)
+        secret_pat = "ghp_SUPER_SECRET_PAT_987654"
+        secret_env = "ENV_SUPER_SECRET_VAL_54321"
+        secret_bulk = "BULK_SECRET_VAL_998877"
+        p.reset_log()
+        p.request("POST", "/list/deploy/?domain=musteri.example", {
+            "token": TOKEN, "deploy_action": "save_and_deploy",
+            "repo": "https://github.com/acme/site", "branch": "main",
+            "git_token": secret_pat, "app_type": "node",
+        })
+        p.request("POST", "/list/deploy/?domain=musteri.example", {
+            "token": TOKEN, "deploy_action": "env_set",
+            "env_key": "API_SECRET", "env_value": secret_env,
+        })
+        p.request("POST", "/list/deploy/?domain=musteri.example", {
+            "token": TOKEN, "deploy_action": "env_bulk",
+            "env_bulk_text": f"STRIPE_KEY={secret_bulk}\n",
+        })
+        all_argv_blob = json.dumps(p.calls())
+        stdin_records = p.stdin_calls()
+        _, _, dp_html_after = p.request("GET", "/list/deploy/?domain=musteri.example")
+        dp_html_unesc = html.unescape(dp_html_after)
+        check(bool(p.called("v-save-web-domain-deploy")) and bool(p.called("v-schedule-web-domain-deploy")),
+              "deploy save_and_deploy runs save then schedule")
+        check(secret_pat not in all_argv_blob and secret_pat not in dp_html_after and secret_pat not in dp_html_unesc,
+              "deploy: GitHub token never appears in argv or HTML")
+        check(any(r["cmd"] == "v-save-web-domain-deploy" and secret_pat in r["stdin"] for r in stdin_records),
+              "deploy: GitHub token passed to v-save-web-domain-deploy on stdin")
+        env_calls = p.called("v-set-web-domain-env")
+        check(len(env_calls) == 2 and all(c[-1] == "-" for c in env_calls),
+              "deploy: v-set-web-domain-env called with '-' stdin sentinel", f"calls={env_calls}")
+        check(secret_env not in all_argv_blob and secret_bulk not in all_argv_blob
+              and secret_env not in dp_html_after and secret_env not in dp_html_unesc
+              and secret_bulk not in dp_html_after and secret_bulk not in dp_html_unesc,
+              "deploy: env values never appear in argv or HTML")
+        check(any(r["cmd"] == "v-set-web-domain-env" and secret_env in r["stdin"] for r in stdin_records)
+              and any(r["cmd"] == "v-set-web-domain-env" and secret_bulk in r["stdin"] for r in stdin_records),
+              "deploy: env values passed to v-set-web-domain-env on stdin")
+
+        # Docker app_type refused server-side when CUSTOMER_DOCKER != yes
+        p.reset_log()
+        p.request("POST", "/list/deploy/?domain=musteri.example", {
+            "token": TOKEN, "deploy_action": "save_and_deploy",
+            "repo": "https://github.com/acme/docker-app", "branch": "main", "app_type": "docker",
+        })
+        check(not p.called("v-save-web-domain-deploy") and not p.called("v-schedule-web-domain-deploy"),
+              "deploy: docker app_type refused server-side when CUSTOMER_DOCKER is not yes")
+
+        # Docker app_type allowed when CUSTOMER_DOCKER == yes
+        fx_dk = dict(fx_dp)
+        fx_dk["config"] = dict(fx_dp["config"], CUSTOMER_DOCKER="yes")
+        p.write_fixtures(fx_dk)
+        p.login("musteri", "user")
+        _, _, dp_dk_body = p.request("GET", "/list/deploy/?domain=musteri.example")
+        check('<option value="docker"' in dp_dk_body,
+              "deploy page offers docker app_type when CUSTOMER_DOCKER is yes")
+        p.reset_log()
+        p.request("POST", "/list/deploy/?domain=musteri.example", {
+            "token": TOKEN, "deploy_action": "save_deploy",
+            "repo": "https://github.com/acme/docker-app", "branch": "main", "app_type": "docker",
+        })
+        check(bool(p.called("v-save-web-domain-deploy")),
+              "deploy: docker app_type accepted when CUSTOMER_DOCKER is yes")
+
+        # Suspended customer cannot mutate on /list/deploy/
+        p.login("askida", "user")
+        p.reset_log()
+        p.request("POST", "/list/deploy/?domain=askida.example", {
+            "token": TOKEN, "deploy_action": "redeploy",
+        })
+        check(not p.called("v-schedule-web-domain-deploy"),
+              "suspended (read-only) customer cannot trigger deploy actions")
+
+        # Webhook endpoint (/webhook/deploy/): method, headers, body limit, stdin & 202/403
+        p.reset_log()
+        good_sig = "sha256=" + ("a" * 64)
+        good_del = "12345678-1234-1234-1234-1234567890ab"
+        st_get, _, _ = p.request_raw("GET", "/webhook/deploy/?domain=musteri.example")
+        check(st_get == 405 and not p.called("v-check-web-domain-webhook"),
+              "webhook/deploy refuses GET with 405", f"status={st_get}")
+        for desc, path, hdrs, body in (
+            ("missing signature", "/webhook/deploy/?domain=musteri.example",
+             {"X-GitHub-Delivery": good_del}, '{"ref":"refs/heads/main"}'),
+            ("malformed signature", "/webhook/deploy/?domain=musteri.example",
+             {"X-Hub-Signature-256": "sha256=nothex", "X-GitHub-Delivery": good_del}, '{"ref":"refs/heads/main"}'),
+            ("malformed delivery", "/webhook/deploy/?domain=musteri.example",
+             {"X-Hub-Signature-256": good_sig, "X-GitHub-Delivery": "bad!"}, '{"ref":"refs/heads/main"}'),
+            ("malformed domain", "/webhook/deploy/?domain=../etc/passwd",
+             {"X-Hub-Signature-256": good_sig, "X-GitHub-Delivery": good_del}, '{"ref":"refs/heads/main"}'),
+        ):
+            st_bad, _, _ = p.request_raw("POST", path, body=body, extra_headers=hdrs)
+            check(st_bad == 403, f"webhook/deploy rejects {desc} with 403", f"status={st_bad}")
+        check(not p.called("v-check-web-domain-webhook"),
+              "webhook/deploy does not invoke CLI on malformed headers/domain")
+
+        p.reset_log()
+        payload_ok = '{"ref":"refs/heads/main","after":"abc1234"}'
+        st_ok, _, body_ok = p.request_raw(
+            "POST", "/webhook/deploy/?domain=musteri.example",
+            body=payload_ok,
+            extra_headers={"X-Hub-Signature-256": good_sig, "X-GitHub-Delivery": good_del},
+        )
+        check(st_ok == 202 and '"accepted"' in body_ok,
+              "webhook/deploy returns 202 JSON on verified delivery", f"status={st_ok} body={body_ok}")
+        check(any(r["cmd"] == "v-check-web-domain-webhook" and r["stdin"] == payload_ok for r in p.stdin_calls()),
+              "webhook/deploy passes raw payload on stdin to v-check-web-domain-webhook")
+
+        st_unk, _, body_unk = p.request_raw(
+            "POST", "/webhook/deploy/?domain=nonexistent.example",
+            body=payload_ok,
+            extra_headers={"X-Hub-Signature-256": good_sig, "X-GitHub-Delivery": good_del},
+        )
+        check(st_unk == 403 and "nonexistent" not in body_unk,
+              "webhook/deploy returns generic 403 JSON without revealing domain existence",
+              f"status={st_unk} body={body_unk}")
     finally:
         p.close()
 

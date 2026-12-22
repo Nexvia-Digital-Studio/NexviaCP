@@ -49,25 +49,36 @@ check_hestia_demo_mode
 subj="$user → backup failed"
 email=$(grep CONTACT "$HESTIA/data/users/$ROOT_USER/user.conf" | cut -f 2 -d \')
 
-source_conf $HESTIA/conf/restic.conf
+[ -s "$HESTIA/conf/restic.conf" ] && source_conf $HESTIA/conf/restic.conf
+# Without a repository the snapshots would end up in the root directory.
+[ -n "$REPO" ] || check_result "$E_NOTEXIST" "no incremental backup storage configured (v-add-backup-host-restic)"
 
-if [ ! -f "$USER_DATA/restic.conf" ]; then
+# The repository of the last good backup is remembered. A new, empty repository is
+# only created when there was none before or the storage was changed; when a known
+# repository is missing (disk not mounted, deleted) the backup must fail loudly.
+repo_note="$USER_DATA/restic.repo"
+known_repo=$(cat "$repo_note" 2> /dev/null)
+new_key=''
+if [ ! -s "$USER_DATA/restic.conf" ]; then
 	password=$(generate_password '' '32')
-	echo "$password" > $USER_DATA/restic.conf
+	(umask 077 && echo "$password" > "$USER_DATA/restic.conf")
+	new_key='yes'
+fi
 
-	restic --repo "${REPO%/}/$user" --password-file $USER_DATA/restic.conf init
-	if [ $? -ne 0 ]; then
-		check_result $E_CONNECT "Unable to create restic repo"
+if ! restic --repo "${REPO%/}/$user" --password-file "$USER_DATA/restic.conf" --json snapshots > /dev/null 2>&1; then
+	created=''
+	if [ -n "$new_key" ] || { [ -n "$known_repo" ] && [ "$known_repo" != "${REPO%/}" ]; }; then
+		# "init" refuses to touch a repository that already exists
+		restic --repo "${REPO%/}/$user" --password-file "$USER_DATA/restic.conf" init && created='yes'
 	fi
-else
-	# Check if repo exists and is accessible with restic key
-	restic --repo "${REPO%/}/$user" --password-file $USER_DATA/restic.conf --json snapshots > /dev/null
-	if [ $? -ne 0 ]; then
-		# Send an email
-		echo "Unable to open restic backup. It might not exists or key is incorrect" | $SENDMAIL -s "$subj" "$email" "yes"
+	if [ -z "$created" ]; then
+		# A key without a repository would block every later attempt
+		[ -n "$new_key" ] && rm -f "$USER_DATA/restic.conf"
+		echo "Unable to open or create the restic repository. It might not exist or the key is incorrect" | $SENDMAIL -s "$subj" "$email" "yes"
 		check_result $E_CONNECT "Unable to access restic repo"
 	fi
 fi
+(umask 077 && echo "${REPO%/}" > "$repo_note")
 
 # create backup of the user.conf an database
 $BIN/v-backup-user-config $user

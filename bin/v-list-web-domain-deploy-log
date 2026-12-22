@@ -1,0 +1,43 @@
+#!/bin/bash
+# info: show the log of the last deploy of a web domain
+# options: USER DOMAIN [LINES]
+#
+# example: v-list-web-domain-deploy-log user example.com 200
+#
+# Terminal colours are removed.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+user=$1
+domain=$2
+domain_idn=$2
+lines=${3-400}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '2' "$#" 'USER DOMAIN [LINES]'
+is_format_valid 'user' 'domain'
+is_object_valid 'user' 'USER' "$user"
+is_object_valid 'web' 'DOMAIN' "$domain"
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+export HESTIA HOMEDIR ROOT_USER
+/usr/bin/python3 -I "$HESTIA/lib/nexvia_deploy.py" log "$user" "$domain" "$lines"
+rc=$?
+
+exit "$rc"

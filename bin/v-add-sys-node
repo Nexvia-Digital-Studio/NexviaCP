@@ -1,0 +1,73 @@
+#!/bin/bash
+# info: install a Node.js major version for customer builds
+# options: MAJOR
+#
+# example: v-add-sys-node 22
+#
+# Installs the latest official release to /opt/nexvia/node/MAJOR after checking
+# its SHA-256. Several versions live side by side; the system Node is not used.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+major=$1
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '1' "$#" 'MAJOR'
+[[ "$major" =~ ^(20|22|24)$ ]] || check_result "$E_INVALID" "invalid MAJOR (20, 22 or 24)"
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+umask 022
+base=/opt/nexvia/node
+mkdir -p "$base"
+exec 7> "$base/.lock"
+flock 7
+[ -x "$base/$major/bin/node" ] && [ "${2-}" != 'force' ] && exit
+
+case "$(uname -m)" in
+	x86_64) arch=x64 ;;
+	aarch64) arch=arm64 ;;
+	*) check_result "$E_INVALID" "unsupported architecture" ;;
+esac
+
+url="https://nodejs.org/dist/latest-v$major.x"
+tmp=$(mktemp -d "$base/.tmp.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+curl -fsSL --retry 3 --max-time 60 "$url/SHASUMS256.txt" -o "$tmp/sums"
+check_result $? "nodejs.org unreachable" "$E_CONNECT"
+file=$(awk -v s="-linux-$arch.tar.gz" 'substr($2, length($2) - length(s) + 1) == s {print $2}' "$tmp/sums")
+[[ "$file" =~ ^node-v[0-9.]+-linux-(x64|arm64)\.tar\.gz$ ]] || check_result "$E_NOTEXIST" "Node.js $major not found"
+curl -fsSL --retry 3 --max-time 300 "$url/$file" -o "$tmp/$file"
+check_result $? "Node.js download failed" "$E_CONNECT"
+(cd "$tmp" && grep " $file\$" sums | sha256sum -c --status)
+check_result $? "Node.js checksum mismatch" "$E_INVALID"
+mkdir "$tmp/new"
+tar -xzf "$tmp/$file" -C "$tmp/new" --strip-components=1 --no-same-owner
+check_result $? "Node.js archive is broken" "$E_INVALID"
+rm -rf "${base:?}/$major"
+mv "$tmp/new" "$base/$major"
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+$BIN/v-log-action "system" "Info" "System" "Node.js $major installed (${file%.tar.gz})."
+log_event "$OK" "$ARGUMENTS"
+
+exit

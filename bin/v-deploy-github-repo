@@ -27,6 +27,8 @@ if [ ! -d "$HESTIA" ] && [ -d "$(cd "$(dirname "$0")/.." && pwd)" ]; then
 fi
 # shellcheck source=/usr/local/hestia/func/main.sh
 [ -f "$HESTIA/func/main.sh" ] && source "$HESTIA/func/main.sh"
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source "$HESTIA/func/domain.sh"
 # load config file
 [ -f "$HESTIA/conf/hestia.conf" ] && source_conf "$HESTIA/conf/hestia.conf"
 
@@ -469,65 +471,26 @@ echo "[+] Application Stack Detected: $detected_type (Mode: $app_mode | Pkg: $pk
 
 # Helper for running Node.js package manager commands under user privileges
 run_node_pkg() {
-	local action="$1" # "install_prod", "install", or "build"
-	local mgr="$pkg_mgr"
+	local action="$1" # "install" or "build"
+	local mgr="$pkg_mgr" cmd
 
-	case "$mgr" in
-		pnpm)
-			if command -v pnpm &> /dev/null; then
-				if [ "$action" = "install_prod" ]; then
-					su - "$user" -s /bin/bash -c "cd '$docroot' && pnpm install --prod" 2> /dev/null \
-						|| su - "$user" -s /bin/bash -c "cd '$docroot' && pnpm install" 2> /dev/null || true
-				elif [ "$action" = "install" ]; then
-					su - "$user" -s /bin/bash -c "cd '$docroot' && pnpm install" 2> /dev/null || true
-				elif [ "$action" = "build" ]; then
-					su - "$user" -s /bin/bash -c "cd '$docroot' && pnpm run build" 2> /dev/null || true
-				fi
-				return 0
-			else
-				echo "[!] pnpm detected but not in PATH, falling back to npm"
-			fi
-			;;
-		bun)
-			if command -v bun &> /dev/null; then
-				if [ "$action" = "install_prod" ] || [ "$action" = "install" ]; then
-					su - "$user" -s /bin/bash -c "cd '$docroot' && bun install" 2> /dev/null || true
-				elif [ "$action" = "build" ]; then
-					su - "$user" -s /bin/bash -c "cd '$docroot' && bun run build" 2> /dev/null || true
-				fi
-				return 0
-			else
-				echo "[!] bun detected but not in PATH, falling back to npm"
-			fi
-			;;
-		yarn)
-			if command -v yarn &> /dev/null; then
-				if [ "$action" = "install_prod" ]; then
-					su - "$user" -s /bin/bash -c "cd '$docroot' && yarn install --production" 2> /dev/null \
-						|| su - "$user" -s /bin/bash -c "cd '$docroot' && yarn install" 2> /dev/null || true
-				elif [ "$action" = "install" ]; then
-					su - "$user" -s /bin/bash -c "cd '$docroot' && yarn install" 2> /dev/null || true
-				elif [ "$action" = "build" ]; then
-					su - "$user" -s /bin/bash -c "cd '$docroot' && yarn build" 2> /dev/null || true
-				fi
-				return 0
-			else
-				echo "[!] yarn detected but not in PATH, falling back to npm"
-			fi
-			;;
-	esac
-
-	# Default npm
-	if command -v npm &> /dev/null; then
-		if [ "$action" = "install_prod" ]; then
-			su - "$user" -s /bin/bash -c "cd '$docroot' && npm install --production" 2> /dev/null \
-				|| su - "$user" -s /bin/bash -c "cd '$docroot' && npm install" 2> /dev/null || true
-		elif [ "$action" = "install" ]; then
-			su - "$user" -s /bin/bash -c "cd '$docroot' && npm install" 2> /dev/null || true
-		elif [ "$action" = "build" ]; then
-			su - "$user" -s /bin/bash -c "cd '$docroot' && npm run build" 2> /dev/null || true
-		fi
+	if ! command -v "$mgr" &> /dev/null; then
+		echo "[!] $mgr detected but not in PATH, falling back to npm"
+		mgr="npm"
 	fi
+	command -v "$mgr" &> /dev/null || check_result "$E_NOTEXIST" "npm is not installed"
+	case "$mgr:$action" in
+		npm:build) cmd="npm run build --if-present" ;;
+		npm:*) cmd="npm install --include=dev --no-audit --no-fund" ;;
+		pnpm:build) cmd="pnpm run --if-present build" ;;
+		*:build)
+			grep -q '"build"[[:space:]]*:' "$docroot/package.json" || return 0
+			cmd="$mgr run build"
+			;;
+		*) cmd="$mgr install" ;;
+	esac
+	su - "$user" -s /bin/bash -c "cd '$docroot' && $cmd" 2>&1
+	check_result $? "$cmd failed :: $domain" "$E_UPDATE"
 }
 
 # Helper for executing Prisma ORM migrations under user privileges
@@ -548,7 +511,6 @@ run_prisma_migrations() {
 case "$detected_type" in
 	dotnet)
 		echo "[*] Configuring .NET Kestrel backend..."
-		$BIN/v-change-web-domain-tpl "$user" "$domain" "dotnet"
 		if (ls "$docroot"/*.csproj &> /dev/null || ls "$docroot"/*.sln &> /dev/null) && command -v dotnet &> /dev/null; then
 			detected_target_fw=$(echo "$detected_target_fw" | sed 's/[^a-zA-Z0-9._-]//g')
 			if [ -n "$detected_target_fw" ]; then
@@ -563,12 +525,16 @@ case "$detected_type" in
 			if [ -n "$dll_file" ]; then
 				dll_base=$(basename "$dll_file")
 				$BIN/v-add-web-domain-app "$user" "$domain" dotnet "dotnet $docroot/publish/$dll_base"
+				check_result $? "application could not be started :: $domain" "$E_RESTART"
+			else
+				check_result "$E_UPDATE" "dotnet publish failed :: $domain"
 			fi
 		fi
+		set_app_template "$user" "$domain" "dotnet"
+		check_result $? "web template could not be changed :: $domain" "$E_UPDATE"
 		;;
 	node | next)
 		echo "[*] Configuring Node.js application ($pkg_mgr)..."
-		$BIN/v-change-web-domain-tpl "$user" "$domain" "node-js"
 		if [ -f "$docroot/package.json" ]; then
 			echo "[*] Installing Node dependencies ($pkg_mgr)..."
 			run_node_pkg "install"
@@ -586,13 +552,18 @@ case "$detected_type" in
 		[ -f "$docroot/dist/server.js" ] && entry_file="dist/server.js"
 		if [ "$detected_type" = "next" ] || [ -d "$docroot/.next" ]; then
 			$BIN/v-add-web-domain-app "$user" "$domain" node "npx next start"
+		elif [ ! -f "$docroot/$entry_file" ] && grep -q '"start"[[:space:]]*:' "$docroot/package.json" 2> /dev/null; then
+			$BIN/v-add-web-domain-app "$user" "$domain" node "npm start"
 		else
 			$BIN/v-add-web-domain-app "$user" "$domain" node "node $entry_file"
 		fi
+		check_result $? "application could not be started :: $domain" "$E_RESTART"
+		set_app_template "$user" "$domain" "node-js"
+		check_result $? "web template could not be changed :: $domain" "$E_UPDATE"
 		;;
 	react)
 		echo "[*] Configuring Static SPA / Frontend ($pkg_mgr)..."
-		$BIN/v-change-web-domain-tpl "$user" "$domain" "default"
+		set_app_template "$user" "$domain" "default"
 		if [ -f "$docroot/package.json" ]; then
 			echo "[*] Installing dependencies ($pkg_mgr)..."
 			run_node_pkg "install"
@@ -622,7 +593,7 @@ case "$detected_type" in
 		;;
 	laravel)
 		echo "[*] Configuring Laravel PHP framework..."
-		$BIN/v-change-web-domain-tpl "$user" "$domain" "default"
+		set_app_template "$user" "$domain" "default"
 		if command -v composer &> /dev/null; then
 			su - "$user" -s /bin/bash -c "cd '$docroot' && composer install --no-dev -o" 2> /dev/null || true
 		fi
@@ -633,7 +604,7 @@ case "$detected_type" in
 		;;
 	php)
 		echo "[*] Configuring PHP / Native application..."
-		$BIN/v-change-web-domain-tpl "$user" "$domain" "default"
+		set_app_template "$user" "$domain" "default"
 		if [ -f "$docroot/composer.json" ] && command -v composer &> /dev/null; then
 			su - "$user" -s /bin/bash -c "cd '$docroot' && composer install --no-dev -o" 2> /dev/null || true
 		fi
@@ -679,8 +650,8 @@ fi
 
 # Final Permissions Hardening
 chown -R "$user:$user" "$docroot"
-find "$docroot" -type d -exec chmod 755 {} + 2> /dev/null || true
-find "$docroot" -type f -exec chmod 644 {} + 2> /dev/null || true
+# go-w/go+rX instead of a flat 644: executables (node_modules/.bin) must stay executable.
+find "$docroot" \( -name node_modules -o -name .git \) -prune -o ! -type l -exec chmod u+rwX,go+rX,go-w {} + 2> /dev/null || true
 # Secret-bearing files must not stay world-readable after the blanket 644:
 # .env, scanner backups (.env.bak-*) and the webhook receiver deploy.php.
 for secret in "$docroot"/.env "$docroot"/.env.bak-* "$docroot"/deploy.php; do

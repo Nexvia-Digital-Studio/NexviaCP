@@ -1,0 +1,163 @@
+#!/bin/bash
+# info: build and start a customer's Dockerfile or compose project in a sandbox
+# options: USER DOMAIN SRC_DIR RELEASE
+#
+# example: v-deploy-web-domain-docker user example.com /home/user/web/example.com/app/releases/20260101120000 20260101120000
+#
+# Called by v-deploy-web-domain. The last line on success is PORT=<loopback port>.
+# On failure the previous release is started again and the exit code is not 0.
+# An already built RELEASE is started without a build (rollback).
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+user=$1
+domain=$2
+domain_idn=$2
+src=$3
+release=$4
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/docker-app.sh
+source $HESTIA/func/docker-app.sh
+# shellcheck source=/usr/local/hestia/func/customer-docker.sh
+source $HESTIA/func/customer-docker.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '4' "$#" 'USER DOMAIN SRC_DIR RELEASE'
+is_format_valid 'user' 'domain'
+is_object_valid 'user' 'USER' "$user"
+is_object_unsuspended 'user' 'USER' "$user"
+is_object_valid 'web' 'DOMAIN' "$domain"
+is_object_unsuspended 'web' 'DOMAIN' "$domain"
+[[ "$release" =~ ^[0-9]{14}$ ]] || check_result "$E_INVALID" "invalid RELEASE"
+customer_docker_enabled "$user" || check_result "$E_FORBIDEN" "Docker bu sunucuda müşterilere kapalı"
+docker info > /dev/null 2>&1 || check_result "$E_NOTEXIST" "Docker çalışmıyor"
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+umask 077
+dir=$(customer_docker_dir "$user" "$domain")
+mkdir -p "$dir"
+exec 7> "$dir/lock"
+flock 7
+
+previous=$(cat "$dir/current" 2> /dev/null)
+file="$dir/compose-$release.json"
+
+# Identity, network and port are chosen once and stay for the domain's life.
+exec 6> /run/lock/nexvia-app-port.lock
+flock 6
+[ -s "$dir/id" ] || echo "nxc-$(openssl rand -hex 8)" > "$dir/id"
+[ -s "$dir/subnet" ] || customer_docker_subnet > "$dir/subnet"
+if [ ! -s "$dir/port" ]; then
+	taken=$(cat "$HESTIA"/data/users/*/deploy/*/docker/port "$HESTIA"/data/users/*/deploy/*/port 2> /dev/null | tr '\n' ' ')
+	docker_app_alloc_port "${taken% }" > "$dir/port" || check_result "$E_NOTEXIST" "no free app port"
+fi
+exec 6>&-
+port=$(cat "$dir/port")
+
+if [ ! -s "$file" ]; then
+	is_user_path_nosymlink "$src"
+	snapshot="$dir/src-$release"
+	rm -rf "$snapshot"
+	mkdir "$snapshot"
+	# Read as the customer, stored as root: nothing can change between check and use.
+	user_exec tar -C "$src" --exclude=./.git -cf - . | tar -C "$snapshot" --no-same-owner --no-same-permissions -xf - \
+		|| check_result "$E_PARSING" "Kaynak kopyalanamadı"
+	chmod -R u+rwX,go+rX "$snapshot"
+
+	wanted=$(sed -n "s/^PORT='\([0-9]\{1,5\}\)'$/\1/p" "$dir/../deploy.conf" 2> /dev/null)
+	compose=''
+	for f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+		[ -f "$snapshot/$f" ] && compose=$f && break
+	done
+	env_file=/dev/null
+	user_exec test -f "$src/.env" && env_file="$src/.env"
+	render=(user_exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/nonexistent
+		COMPOSE_EXPERIMENTAL_GIT_REMOTE=0 COMPOSE_EXPERIMENTAL_OCI_REMOTE=0
+		timeout 30 docker compose --project-directory "$src" --env-file "$env_file")
+	if [ -n "$compose" ]; then
+		"${render[@]}" -f "$src/$compose" config --format json > "$dir/render.json" 2> "$dir/render.err"
+	elif [ -f "$snapshot/Dockerfile" ]; then
+		jq -n --arg env "$env_file" '{services:{app:({build:{context:"."}} + (if $env == "/dev/null" then {} else {env_file:[$env]} end))}}' \
+			| "${render[@]}" -f - config --format json > "$dir/render.json" 2> "$dir/render.err"
+	else
+		check_result "$E_NOTEXIST" "Depoda Dockerfile veya compose dosyası bulunamadı"
+	fi
+	if [ $? -ne 0 ]; then
+		tail -5 "$dir/render.err"
+		check_result "$E_INVALID" "Compose dosyası çözümlenemedi"
+	fi
+	if ! python3 "$HESTIA/lib/nexvia-customer-compose.py" "$src" "$snapshot" "$(cat "$dir/id")" "$release" \
+		"$port" "$(cat "$dir/subnet")" "${CUSTOMER_DOCKER_MEMORY:-1536}" "${wanted:-0}" \
+		< "$dir/render.json" > "$file.tmp"; then
+		rm -rf "$file.tmp" "$snapshot"
+		check_result "$E_INVALID" "Docker yapılandırması kabul edilmedi"
+	fi
+	rm -f "$dir/render.json" "$dir/render.err"
+	mv "$file.tmp" "$file"
+
+	echo "[*] Docker imajları hazırlanıyor..."
+	# An image that only exists locally (another customer's build) fails here.
+	jq -r '.services[] | select(.build | not) | .image' "$file" | sort -u | while read -r image; do
+		timeout 600 docker pull -q -- "$image" || exit 1
+	done || {
+		rm -rf "$file" "$snapshot"
+		check_result "$E_CONNECT" "Docker imajı indirilemedi"
+	}
+	if jq -e 'any(.services[]; .build)' "$file" > /dev/null; then
+		customer_docker_builder || check_result "$E_NOTEXIST" "Docker builder hazırlanamadı"
+		if ! customer_compose "$dir" "$release" --progress plain build --builder "$CUSTOMER_BUILDER" 2>&1; then
+			rm -rf "$file" "$snapshot"
+			check_result "$E_PARSING" "Docker build başarısız"
+		fi
+	fi
+fi
+
+echo "[*] Konteynerler başlatılıyor..."
+if ! timeout 300 bash -c "$(declare -f customer_compose); customer_compose \"\$@\"" _ \
+	"$dir" "$release" up -d --no-build --remove-orphans 2>&1 \
+	|| ! customer_docker_healthy "$dir" "$release" "$port"; then
+	customer_compose "$dir" "$release" logs --no-color --tail 60 2>&1
+	if [ -n "$previous" ] && [ "$previous" != "$release" ] && [ -s "$dir/compose-$previous.json" ]; then
+		echo "[!] Önceki sürüme dönülüyor ($previous)..."
+		customer_compose "$dir" "$previous" up -d --no-build --remove-orphans 2>&1
+	else
+		customer_compose "$dir" "$release" down 2>&1
+	fi
+	check_result "$E_RESTART" "Yeni sürüm başlatılamadı"
+fi
+echo "$release" > "$dir/current"
+
+# Keep this release and the two before it.
+find "$dir" -maxdepth 1 -name 'compose-*.json' -printf '%f\n' | sort -r | tail -n +4 | while read -r old; do
+	old=${old#compose-}
+	old=${old%.json}
+	[ "$old" = "$release" ] && continue
+	docker image ls -q --filter "reference=$(cat "$dir/id")-*:$old" | sort -u | xargs -r docker rmi > /dev/null 2>&1
+	rm -rf "$dir/compose-$old.json" "$dir/src-$old"
+done
+docker buildx prune --builder "$CUSTOMER_BUILDER" -f --max-used-space 10gb > /dev/null 2>&1
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+$BIN/v-log-action "$user" "Info" "Docker" "Docker release started (Domain: $domain, Release: $release)."
+log_event "$OK" "$ARGUMENTS"
+echo "PORT=$port"
+exit

@@ -1,0 +1,42 @@
+#!/bin/bash
+# info: verify a GitHub push webhook and queue the deploy
+# options: DOMAIN SIGNATURE DELIVERY
+#
+# example: v-check-web-domain-webhook example.com sha256=... 72d3162e-cc78-11e3-81ab-4c9367dc0958 < payload
+#
+# The payload is read from stdin. The signature is checked here, as root, so
+# that the web process never sees the secret. Exit 0: accepted, 1: rejected.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+domain=$1
+signature=$2
+delivery=$3
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '3' "$#" 'DOMAIN SIGNATURE DELIVERY'
+is_format_valid 'domain'
+[ "$DEMO_MODE" = "yes" ] && exit 1
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+export HESTIA HOMEDIR ROOT_USER
+/usr/bin/python3 -I "$HESTIA/lib/nexvia_deploy.py" webhook "$domain" "$signature" "$delivery"
+[ $? -eq 0 ] || exit 1
+
+exit

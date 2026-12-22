@@ -20,47 +20,12 @@ alias=$2
 source /etc/hestiacp/hestia.conf
 # shellcheck source=/usr/local/hestia/func/main.sh
 source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/cloudflare.sh
+source $HESTIA/func/cloudflare.sh
 # shellcheck source=/usr/local/hestia/func/domain.sh
 source $HESTIA/func/domain.sh
 # load config file
 source_conf "$HESTIA/conf/hestia.conf"
-
-# Cloudflare API helper function
-cf_api() {
-	local method="$1"
-	local endpoint="$2"
-	local data="$3"
-	if [ -n "$data" ]; then
-		printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "$CF_API_TOKEN" | \
-			curl --silent --show-error --max-time 30 -K - \
-				--request "$method" "https://api.cloudflare.com/client/v4$endpoint" \
-				--data "$data"
-	else
-		printf 'header = "Authorization: Bearer %s"\n' "$CF_API_TOKEN" | \
-			curl --silent --show-error --max-time 30 -K - \
-				--request "$method" "https://api.cloudflare.com/client/v4$endpoint"
-	fi
-}
-
-# Resolve zone ID by walking up domain hierarchy
-resolve_zone_id() {
-	local target="$1"
-	local cur="$target"
-	local zid=""
-	while [ -n "$cur" ]; do
-		zid=$(cf_api GET "/zones?name=$cur" | jq -r '.result[0].id // empty')
-		if [ -n "$zid" ]; then
-			echo "$zid"
-			return 0
-		fi
-		if [[ "$cur" == *.* ]]; then
-			cur="${cur#*.}"
-		else
-			break
-		fi
-	done
-	return 1
-}
 
 #----------------------------------------------------------#
 #                    Verifications                         #
@@ -88,19 +53,16 @@ fi
 #                       Action                             #
 #----------------------------------------------------------#
 
-zone_id=$(resolve_zone_id "$alias")
+cf_find_zone "$alias"
+rc=$?
+[ "$rc" -eq 2 ] && check_result "$E_CONNECT" "Cloudflare API is unreachable"
+[ "$rc" -eq 1 ] && exit 0
 
-if [ -z "$zone_id" ]; then
-	# Fallback to domain zone
-	zone_id=$(resolve_zone_id "$domain")
-fi
-
-if [ -n "$zone_id" ]; then
-	rec_ids=$(cf_api GET "/zones/$zone_id/dns_records?name=$alias" | jq -r '.result[].id // empty')
-	for rec_id in $rec_ids; do
-		[ -n "$rec_id" ] && cf_api DELETE "/zones/$zone_id/dns_records/$rec_id" >/dev/null 2>&1
-	done
-fi
+mapfile -t ips < <(cf_server_ips)
+result=0
+cf_delete_records "$alias" "CNAME" "$domain" || result=1
+cf_delete_records "$alias" "A" "${ips[@]}" || result=1
+check_result "$result" "Some Cloudflare records of $alias were not deleted" "$E_CONNECT"
 
 #----------------------------------------------------------#
 #                       Hestia                             #

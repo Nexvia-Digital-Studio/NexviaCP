@@ -51,6 +51,10 @@ if [ -n "$check_new_domain" ]; then
 	check_result "$E_EXISTS" "$new_domain already exists"
 fi
 
+if [ -s "$USER_DATA/deploy/$domain/deploy.conf" ]; then
+	check_result "$E_INUSE" "Domain bir git deposuna bağlı; önce Yayınla sayfasından bağlantıyı kaldırın"
+fi
+
 # Perform verification if read-only mode is enabled
 check_hestia_demo_mode
 

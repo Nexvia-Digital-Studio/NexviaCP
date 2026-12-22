@@ -25,6 +25,9 @@ hostlist whitelist = net-iplsearch;/etc/exim4/white-blocks.conf
 hostlist spammers = net-iplsearch;/etc/exim4/spam-blocks.conf
 no_local_from_check
 untrusted_set_sender = *
+# Home of the account that owns the authenticated mailbox, and whether a domain
+# that is hosted here belongs to it.
+AUTH_HOME = ${extract{5}{:}{${lookup{${lc:${local_part:$authenticated_id}}}lsearch{/etc/exim4/domains/${lookup{${lc:${domain:$authenticated_id}}}dsearch{/etc/exim4/domains/}}/passwd}}}}
 acl_smtp_connect = acl_check_spammers
 acl_smtp_mail = acl_check_mail
 acl_smtp_rcpt = acl_check_rcpt
@@ -147,6 +150,12 @@ acl_check_mail:
 acl_check_rcpt:
   accept  hosts         = :
 
+# Customers send only as domains of their own account (envelope sender)
+  deny    authenticated = *
+          sender_domains = +local_domains
+          !condition    = ${lookup{${lc:$sender_address_domain}}dsearch{/etc/exim4/domains/}{${if exists{AUTH_HOME/conf/mail/$value/accounts}{yes}{no}}}{no}}
+          message       = $sender_address_domain belongs to another account on this server
+
 # Limit per email account for SMTP auhenticated users
   deny    message       = Email account $authenticated_id is sending too many emails - rate overlimit = $sender_rate / $sender_rate_period
       set acl_c_msg_limit  = ${if exists{/etc/exim4/domains/${lookup{${domain:$authenticated_id}}dsearch{/etc/exim4/domains/}}/limits}{${lookup {$authenticated_id} lsearch{/etc/exim4/domains/${lookup{${domain:$authenticated_id}}dsearch{/etc/exim4/domains/}}/limits}{$value}{${readfile{/etc/exim4/limit.conf}}}}}{${readfile{/etc/exim4/limit.conf}}} }
@@ -205,6 +214,12 @@ acl_check_rcpt:
 
 
 acl_check_data:
+# The same for the visible From: address, which also selects the DKIM key
+  deny    authenticated = *
+          condition     = ${if eq{${domain:$h_from:}}{}{no}{${lookup{${lc:${domain:$h_from:}}}dsearch{/etc/exim4/domains/}{yes}{no}}}}
+          !condition    = ${lookup{${lc:${domain:$h_from:}}}dsearch{/etc/exim4/domains/}{${if exists{AUTH_HOME/conf/mail/$value/accounts}{yes}{no}}}{no}}
+          message       = ${lc:${domain:$h_from:}} belongs to another account on this server
+
 .ifdef CLAMD
   deny   message        = Message contains a virus ($malware_name) and has been rejected
          malware        = */defer_ok

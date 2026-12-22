@@ -29,6 +29,8 @@ source $HESTIA/func/ip.sh
 source $HESTIA/func/rebuild.sh
 # shellcheck source=/usr/local/hestia/func/syshealth.sh
 source $HESTIA/func/syshealth.sh
+# shellcheck source=/usr/local/hestia/func/backup-deploy.sh
+source $HESTIA/func/backup-deploy.sh
 # load config file
 source_conf "$HESTIA/conf/hestia.conf"
 
@@ -78,7 +80,7 @@ fi
 
 cp "$tmpdir/home/$user/backup/hestia/user.conf" "$USER_DATA/"
 cp -r "$tmpdir/home/$user/backup/hestia/ssl" "$USER_DATA/" > /dev/null 2>&1
-cp -r" $tmpdir/home/$user/backup/hestia/backup-excludes.conf" "$USER_DATA"/ > /dev/null 2>&1
+cp -r "$tmpdir/home/$user/backup/hestia/backup-excludes.conf" "$USER_DATA"/ > /dev/null 2>&1
 
 old_uid=$(cut -f 3 -d : $tmpdir/home/$user/backup/pam/passwd)
 # Rebuilding user
@@ -86,7 +88,7 @@ rebuild_user_conf
 
 # Restore web domains
 echo "[ * ] Restore Web domains"
-$BIN/v-restore-web-domain-restic "$user" "$snapshot" '*' 'no' 'yes'
+RESTORE_APPS_LATER='yes' $BIN/v-restore-web-domain-restic "$user" "$snapshot" '*' 'no' 'yes'
 echo "[ * ] Restore DNS domains"
 $BIN/v-restore-dns-domain-restic "$user" "$snapshot" '*'
 echo "[ * ] Restore Mail domains"
@@ -104,11 +106,21 @@ fi
 find $HOMEDIR/$user/ -user $old_uid \
 	-exec chown -h "$user":"$user" {} \;
 
+# Group only: files like conf/web/*/nginx.conf belong to root:$user and must not
+# become writable for the customer.
 find $HOMEDIR/$user/ -group $old_uid \
-	-exec chown -h "$user":"$user" {} \;
+	-exec chown -h ":$user" {} \;
 
 # Rebuilding user
 rebuild_user_conf
+
+# Starting deployed applications (their databases are back now)
+for path in "$tmpdir/home/$user/backup/web"/*/; do
+	[ -d "$path" ] || continue
+	domain=$(basename "$path")
+	restore_web_app "$user" "$domain" "$path/hestia/app-start" \
+		|| echo "WARNING: application of $domain could not be started"
+done
 
 #----------------------------------------------------------#
 #                       Hestia                             #

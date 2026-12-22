@@ -90,6 +90,11 @@ increase_user_value "$user" '$SUSPENDED_WEB'
 # Update global configuration files
 $BIN/v-rebuild-web-domain "$user" "$domain" 'no'
 
+# Stopping the application behind the domain
+HESTIA="$HESTIA" HOMEDIR="$HOMEDIR" ROOT_USER="$ROOT_USER" \
+	/usr/bin/python3 -I "$HESTIA/lib/nexvia_deploy.py" power "$user" "$domain" stop \
+	|| $BIN/v-log-action "$user" "Warning" "Web" "Application stop failed (Domain: $domain)."
+
 # Restarting web server
 $BIN/v-restart-web "$restart"
 check_result $? "Web restart failed" > /dev/null

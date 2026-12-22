@@ -31,6 +31,10 @@ source /etc/hestiacp/hestia.conf
 source $HESTIA/func/main.sh
 # shellcheck source=/usr/local/hestia/func/domain.sh
 source $HESTIA/func/domain.sh
+# shellcheck source=/usr/local/hestia/func/cloudflare.sh
+source $HESTIA/func/cloudflare.sh
+# shellcheck source=/usr/local/hestia/func/auto-ssl.sh
+source $HESTIA/func/auto-ssl.sh
 # shellcheck source=/usr/local/hestia/func/ip.sh
 source $HESTIA/func/ip.sh
 # shellcheck source=/usr/local/hestia/func/syshealth.sh
@@ -77,6 +81,7 @@ is_dir_symlink "$HOMEDIR/$user/web"
 is_dir_symlink "$HOMEDIR/$user/web/$domain"
 
 is_base_domain_owner "$domain,$aliases"
+is_cf_zone_free "$user" "$domain_idn,$aliases"
 
 if [ -n "$ip" ]; then
 	is_ip_valid "$ip" "$user"
@@ -137,11 +142,6 @@ if [ -f "$deploy_sh" ]; then
 	sed -i "s/%branch%/main/g" "$deploy_sh"
 	chmod +x "$deploy_sh"
 fi
-# Persist the secret in the domain config so the UI can display it.
-# add_object_key first ensures the GIT_DEPLOY_SECRET field exists on the row.
-add_object_key 'web' 'DOMAIN' "$domain" 'GIT_DEPLOY_SECRET' 'TIME'
-update_object_value 'web' 'DOMAIN' "$domain" '$GIT_DEPLOY_SECRET' "$deploy_secret"
-
 # Changing file owner & permission
 chown -R $user:$user $HOMEDIR/$user/web/$domain
 chown root:$user /var/log/$WEB_SYSTEM/domains/$domain.* $conf
@@ -278,7 +278,7 @@ echo "DOMAIN='$domain' IP='$ip' IP6='' CUSTOM_DOCROOT='' ALIAS='$ALIAS' TPL='$WE
  BACKEND='$BACKEND_TEMPLATE' PROXY='$PROXY_TEMPLATE' PROXY_EXT='$PROXY_EXT'\
  STATS='$stats_default' STATS_USER='' STATS_CRYPT='' U_DISK='0' U_BANDWIDTH='0'\
  EXPIRY_DATE='$expiry_date' EXPIRY_TYPE='$expiry_type' EXPIRY_UPDATED='$date'\
- SUSPENDED='no' TIME='$time' DATE='$date'" >> $USER_DATA/web.conf
+ SUSPENDED='no' GIT_DEPLOY_SECRET='$deploy_secret' TIME='$time' DATE='$date'" >> $USER_DATA/web.conf
 
 syshealth_repair_web_config
 
@@ -304,19 +304,10 @@ check_result $? "Proxy restart failed" > /dev/null
 if [ "$DNS_API_PROVIDER" = "cloudflare" ] && [ "${CF_AUTO_ZONE:-yes}" != "no" ]; then
 	$BIN/v-add-remote-dns-host-cloudflare "$domain" "$ip" \
 		|| $BIN/v-log-action "$user" "Warning" "DNS" "Cloudflare sync failed for $domain"
-
-	# Queue automatic Let's Encrypt issuance once Cloudflare zone becomes active
-	if [ "${CF_AUTO_LE:-yes}" != "no" ] && [ -x "$BIN/v-process-auto-le-queue" ]; then
-		auto_le_q="$HESTIA/data/queue/auto-le.queue"
-		mkdir -p "$HESTIA/data/queue"
-		if ! grep -q "^${user}|${domain}|" "$auto_le_q" 2> /dev/null; then
-			printf '%s|%s|%s|0\n' "$user" "$domain" "$(date +%s)" >> "$auto_le_q"
-			chmod 640 "$auto_le_q" 2> /dev/null || true
-			$BIN/v-log-action "$user" "Info" "SSL" "Queued automatic Let's Encrypt certificate for $domain (waiting for active Cloudflare zone)."
-		fi
-		"$BIN/v-process-auto-le-queue" > /dev/null 2>&1 &
-	fi
 fi
+
+# Automatic SSL, whoever manages the DNS
+auto_ssl_enqueue "$user" "$domain"
 
 # Dispatch notification for web domain creation
 if [ "${SYS_NOTIFY_ON_WEB_DOMAIN:-yes}" != "no" ] && [ "${SYS_NOTIFY_ENABLED:-yes}" != "no" ]; then

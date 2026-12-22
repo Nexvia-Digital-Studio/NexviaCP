@@ -1,0 +1,93 @@
+#!/bin/bash
+# info: back up the admin docker apps (settings, .env, optionally data volumes)
+# options: [VOLUMES]
+#
+# example: v-backup-docker-apps
+#          v-backup-docker-apps yes
+#
+# Writes $BACKUP/docker-apps-configs.<date>.tar.gz, which v-backup-cloud-sync
+# also uploads. Repositories are left out: they are cloned again from app.conf.
+# VOLUMES=yes adds every named volume; the containers of an app are paused
+# while its volumes are copied.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+volumes=${1:-no}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/backup-deploy.sh
+source $HESTIA/func/backup-deploy.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+[[ "$volumes" =~ ^(yes|no)$ ]] || check_result "$E_INVALID" "invalid VOLUMES"
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+apps="$HESTIA/data/docker-apps"
+if ! compgen -G "$apps/*/app.conf" > /dev/null; then
+	echo "No docker apps"
+	exit
+fi
+
+umask 077
+mkdir -p "$BACKUP"
+name="docker-apps-configs.$(date '+%F_%H-%M-%S').tar.gz"
+tmpdir=$(mktemp -d -p "$BACKUP") || check_result "$E_NOTEXIST" "can't create tmp dir"
+trap 'rm -rf "${tmpdir:?}"' EXIT
+
+failed=''
+if [ "$volumes" = 'yes' ]; then
+	for app in "$apps"/*/; do
+		app=$(basename "$app")
+		backup_docker_volumes "nexvia-$app" "com.docker.compose.project=nexvia-$app" "$tmpdir/volumes/$app" \
+			|| failed="$failed $app"
+	done
+fi
+mkdir -p "$tmpdir/volumes"
+
+tar -czf "$tmpdir/$name" --exclude='docker-apps/*/repo' --exclude='docker-apps/*/deploy.log' \
+	-C "$HESTIA/data" docker-apps -C "$tmpdir" volumes
+check_result $? "docker apps archive failed" "$E_BACKUP"
+mv "$tmpdir/$name" "$BACKUP/$name"
+find "$BACKUP" -maxdepth 1 -name 'docker-apps-configs.*.tar.gz' -type f -mtime +7 -delete
+
+# A customer who has ~/docker-apps-config/APP keeps a current copy of the settings
+# there, so that it is part of the account backup. Written as the customer: a
+# symlink planted in the home directory must not redirect a write of root.
+for copy in "$HOMEDIR"/*/docker-apps-config/*/; do
+	app=$(basename "$copy")
+	owner=${copy#"$HOMEDIR"/}
+	owner=${owner%%/*}
+	[ -d "$apps/$app" ] && [ -d "$HESTIA/data/users/$owner" ] || continue
+	# Only for customers who have a domain of this app
+	grep '^DOMAINS=' "$apps/$app/app.conf" 2> /dev/null | grep -qF "$owner@" || continue
+	for file in .env app.conf nexvia-override.yml nexvia-user-override.yml; do
+		[ -f "$apps/$app/$file" ] || continue
+		runuser -u "$owner" -- sh -c 'umask 077 && cat > "$1"' _ "$copy$file" < "$apps/$app/$file" \
+			|| echo "Warning: $copy$file could not be updated" >&2
+	done
+done
+[ -z "$failed" ] || check_result "$E_BACKUP" "volumes incomplete:$failed"
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+$BIN/v-log-action "system" "Info" "Backup" "Docker apps backed up ($name)."
+log_event "$OK" "$ARGUMENTS"
+echo "$BACKUP/$name"
+exit

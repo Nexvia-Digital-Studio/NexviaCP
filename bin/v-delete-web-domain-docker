@@ -1,0 +1,76 @@
+#!/bin/bash
+# info: remove a customer's docker stack from a web domain
+# options: USER DOMAIN [ACTION]
+#
+# example: v-delete-web-domain-docker user example.com volumes
+#
+# ACTION: keep (default, data volumes stay), volumes (deletes the data too),
+# stop / start (suspend and resume, nothing is removed).
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+user=$1
+domain=$2
+domain_idn=$2
+action=${3:-keep}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/customer-docker.sh
+source $HESTIA/func/customer-docker.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+# The domain itself may already be gone: only the format is checked.
+check_args '2' "$#" 'USER DOMAIN [ACTION]'
+is_format_valid 'user' 'domain'
+[[ "$action" =~ ^(keep|volumes|stop|start)$ ]] || check_result "$E_INVALID" "invalid ACTION"
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+dir=$(customer_docker_dir "$user" "$domain")
+[ -s "$dir/id" ] || exit 0
+exec 7> "$dir/lock"
+flock 7
+id=$(cat "$dir/id")
+mapfile -t containers < <(docker ps -aq --filter "label=nexvia.customer=$id")
+
+case "$action" in
+	stop | start)
+		[ "${#containers[@]}" -eq 0 ] || docker "$action" "${containers[@]}" > /dev/null \
+			|| check_result "$E_RESTART" "docker $action failed"
+		;;
+	keep | volumes)
+		[ "${#containers[@]}" -eq 0 ] || docker rm -f "${containers[@]}" > /dev/null \
+			|| check_result "$E_RESTART" "docker rm failed"
+		docker network ls -q --filter "label=com.docker.compose.project=$id" | xargs -r docker network rm > /dev/null
+		docker image ls -q --filter "reference=$id-*" | sort -u | xargs -r docker rmi -f > /dev/null
+		if [ "$action" = 'volumes' ]; then
+			docker volume ls -q --filter "label=com.docker.compose.project=$id" | xargs -r docker volume rm > /dev/null
+			rm -rf "$dir"
+		else
+			# id/port/subnet stay, so a later deploy finds the same volumes.
+			rm -rf "$dir"/src-* "$dir"/compose-*.json "$dir/current"
+		fi
+		;;
+esac
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+$BIN/v-log-action "$user" "Info" "Docker" "Docker stack: $action (Domain: $domain)."
+log_event "$OK" "$ARGUMENTS"
+exit

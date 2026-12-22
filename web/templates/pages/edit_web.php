@@ -226,6 +226,7 @@
 						<?php } ?>
 
 						<!-- Webhook Information -->
+						<?php if (($_SESSION["userContext"] ?? "") === "admin") { ?>
 						<div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 12px 14px; margin-bottom: 14px;">
 							<div style="display: flex; gap: 16px; flex-wrap: wrap; align-items: center; margin-bottom: 8px;">
 								<div style="flex: 1; min-width: 250px;">
@@ -261,6 +262,16 @@
 								<?= tohtml(__tr("Add this Webhook URL to GitHub (Repo > Settings > Webhooks) with 'application/json' format to trigger automatic deployments on git push.", "GitHub repository sayfanızda (Settings > Webhooks) bu adresi ve secret'ı ekleyin; her 'git push' yapıldığında siteniz otomatik olarak güncellenir.")) ?>
 							</p>
 						</div>
+						<?php } else { ?>
+						<div style="border: 1px solid var(--nx-border, #e2e8f0); border-radius: 6px; padding: 12px 14px; margin-bottom: 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
+							<p style="font-size: 13px; margin: 0; color: var(--nx-text-muted, #64748b); line-height: 1.45;">
+								<?= tohtml(__tr("Manage GitHub auto-deploy webhooks, build logs, releases, and environment variables from the Deploy page.", "GitHub otomatik yayınlama webhook'larını, derleme günlüklerini, sürümleri ve ortam değişkenlerini Yayınla sayfasından yönetebilirsiniz.")) ?>
+							</p>
+							<a href="/list/deploy/?<?= tohtml(http_build_query(["domain" => $v_domain])) ?>" class="button button-primary">
+								<i class="fas fa-rocket"></i><?= tohtml(__tr("Open Deploy Page", "Yayınla Sayfasına Git")) ?>
+							</a>
+						</div>
+						<?php } ?>
 
 						<!-- Action row -->
 						<div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
@@ -299,6 +310,7 @@
 						</div>
 
 					<?php } else { ?>
+						<?php if (($_SESSION["userContext"] ?? "") === "admin") { ?>
 						<p class="u-text-muted" style="margin: 0 0 12px 0; font-size: 13px; line-height: 1.5;">
 							<?= tohtml(__tr("This domain is not connected to a Git repository yet. You can connect a public or private GitHub repository to enable webhook auto-deployment and 1-click manual pulls.", "Bu alan adı henüz bir Git deposuna bağlı değil. Bir GitHub deposu bağlayarak webhook ile otomatik güncellemeleri ve tek tıkla manuel pull & derleme özelliğini aktif edebilirsiniz.")) ?>
 						</p>
@@ -317,6 +329,16 @@
 						<p class="hint u-mt5" style="font-size: 11px;">
 							<?= tohtml(__tr("Enter the repository details and click 'Save' to initialize the repository for this domain.", "Repo bilgilerini girdikten sonra 'Kaydet' butonuna basarak depoyu bu domaine bağlayabilirsiniz.")) ?>
 						</p>
+						<?php } else { ?>
+						<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;">
+							<p class="u-text-muted" style="margin: 0; font-size: 13px; line-height: 1.5;">
+								<?= tohtml(__tr("Connect a GitHub repository, configure builds, manage .env secrets, and set up push webhooks on the Deploy page.", "GitHub deposu bağlamak, derleme ayarlarını yapmak, .env değişkenlerini yönetmek ve push webhook kurmak için Yayınla sayfasını kullanın.")) ?>
+							</p>
+							<a href="/list/deploy/?<?= tohtml(http_build_query(["domain" => $v_domain])) ?>" class="button button-primary">
+								<i class="fas fa-rocket"></i><?= tohtml(__tr("Open Deploy Page", "Yayınla Sayfasına Git")) ?>
+							</a>
+						</div>
+						<?php } ?>
 					<?php } ?>
 				</div>
 			</div>

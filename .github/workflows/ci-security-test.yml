@@ -2,9 +2,9 @@ name: NexviaCP CI Security & Quality Audit
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
-    branches: [ main, master ]
+    branches: [main, master]
 
 jobs:
   security-audit:
@@ -18,13 +18,13 @@ jobs:
       - name: Set up PHP Environment
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.3'
+          php-version: "8.3"
           tools: php-cli
 
       - name: Set up Python 3
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
       - name: Grant Execution Permissions
         run: |
@@ -37,3 +37,7 @@ jobs:
       - name: Run Customer Panel Authorization Tests
         run: |
           python3 tests/test_customer_panel_authz.py
+
+      - name: Run Unit Tests
+        run: |
+          python3 -m unittest discover -s tests

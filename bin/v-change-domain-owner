@@ -41,6 +41,10 @@ if [ "$owner" = "$user" ]; then
 	exit
 fi
 
+if [ -s "$HESTIA/data/users/$owner/deploy/$domain/deploy.conf" ]; then
+	check_result "$E_INUSE" "Domain bir git deposuna bağlı; önce Yayınla sayfasından bağlantıyı kaldırın"
+fi
+
 # Perform verification if read-only mode is enabled
 check_hestia_demo_mode
 

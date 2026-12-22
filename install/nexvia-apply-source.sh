@@ -62,6 +62,25 @@ fail() {
 
 echo "[*] Applying NexviaCP source from $SRC_DIR onto $HESTIA ..."
 
+# The panel is this fork: upstream's "hestia" package would overwrite it on the
+# next "apt upgrade". hestia-nginx and hestia-php keep getting updates.
+printf 'Package: hestia\nPin: origin apt.hestiacp.com\nPin-Priority: -1\n' > /etc/apt/preferences.d/nexvia
+
+# fail2ban must also start when a log file is missing (after a rotation).
+if [ -f /etc/fail2ban/jail.local ]; then
+	install -m 644 "$SRC_DIR/install/deb/fail2ban/nexvia-logs.conf" /etc/fail2ban/nexvia-logs.conf
+	install -D -m 644 "$SRC_DIR/install/deb/fail2ban/nexvia-service.conf" /etc/systemd/system/fail2ban.service.d/nexvia.conf
+	systemctl daemon-reload
+	systemctl restart fail2ban || echo "[!] fail2ban could not be restarted"
+fi
+
+# Older NexviaCP installers wrote Listen lines that collide with the ones of
+# v-add-sys-ip, so Apache could not start.
+if grep -qsx 'Listen 8443 https' /etc/apache2/ports.conf && grep -qs '^Listen .*:8443' /etc/apache2/conf.d/*.conf; then
+	echo "# Powered by hestia" > /etc/apache2/ports.conf
+	systemctl restart apache2 || echo "[!] apache2 could not be restarted, check: apache2ctl configtest"
+fi
+
 #----------------------------------------------------------#
 #                 1. Build web UI assets                    #
 #----------------------------------------------------------#
@@ -130,6 +149,40 @@ if [ -d "/etc/cron.d" ] && [ -f "$SRC_DIR/install/deb/cron.d/nexvia-autopilot" ]
 	# Remove deprecated overlapping individual crons now coordinated by nexvia-autopilot
 	rm -f /etc/cron.d/nexvia-ddos-guard /etc/cron.d/nexvia-resource-governance /etc/cron.d/nexvia-healing 2> /dev/null || true
 fi
+
+# Mailboxes may only send as domains of their own account
+exim_conf='/etc/exim4/exim4.conf.template'
+if [ -f "$exim_conf" ]; then
+	cp -p "$exim_conf" "$exim_conf.nexvia-old"
+	if python3 "$HESTIA/lib/nexvia-exim-sender-check.py" "$exim_conf"; then
+		if exim4 -bV -C "$exim_conf" > /dev/null 2>&1; then
+			systemctl restart exim4
+		else
+			cp -p "$exim_conf.nexvia-old" "$exim_conf"
+			echo "[!] exim: sender check could not be added, configuration left unchanged"
+		fi
+	fi
+fi
+
+# Tools of the customer deploy engine (missing on servers installed earlier)
+missing_pkgs=''
+command -v rsync > /dev/null 2>&1 || missing_pkgs="$missing_pkgs rsync"
+python3 -c 'import ensurepip' > /dev/null 2>&1 || missing_pkgs="$missing_pkgs python3-venv"
+# Laravel's default database and apps with an external PostgreSQL need these.
+for fpm in /usr/sbin/php-fpm[0-9]*; do
+	ver=${fpm#/usr/sbin/php-fpm}
+	for ext in sqlite3 pgsql; do
+		[ -x "$fpm" ] && ! dpkg -s "php$ver-$ext" > /dev/null 2>&1 && missing_pkgs="$missing_pkgs php$ver-$ext"
+	done
+done
+if [ -n "$missing_pkgs" ]; then
+	# shellcheck disable=SC2086
+	{ apt-get update -qq && apt-get install -y -qq $missing_pkgs; } > /dev/null 2>&1 \
+		|| echo "[ ! ] Could not install:$missing_pkgs (customer deploys need them)"
+fi
+
+# Cron job behind automatic SSL (no-op when it exists)
+"$HESTIA/bin/v-add-cron-letsencrypt-job" > /dev/null 2>&1 || true
 
 #----------------------------------------------------------#
 #                 3. Refresh runtime templates              #

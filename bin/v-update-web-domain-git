@@ -34,6 +34,11 @@ docroot="$HOMEDIR/$user/web/$domain/public_html"
 is_user_path_nosymlink "$HOMEDIR/$user/web/$domain"
 is_user_path_nosymlink "$docroot"
 
+# Domains connected on the deploy page are built by the deploy engine.
+if [ -s "$HESTIA/data/users/$user/deploy/$domain/deploy.conf" ]; then
+	exec $BIN/v-schedule-web-domain-deploy "$user" "$domain" git
+fi
+
 if [ ! -d "$docroot/.git" ]; then
 	check_result "$E_NOTEXIST" "Domain $domain is not a git repository."
 fi
@@ -125,27 +130,39 @@ if [ -n "$branch" ]; then
 	fi
 fi
 
-# Build if necessary
+# Build if necessary. A failure is reported and the running app is not
+# restarted, so it keeps serving the code it has already loaded.
+build_step() {
+	echo "[*] $1..."
+	if ! su - "$user" -s /bin/bash -c "cd '$docroot' && $2" 2>&1; then
+		echo "[!] ERROR: $1 failed for $domain."
+		$BIN/v-add-user-notification "$user" "GitHub Sync" "'$domain': $1 başarısız oldu; site güncellenemedi." 2> /dev/null || true
+		check_result "$E_UPDATE" "$1 failed :: $domain"
+	fi
+}
+
 if [ -f "$docroot/composer.json" ] && command -v composer &> /dev/null; then
-	echo "[*] Running composer install..."
-	su - "$user" -s /bin/bash -c "cd '$docroot' && composer install --no-dev -o" 2>&1 || true
+	build_step "composer install" "composer install --no-dev --no-interaction -o"
 fi
 
 if [ -f "$docroot/package.json" ] && command -v npm &> /dev/null; then
-	echo "[*] Running npm build..."
-	su - "$user" -s /bin/bash -c "cd '$docroot' && (npm run build 2>/dev/null || npm install --production)" 2>&1 || true
+	if [ -f "$docroot/package-lock.json" ]; then
+		build_step "npm ci" "npm ci --include=dev --no-audit --no-fund"
+	else
+		build_step "npm install" "npm install --include=dev --no-audit --no-fund"
+	fi
+	build_step "npm run build" "npm run build --if-present"
 fi
 
 if ls "$docroot"/*.csproj &> /dev/null && command -v dotnet &> /dev/null; then
-	echo "[*] Re-building .NET project..."
-	su - "$user" -s /bin/bash -c "cd '$docroot' && dotnet publish -c Release -o '$docroot/publish'" 2>&1 || true
+	build_step "dotnet publish" "dotnet publish -c Release -o '$docroot/publish'"
 fi
 
 # Permissions Hardening. Ownership is fixed with -h/-P (never follow a
 # symlink the repo or the customer planted); modes are set as the owner.
 chown -R -h -P "$user:$user" "$docroot"
-user_exec find "$docroot" -type d -exec chmod 755 {} + 2> /dev/null || true
-user_exec find "$docroot" -type f -exec chmod 644 {} + 2> /dev/null || true
+# go-w/go+rX instead of a flat 644: executables (node_modules/.bin) must stay executable.
+user_exec find "$docroot" \( -name node_modules -o -name .git \) -prune -o ! -type l -exec chmod u+rwX,go+rX,go-w {} + 2> /dev/null || true
 # Secret-bearing files must NOT stay world-readable after the blanket 644:
 # - .env and scanner backups (.env.bak-*) carry DB credentials / APP_KEY
 # - deploy.php embeds the per-domain HMAC deploy secret
@@ -163,9 +180,10 @@ fi
 
 # Restart isolated app service if configured
 unit_name="hestia-app-${user}-${domain}"
-if systemctl is-active --quiet "$unit_name" 2> /dev/null; then
+if [ -f "/etc/systemd/system/$unit_name.service" ]; then
 	echo "[*] Restarting application service: $unit_name..."
-	systemctl restart "$unit_name" 2> /dev/null || true
+	systemctl restart "$unit_name"
+	check_result $? "application restart failed :: $domain" "$E_RESTART"
 fi
 
 # Purge CDN/application caches when the deploy actually changed the tree, so

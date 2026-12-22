@@ -29,6 +29,8 @@ if [ ! -d "$HESTIA" ] && [ -d "$(cd "$(dirname "$0")/.." && pwd)" ]; then
 fi
 # shellcheck source=/usr/local/hestia/func/main.sh
 [ -f "$HESTIA/func/main.sh" ] && source "$HESTIA/func/main.sh"
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source "$HESTIA/func/domain.sh"
 # load config file
 [ -f "$HESTIA/conf/hestia.conf" ] && source_conf "$HESTIA/conf/hestia.conf"
 
@@ -62,8 +64,8 @@ if [ -z "$repo_url" ]; then
 	# Check if base domain has git remote configured
 	base_docroot="$HOMEDIR/$user/web/$base_domain/public_html"
 	if [ -d "$base_docroot/.git" ]; then
-		repo_url=$(git -C "$base_docroot" config --get remote.origin.url 2>/dev/null)
-		repo_input=$(basename "$repo_url" .git 2>/dev/null)
+		repo_url=$(git -C "$base_docroot" config --get remote.origin.url 2> /dev/null)
+		repo_input=$(basename "$repo_url" .git 2> /dev/null)
 	fi
 fi
 
@@ -88,8 +90,8 @@ fi
 echo "[*] [PR-$pr_number] Step 1: Provisioning Web Domain $pr_domain for user $user..."
 
 # Check if web domain already exists; if not, create it
-if ! $BIN/v-list-web-domain "$user" "$pr_domain" >/dev/null 2>&1; then
-	$BIN/v-add-web-domain "$user" "$pr_domain" >/dev/null 2>&1
+if ! $BIN/v-list-web-domain "$user" "$pr_domain" > /dev/null 2>&1; then
+	$BIN/v-add-web-domain "$user" "$pr_domain" > /dev/null 2>&1
 	check_result $? "Failed to create web domain $pr_domain"
 fi
 
@@ -122,14 +124,14 @@ git_do() {
 }
 
 # Attempt 1: Fetch pull request ref (pull/PR_NUMBER/head)
-if git_do clone --depth 50 "$repo_url" "$tmp_clone" 2>/dev/null; then
+if git_do clone --depth 50 "$repo_url" "$tmp_clone" 2> /dev/null; then
 	cd "$tmp_clone" || exit 1
-	if git_do fetch origin "pull/${pr_number}/head:pr-${pr_number}" 2>/dev/null; then
-		git checkout "pr-${pr_number}" >/dev/null 2>&1
+	if git_do fetch origin "pull/${pr_number}/head:pr-${pr_number}" 2> /dev/null; then
+		git checkout "pr-${pr_number}" > /dev/null 2>&1
 		clone_success=1
-	elif [ -n "$branch_input" ] && git checkout "$branch_input" 2>/dev/null; then
+	elif [ -n "$branch_input" ] && git checkout "$branch_input" 2> /dev/null; then
 		clone_success=1
-	elif git checkout "pr-${pr_number}" 2>/dev/null; then
+	elif git checkout "pr-${pr_number}" 2> /dev/null; then
 		clone_success=1
 	else
 		# Fallback to current default branch if PR ref not found
@@ -146,12 +148,12 @@ env_backup="$tmp_dir/env_backup"
 [ -f "$docroot/.env" ] && cp "$docroot/.env" "$env_backup"
 
 # Copy cloned files to docroot
-rm -rf "$docroot"/* "$docroot"/.[!.]* 2>/dev/null || true
-cp -r "$tmp_clone"/* "$docroot"/ 2>/dev/null || true
-cp -r "$tmp_clone"/.[!.]* "$docroot"/ 2>/dev/null || true
+rm -rf "$docroot"/* "$docroot"/.[!.]* 2> /dev/null || true
+cp -r "$tmp_clone"/* "$docroot"/ 2> /dev/null || true
+cp -r "$tmp_clone"/.[!.]* "$docroot"/ 2> /dev/null || true
 
 # Sanitize remote origin (strip any token)
-git -C "$docroot" remote set-url origin "$repo_url" 2>/dev/null || true
+git -C "$docroot" remote set-url origin "$repo_url" 2> /dev/null || true
 
 echo "[*] [PR-$pr_number] Step 3: Setting up isolated .env configuration..."
 
@@ -179,7 +181,7 @@ for env_entry in \
 	"APP_ENV=staging" \
 	"APP_DEBUG=true"; do
 	k=$(echo "$env_entry" | cut -d '=' -f 1)
-	if grep -q "^${k}=" "$docroot/.env" 2>/dev/null; then
+	if grep -q "^${k}=" "$docroot/.env" 2> /dev/null; then
 		sed -i "s|^${k}=.*|${env_entry}|g" "$docroot/.env"
 	else
 		echo "$env_entry" >> "$docroot/.env"
@@ -200,13 +202,13 @@ done
 clean_repo_slug=$(echo "${repo_input:-$clean_base}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/_/g' | cut -c 1-6)
 db_short="pr${pr_number}_${clean_repo_slug}"
 full_db_name="${user}_${db_short}"
-db_pass=$(head /dev/urandom 2>/dev/null | tr -dc A-Za-z0-9 | head -c 16)
+db_pass=$(head /dev/urandom 2> /dev/null | tr -dc A-Za-z0-9 | head -c 16)
 [ -z "$db_pass" ] && db_pass="NxvPrPass$(date +%s)"
 
 # Create database if it doesn't already exist
-if ! $BIN/v-list-database "$user" "$full_db_name" >/dev/null 2>&1; then
+if ! $BIN/v-list-database "$user" "$full_db_name" > /dev/null 2>&1; then
 	echo "[*] Creating database $full_db_name..."
-	$BIN/v-add-database "$user" "$db_short" "$db_short" "$db_pass" >/dev/null 2>&1 || true
+	$BIN/v-add-database "$user" "$db_short" "$db_short" "$db_pass" > /dev/null 2>&1 || true
 fi
 
 # Import SQL schema if present — as the dedicated PR database user, never
@@ -214,16 +216,16 @@ fi
 if [ -n "$sql_file" ]; then
 	echo "[*] Importing SQL schema into $full_db_name..."
 	# Keep the dedicated DB user's password in sync with this deployment
-	$BIN/v-change-database-password "$user" "$full_db_name" "$db_pass" >/dev/null 2>&1 || true
+	$BIN/v-change-database-password "$user" "$full_db_name" "$db_pass" > /dev/null 2>&1 || true
 	mysql_cnf=$(mktemp /tmp/nexvia_pr_sql.XXXXXX)
 	chmod 600 "$mysql_cnf"
 	printf '[client]\nuser=%s\npassword=%s\n' "$full_db_name" "$db_pass" > "$mysql_cnf"
-	if mariadb --defaults-extra-file="$mysql_cnf" "$full_db_name" < "$sql_file" 2>/dev/null; then
+	if mariadb --defaults-extra-file="$mysql_cnf" "$full_db_name" < "$sql_file" 2> /dev/null; then
 		echo "[+] Schema imported as dedicated PR database user."
 	else
 		echo "[!] Schema import failed (continuing)"
 	fi
-	shred -u "$mysql_cnf" 2>/dev/null || rm -f "$mysql_cnf"
+	shred -u "$mysql_cnf" 2> /dev/null || rm -f "$mysql_cnf"
 fi
 
 # Inject DB credentials into isolated .env
@@ -237,20 +239,20 @@ for db_var in \
 	"DB_PASS=$db_pass" \
 	"DB_PASSWORD=$db_pass"; do
 	k=$(echo "$db_var" | cut -d '=' -f 1)
-	if grep -q "^${k}=" "$docroot/.env" 2>/dev/null; then
+	if grep -q "^${k}=" "$docroot/.env" 2> /dev/null; then
 		sed -i "s|^${k}=.*|${db_var}|g" "$docroot/.env"
 	else
 		echo "$db_var" >> "$docroot/.env"
 	fi
 done
 
-chmod 600 "$docroot/.env" 2>/dev/null || true
+chmod 600 "$docroot/.env" 2> /dev/null || true
 chown -R "$user:$user" "$docroot"
 
 echo "[*] [PR-$pr_number] Step 5: Detecting application stack & building dependencies..."
 
 detected_type="php"
-if [ "$app_mode" = "dotnet" ] || ls "$docroot"/*.csproj &>/dev/null || ls "$docroot"/*.sln &>/dev/null; then
+if [ "$app_mode" = "dotnet" ] || ls "$docroot"/*.csproj &> /dev/null || ls "$docroot"/*.sln &> /dev/null; then
 	detected_type="dotnet"
 elif [ "$app_mode" = "node" ] || [ -f "$docroot/package.json" ]; then
 	if [ -d "$docroot/dist" ] && [ ! -f "$docroot/server.js" ] && [ ! -f "$docroot/app.js" ] && [ "$app_mode" = "react" ]; then
@@ -270,51 +272,51 @@ echo "[+] Application Stack Detected: $detected_type (Mode: $app_mode)"
 
 case "$detected_type" in
 	dotnet)
-		$BIN/v-change-web-domain-tpl "$user" "$pr_domain" "dotnet" >/dev/null 2>&1 || true
-		if ls "$docroot"/*.csproj &>/dev/null && command -v dotnet &>/dev/null; then
+		set_app_template "$user" "$pr_domain" "dotnet" > /dev/null 2>&1 || true
+		if ls "$docroot"/*.csproj &> /dev/null && command -v dotnet &> /dev/null; then
 			echo "[*] Building .NET PR project..."
-			su - "$user" -s /bin/bash -c "cd '$docroot' && dotnet publish -c Release -o '$docroot/publish'" 2>/dev/null || true
+			su - "$user" -s /bin/bash -c "cd '$docroot' && dotnet publish -c Release -o '$docroot/publish'" 2> /dev/null || true
 			dll_file=$(find "$docroot/publish" -maxdepth 1 -name "*.dll" ! -name "Microsoft.*" ! -name "System.*" | head -n 1)
 			if [ -n "$dll_file" ]; then
 				dll_base=$(basename "$dll_file")
-				$BIN/v-add-web-domain-app "$user" "$pr_domain" dotnet "dotnet $docroot/publish/$dll_base" >/dev/null 2>&1 || true
+				$BIN/v-add-web-domain-app "$user" "$pr_domain" dotnet "dotnet $docroot/publish/$dll_base" > /dev/null 2>&1 || true
 			fi
 		fi
 		;;
 	node)
-		$BIN/v-change-web-domain-tpl "$user" "$pr_domain" "node-js" >/dev/null 2>&1 || true
-		if [ -f "$docroot/package.json" ] && command -v npm &>/dev/null; then
+		set_app_template "$user" "$pr_domain" "node-js" > /dev/null 2>&1 || true
+		if [ -f "$docroot/package.json" ] && command -v npm &> /dev/null; then
 			echo "[*] Installing Node dependencies..."
 			# PR code is untrusted: dependency lifecycle scripts are disabled
-			su - "$user" -s /bin/bash -c "cd '$docroot' && npm install --production --ignore-scripts" 2>/dev/null || true
+			su - "$user" -s /bin/bash -c "cd '$docroot' && npm install --production --ignore-scripts" 2> /dev/null || true
 		fi
 		entry_file="app.js"
 		[ -f "$docroot/server.js" ] && entry_file="server.js"
 		[ -f "$docroot/index.js" ] && entry_file="index.js"
-		$BIN/v-add-web-domain-app "$user" "$pr_domain" node "node $entry_file" >/dev/null 2>&1 || true
+		$BIN/v-add-web-domain-app "$user" "$pr_domain" node "node $entry_file" > /dev/null 2>&1 || true
 		;;
 	react)
-		$BIN/v-change-web-domain-tpl "$user" "$pr_domain" "default" >/dev/null 2>&1 || true
-		if [ -f "$docroot/package.json" ] && command -v npm &>/dev/null; then
+		set_app_template "$user" "$pr_domain" "default" > /dev/null 2>&1 || true
+		if [ -f "$docroot/package.json" ] && command -v npm &> /dev/null; then
 			echo "[*] Building React / SPA static bundle..."
-			su - "$user" -s /bin/bash -c "cd '$docroot' && npm install --ignore-scripts" 2>/dev/null || true
-			su - "$user" -s /bin/bash -c "cd '$docroot' && npm run build" 2>/dev/null || true
-			[ -d "$docroot/dist" ] && cp -rf "$docroot/dist"/* "$docroot"/ 2>/dev/null || true
+			su - "$user" -s /bin/bash -c "cd '$docroot' && npm install --ignore-scripts" 2> /dev/null || true
+			su - "$user" -s /bin/bash -c "cd '$docroot' && npm run build" 2> /dev/null || true
+			[ -d "$docroot/dist" ] && cp -rf "$docroot/dist"/* "$docroot"/ 2> /dev/null || true
 		fi
 		;;
 	laravel)
-		$BIN/v-change-web-domain-tpl "$user" "$pr_domain" "default" >/dev/null 2>&1 || true
-		if command -v composer &>/dev/null; then
+		set_app_template "$user" "$pr_domain" "default" > /dev/null 2>&1 || true
+		if command -v composer &> /dev/null; then
 			echo "[*] Running composer install..."
-			su - "$user" -s /bin/bash -c "cd '$docroot' && composer install --no-dev -o --no-scripts --no-plugins" 2>/dev/null || true
+			su - "$user" -s /bin/bash -c "cd '$docroot' && composer install --no-dev -o --no-scripts --no-plugins" 2> /dev/null || true
 		fi
 		su - "$user" -s /bin/bash -c "cd '$docroot' && php artisan key:generate --force 2>/dev/null" || true
 		su - "$user" -s /bin/bash -c "cd '$docroot' && php artisan migrate --force 2>/dev/null" || true
 		;;
 	php)
-		$BIN/v-change-web-domain-tpl "$user" "$pr_domain" "default" >/dev/null 2>&1 || true
-		if [ -f "$docroot/composer.json" ] && command -v composer &>/dev/null; then
-			su - "$user" -s /bin/bash -c "cd '$docroot' && composer install --no-dev -o --no-scripts --no-plugins" 2>/dev/null || true
+		set_app_template "$user" "$pr_domain" "default" > /dev/null 2>&1 || true
+		if [ -f "$docroot/composer.json" ] && command -v composer &> /dev/null; then
+			su - "$user" -s /bin/bash -c "cd '$docroot' && composer install --no-dev -o --no-scripts --no-plugins" 2> /dev/null || true
 		fi
 		;;
 esac
@@ -332,20 +334,20 @@ fi
 cat >> "$pr_meta_file" << EOF
 PR_NUMBER='$pr_number' BASE_DOMAIN='$base_domain' PR_DOMAIN='$pr_domain' REPO='$repo_input' BRANCH='${branch_input:-pr-$pr_number}' DB_NAME='$full_db_name' APP_TYPE='$detected_type' CREATED_AT='$(date +%s)' DATE='$(date +%Y-%m-%d)' TIME='$(date +%H:%M:%S)' STATUS='active'
 EOF
-chmod 600 "$pr_meta_file" 2>/dev/null || true
+chmod 600 "$pr_meta_file" 2> /dev/null || true
 
 # Hardening permissions
 chown -R "$user:$user" "$docroot"
-find "$docroot" -type d -exec chmod 755 {} + 2>/dev/null || true
-find "$docroot" -type f -exec chmod 644 {} + 2>/dev/null || true
+find "$docroot" -type d -exec chmod 755 {} + 2> /dev/null || true
+find "$docroot" -type f -exec chmod 644 {} + 2> /dev/null || true
 [ -f "$docroot/.env" ] && chmod 600 "$docroot/.env"
 [ -d "$docroot/.git" ] && chmod -R 700 "$docroot/.git"
 
 # Apply Private PR Access Control Shield (Global Whitelist + Magic Token)
-$BIN/v-set-web-domain-pr-access "$user" "$pr_domain" "private" >/dev/null 2>&1 || true
+$BIN/v-set-web-domain-pr-access "$user" "$pr_domain" "private" > /dev/null 2>&1 || true
 
 # Reload web server
-$BIN/v-restart-web 2>/dev/null || systemctl reload nginx 2>/dev/null || true
+$BIN/v-restart-web 2> /dev/null || systemctl reload nginx 2> /dev/null || true
 
 echo "[+] SUCCESS: Staging preview environment deployed & secured: https://$pr_domain (PR #$pr_number)"
 log_event "$OK" "GitHub PR #$pr_number deployed to $pr_domain ($detected_type, DB: $full_db_name, Access: Protected)"

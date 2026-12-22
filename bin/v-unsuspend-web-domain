@@ -93,6 +93,11 @@ fi
 update_object_value 'web' 'DOMAIN' "$domain" '$SUSPENDED' 'no'
 decrease_user_value "$user" '$SUSPENDED_WEB'
 
+# Starting the application behind the domain
+HESTIA="$HESTIA" HOMEDIR="$HOMEDIR" ROOT_USER="$ROOT_USER" \
+	/usr/bin/python3 -I "$HESTIA/lib/nexvia_deploy.py" power "$user" "$domain" start \
+	|| $BIN/v-log-action "$user" "Warning" "Web" "Application start failed (Domain: $domain)."
+
 # Update global configuration files
 $BIN/v-rebuild-web-domain "$user" "$domain" 'no'
 

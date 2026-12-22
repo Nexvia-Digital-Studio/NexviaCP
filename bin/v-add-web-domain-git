@@ -207,8 +207,8 @@ update_object_value 'web' 'DOMAIN' "$domain" '$GIT_SERVER_AUTH' "$server_auth"
 
 # Normalise permissions after git operations (as the owner: every file here
 # was created by user_exec, and find -P never follows symlinks).
-user_exec find "$docroot" -type d -exec chmod 755 {} + 2> /dev/null || true
-user_exec find "$docroot" -type f -exec chmod 644 {} + 2> /dev/null || true
+# go-w/go+rX instead of a flat 644: executables (node_modules/.bin) must stay executable.
+user_exec find "$docroot" \( -name node_modules -o -name .git \) -prune -o ! -type l -exec chmod u+rwX,go+rX,go-w {} + 2> /dev/null || true
 
 # Secret-bearing files must not stay world-readable after the blanket 644
 # (parity with the hardening in v-update-web-domain-git). .env carries DB

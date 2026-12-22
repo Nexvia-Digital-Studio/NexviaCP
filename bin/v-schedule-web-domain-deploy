@@ -1,0 +1,56 @@
+#!/bin/bash
+# info: queue a deploy of a web domain
+# options: USER DOMAIN [TRIGGER]
+#
+# example: v-schedule-web-domain-deploy user example.com panel
+#
+# Returns at once; v-deploy-web-domain runs in the background.
+
+#----------------------------------------------------------#
+#                Variables & Functions                     #
+#----------------------------------------------------------#
+
+user=$1
+domain=$2
+domain_idn=$2
+trigger=${3-panel}
+
+# Includes
+# shellcheck source=/etc/hestiacp/hestia.conf
+source /etc/hestiacp/hestia.conf
+# shellcheck source=/usr/local/hestia/func/main.sh
+source $HESTIA/func/main.sh
+# load config file
+source_conf "$HESTIA/conf/hestia.conf"
+
+#----------------------------------------------------------#
+#                    Verifications                         #
+#----------------------------------------------------------#
+
+check_args '2' "$#" 'USER DOMAIN [TRIGGER]'
+is_format_valid 'user' 'domain'
+is_object_valid 'user' 'USER' "$user"
+is_object_valid 'web' 'DOMAIN' "$domain"
+is_object_unsuspended 'user' 'USER' "$user"
+is_object_unsuspended 'web' 'DOMAIN' "$domain"
+[[ "$trigger" =~ ^[a-z]{1,20}$ ]] || check_result "$E_INVALID" "invalid TRIGGER"
+
+# Perform verification if read-only mode is enabled
+check_hestia_demo_mode
+
+#----------------------------------------------------------#
+#                       Action                             #
+#----------------------------------------------------------#
+
+export HESTIA HOMEDIR ROOT_USER
+/usr/bin/python3 -I "$HESTIA/lib/nexvia_deploy.py" schedule "$user" "$domain" "$trigger"
+rc=$?
+
+#----------------------------------------------------------#
+#                       Hestia                             #
+#----------------------------------------------------------#
+
+[ "$rc" -eq 0 ] && $BIN/v-log-action "$user" "Info" "Web" "Deploy queued (Domain: $domain)."
+log_event "$rc" "$ARGUMENTS"
+
+exit "$rc"

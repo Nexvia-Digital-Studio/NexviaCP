@@ -97,7 +97,7 @@ fi
 backend_version=$(get_object_value 'web' 'DOMAIN' "$domain" '$BACKEND')
 if [ -z "$backend_version" ] || [ "$backend_version" = "default" ]; then
 	# Resolve the install default to the highest installed PHP-FPM version.
-	backend_version=$(ls -1 /etc/php/ 2>/dev/null | grep -E '^[0-9]+\.[0-9]+$' | sort -V | tail -n1)
+	backend_version=$(ls -1 /etc/php/ 2> /dev/null | grep -E '^[0-9]+\.[0-9]+$' | sort -V | tail -n1)
 fi
 backend_version=$(echo "$backend_version" | sed -e 's/^PHP-//' -e 's/_/./')
 pool_file=""
@@ -118,16 +118,12 @@ fi
 # math below, the domain can never exceed peak = max_children * memory_limit.
 if [ -n "$pool_file" ]; then
 	# Remove any previously injected lines so we can re-apply cleanly.
-	sed -i '/;# nexvia-cgroup-begin/,/;# nexvia-cgroup-end/d' "$pool_file" 2>/dev/null || true
-
-	php_mem_limit="$mem_high"
-	if [ "$php_mem_limit" = "unlimited" ]; then
-		php_mem_limit="-1"
-	fi
+	sed -i '/;# nexvia-cgroup-begin/,/;# nexvia-cgroup-end/d' "$pool_file" 2> /dev/null || true
 
 	{
 		echo ";# nexvia-cgroup-begin (managed by v-update-web-domain-cgroup)"
-		echo "php_admin_value[memory_limit] = $php_mem_limit"
+		# Without a limit the value of php.ini stays; -1 would let one script take all RAM.
+		[ "$mem_high" = "unlimited" ] || echo "php_admin_value[memory_limit] = $mem_high"
 		# Correct max_children math: peak (hard ceiling) = children * memory_limit.
 		# So max_children = peak_bytes / memory_limit_bytes. With memory_limit as
 		# the per-worker cap, the domain's total worst-case RSS stays within peak.
@@ -158,7 +154,7 @@ if [ -n "$pool_file" ]; then
 
 	# Reload PHP-FPM to pick up the new pool settings (graceful, no downtime).
 	if [ -n "$backend_version" ]; then
-		systemctl reload "php$backend_version-fpm" 2>/dev/null || true
+		systemctl reload "php$backend_version-fpm" 2> /dev/null || true
 	fi
 fi
 
@@ -168,32 +164,27 @@ fi
 # CPUQuota can be enforced per-site at the kernel level. Persistent
 # set-property values survive reboots and unit restarts.
 app_unit="hestia-app-${user}-${domain}.service"
-if systemctl cat "$app_unit" >/dev/null 2>&1; then
-	if [ "$mem_high" != "unlimited" ]; then
-		systemctl set-property "$app_unit" MemoryHigh="$mem_high" >/dev/null 2>&1 || true
-	else
-		systemctl set-property "$app_unit" MemoryHigh= >/dev/null 2>&1 || true
+if systemctl cat "$app_unit" > /dev/null 2>&1; then
+	# Apps of the deploy engine always have a limit; others only when it is set.
+	default_max='' default_cpu=''
+	if [ -s "$HESTIA/data/users/$user/deploy/$domain/deploy.conf" ]; then
+		default_max='1G' default_cpu='100%'
 	fi
-	if [ "$mem_max" != "unlimited" ]; then
-		systemctl set-property "$app_unit" MemoryMax="$mem_max" >/dev/null 2>&1 || true
-	else
-		systemctl set-property "$app_unit" MemoryMax= >/dev/null 2>&1 || true
-	fi
-	if [ "$cpu_quota" != "unlimited" ]; then
-		systemctl set-property "$app_unit" CPUQuota="$cpu_quota" >/dev/null 2>&1 || true
-	else
-		systemctl set-property "$app_unit" CPUQuota= >/dev/null 2>&1 || true
-	fi
+	systemctl set-property "$app_unit" \
+		MemoryHigh="$([ "$mem_high" = 'unlimited' ] || echo "$mem_high")" \
+		MemoryMax="$([ "$mem_max" = 'unlimited' ] && echo "$default_max" || echo "$mem_max")" \
+		CPUQuota="$([ "$cpu_quota" = 'unlimited' ] && echo "$default_cpu" || echo "$cpu_quota")" > /dev/null 2>&1 \
+		|| echo "Error: limits of $app_unit could not be applied" >&2
 fi
 
 # --- 2b. Docker Container backends: REAL kernel limits via docker update ---
-if command -v docker >/dev/null 2>&1; then
+if command -v docker > /dev/null 2>&1; then
 	for acf in "$HESTIA"/data/docker-apps/*/app.conf; do
 		[ -f "$acf" ] || continue
 		for dent in $(grep -m1 '^DOMAINS=' "$acf" | cut -d"'" -f2); do
 			if [ "${dent%%:*}" = "$user@$domain" ]; then
 				dapp=$(basename "$(dirname "$acf")")
-				c_ids=$(docker ps -q --filter "label=com.docker.compose.project=nexvia-$dapp" 2>/dev/null)
+				c_ids=$(docker ps -q --filter "label=com.docker.compose.project=nexvia-$dapp" 2> /dev/null)
 				if [ -n "$c_ids" ]; then
 					engine_mem=""
 					if [ "$mem_max" != "unlimited" ]; then
@@ -217,11 +208,11 @@ if command -v docker >/dev/null 2>&1; then
 					appd=$(dirname "$acf")
 					while IFS='~' read -r f_svc f_lim; do
 						[ -n "$f_svc" ] && [ -n "$f_lim" ] && floor_mem[$f_svc]=$f_lim
-					done < <(cd "$appd/repo" 2>/dev/null && docker compose \
+					done < <(cd "$appd/repo" 2> /dev/null && docker compose \
 						--env-file "$appd/.env" -f "$cfile" \
-						$( [ -f "$appd/nexvia-override.yml" ] && printf '%s ' -f "$appd/nexvia-override.yml" ) \
-						$( [ -f "$appd/nexvia-user-override.yml" ] && printf '%s ' -f "$appd/nexvia-user-override.yml" ) \
-						config --format json 2>/dev/null | python3 -c '
+						$([ -f "$appd/nexvia-override.yml" ] && printf '%s ' -f "$appd/nexvia-override.yml") \
+						$([ -f "$appd/nexvia-user-override.yml" ] && printf '%s ' -f "$appd/nexvia-user-override.yml") \
+						config --format json 2> /dev/null | python3 -c '
 import json, re, sys
 def to_bytes(v):
     v = str(v).strip()
@@ -250,13 +241,13 @@ for name, svc in (doc.get("services") or {}).items():
 ')
 					engine_mem_bytes=0
 					if [ -n "$engine_mem" ]; then
-						engine_mem_bytes=$(numfmt --from=iec "$engine_mem" 2>/dev/null || echo 0)
+						engine_mem_bytes=$(numfmt --from=iec "$engine_mem" 2> /dev/null || echo 0)
 					fi
 					for cid in $c_ids; do
 						docker_args=()
 						if [ -n "$engine_mem" ]; then
 							eff_mem_bytes=$engine_mem_bytes
-							c_svc=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$cid" 2>/dev/null)
+							c_svc=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$cid" 2> /dev/null)
 							f_lim=${floor_mem[$c_svc]:-0}
 							if [ "$f_lim" -gt "$eff_mem_bytes" ]; then
 								eff_mem_bytes=$f_lim
@@ -269,7 +260,7 @@ for name, svc in (doc.get("services") or {}).items():
 							docker_args+=(--cpus "$cpu_val")
 						fi
 						if [ ${#docker_args[@]} -gt 0 ]; then
-							docker update "${docker_args[@]}" "$cid" >/dev/null 2>&1 || true
+							docker update "${docker_args[@]}" "$cid" > /dev/null 2>&1 || true
 						fi
 					done
 				fi

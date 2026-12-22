@@ -60,7 +60,7 @@ check_hestia_demo_mode
 
 # Check if Restic is allready installed if not install it ...
 if ! which /usr/bin/restic > /dev/null 2>&1; then
-	apt install restic
+	apt-get -y install restic
 fi
 # Update restic to last release
 restic self-update > /dev/null 2>&1

@@ -21,6 +21,8 @@ domain_idn=$2
 source /etc/hestiacp/hestia.conf
 # shellcheck source=/usr/local/hestia/func/main.sh
 source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/domain.sh
+source "$HESTIA/func/domain.sh"
 # load config file
 source_conf "$HESTIA/conf/hestia.conf"
 
@@ -41,14 +43,20 @@ check_hestia_demo_mode
 unit_name="hestia-app-${user}-${domain}"
 unit_file="/etc/systemd/system/${unit_name}.service"
 
-systemctl stop "$unit_name" >/dev/null 2>&1 || true
-systemctl disable "$unit_name" >/dev/null 2>&1 || true
+systemctl stop "$unit_name" > /dev/null 2>&1 || true
+systemctl disable "$unit_name" > /dev/null 2>&1 || true
 rm -f "$unit_file"
 systemctl daemon-reload
 
 # Clear the stored app metadata (leave the domain itself intact).
 update_object_value 'web' 'DOMAIN' "$domain" '$APP_BACKEND_PORT' ""
 update_object_value 'web' 'DOMAIN' "$domain" '$APP_TYPE' ""
+
+# Without the app a proxy template would answer 502 for ever.
+app_template=$(get_object_value 'web' 'DOMAIN' "$domain" "$([ -n "$PROXY_SYSTEM" ] && echo '$PROXY' || echo '$TPL')")
+case "$app_template" in
+	node-js | dotnet | websocket) set_app_template "$user" "$domain" 'default' ;;
+esac
 
 #----------------------------------------------------------#
 #                       Hestia                             #

@@ -58,7 +58,7 @@ app_dir="$DOCKER_APPS_DIR/$app"
 docker_app_load "$app"
 
 # The domain must be free across ALL users.
-if grep -rq "DOMAIN='$domain'" "$HESTIA/data/users/"*/web.conf 2>/dev/null; then
+if grep -rq "DOMAIN='$domain'" "$HESTIA/data/users/"*/web.conf 2> /dev/null; then
 	check_result "$E_EXISTS" "domain '$domain' already exists"
 fi
 
@@ -90,7 +90,7 @@ if [ -z "$host_port" ]; then
 fi
 
 echo "[*] Creating web domain $domain for user $user..."
-$BIN/v-add-web-domain "$user" "$domain" >/dev/null \
+$BIN/v-add-web-domain "$user" "$domain" > /dev/null \
 	|| check_result "$E_INVALID" "v-add-web-domain failed for $domain"
 
 # Persist the backend port so add_web_config substitutes %app_port%.
@@ -100,7 +100,7 @@ add_object_key 'web' 'DOMAIN' "$domain" 'APP_TYPE' 'TIME'
 update_object_value 'web' 'DOMAIN' "$domain" '$APP_TYPE' 'docker'
 
 echo "[*] Applying docker-app proxy template (127.0.0.1:$host_port)..."
-$BIN/v-change-web-domain-tpl "$user" "$domain" docker-app yes >/dev/null 2>&1 \
+set_app_template "$user" "$domain" docker-app > /dev/null 2>&1 \
 	|| check_result "$E_INVALID" "failed to apply docker-app template"
 
 # Register the link in the app registry.

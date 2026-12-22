@@ -6,12 +6,12 @@
 #
 # Reads $HESTIA/data/queue/auto-le.queue (lines: USER|DOMAIN|EPOCH|ATTEMPTS).
 # For each pending domain:
-#   - Removes the entry if the user/domain no longer exists or already has SSL='yes'.
-#   - If DNS_API_PROVIDER=cloudflare, checks Cloudflare zone delegation status via
-#     v-check-remote-dns-domain-cloudflare; only requests LE when status == active.
-#   - Issues SSL via v-add-letsencrypt-domain and notifies the owner + admin.
-#   - Keeps pending domains in the queue for up to 7 days (processed every 5 min
-#     by v-update-sys-queue letsencrypt).
+#   - Drops the entry if the domain is gone or already has SSL.
+#   - Waits until public DNS leads to this server, directly or through Cloudflare.
+#   - Requests a certificate for the domain and every alias that leads here too.
+#   - Retries failures with growing pauses (Let's Encrypt allows only a few
+#     failures per hour) and tells the owner when it gives up.
+# Runs every 5 minutes (v-update-sys-queue letsencrypt).
 
 export LC_ALL=C
 
@@ -21,6 +21,8 @@ export LC_ALL=C
 [ -z "$HESTIA" ] && HESTIA="/usr/local/hestia"
 # shellcheck source=/usr/local/hestia/func/main.sh
 source "$HESTIA/func/main.sh"
+# shellcheck source=/usr/local/hestia/func/auto-ssl.sh
+source "$HESTIA/func/auto-ssl.sh"
 source_conf "$HESTIA/conf/hestia.conf"
 
 if [ "x$(id -u)" != 'x0' ]; then
@@ -28,80 +30,84 @@ if [ "x$(id -u)" != 'x0' ]; then
 	exit 10
 fi
 
-QUEUE_FILE="$HESTIA/data/queue/auto-le.queue"
-LOCK_FILE="/var/lock/nexvia-auto-le.lock"
-MAX_AGE_SECS=$((7 * 86400))
+[ -s "$AUTO_SSL_QUEUE" ] || exit 0
 
-[ -s "$QUEUE_FILE" ] || exit 0
-
-exec 9>"$LOCK_FILE"
+exec 9> /run/lock/nexvia-auto-le.lock
 flock -n 9 || exit 0
 
-now_ts=$(date +%s)
-tmp_next=$(mktemp "${QUEUE_FILE}.XXXXXX")
-trap 'rm -f "$tmp_next"' EXIT
+MAX_WAIT=$((14 * 86400))
+# Pause after the 1st, 2nd, ... failure; giving up after the last one.
+BACKOFF=(900 1800 3600 7200 14400 28800 43200 86400)
 
-while IFS='|' read -r q_user q_domain q_added q_attempts; do
-	[ -n "$q_user" ] && [ -n "$q_domain" ] || continue
-	q_added="${q_added:-$now_ts}"
-	q_attempts="${q_attempts:-0}"
+# here | cloudflare | elsewhere | none
+dns_state() {
+	/usr/bin/python3 -I "$HESTIA/lib/nexvia_deploy.py" dns-state "$1" 2> /dev/null
+}
 
-	# Validate domain still exists for user
-	web_conf="$HESTIA/data/users/$q_user/web.conf"
-	if [ ! -f "$web_conf" ] || ! grep -q "^DOMAIN='$q_domain' " "$web_conf" 2>/dev/null; then
+notify() {
+	$BIN/v-add-user-notification "$1" "$2" "$3" "$4" > /dev/null 2>&1 || true
+}
+
+while IFS='|' read -r user domain added attempts next <&3; do
+	[ -n "$user" ] && [ -n "$domain" ] || continue
+	now=$(date +%s)
+	[[ "$added" =~ ^[0-9]+$ ]] || added=$now
+	[[ "$attempts" =~ ^[0-9]+$ ]] || attempts=0
+	[[ "$next" =~ ^[0-9]+$ ]] || next=0
+	[ "$next" -gt "$now" ] && continue
+
+	row=$(grep -F "DOMAIN='$domain' " "$HESTIA/data/users/$user/web.conf" 2> /dev/null | head -n1)
+	if [ -z "$row" ] || [[ "$row" == *" SSL='yes'"* ]]; then
+		auto_ssl_set "$user" "$domain"
 		continue
 	fi
+	[[ "$row" == *" SUSPENDED='yes'"* ]] && continue
 
-	# Already has SSL enabled?
-	cur_ssl=$(get_object_value 'web' 'DOMAIN' "$q_domain" '$SSL' "$q_user" 2>/dev/null || true)
-	if [ -z "$cur_ssl" ]; then
-		cur_ssl=$(grep "^DOMAIN='$q_domain' " "$web_conf" | sed -n "s/.*SSL='\([^']*\)'.*/\1/p" | head -n1)
-	fi
-	if [ "$cur_ssl" = "yes" ]; then
-		continue
-	fi
-
-	# Expire stale entries older than 7 days
-	if [ $((now_ts - q_added)) -gt "$MAX_AGE_SECS" ]; then
-		$BIN/v-log-action "$q_user" "Warning" "SSL" "Auto Let's Encrypt expired after 7 days waiting for $q_domain"
-		continue
-	fi
-
-	# When Cloudflare DNS API is active, wait until zone status is active
-	zone_ready="yes"
-	if [ "$DNS_API_PROVIDER" = "cloudflare" ] && [ -x "$BIN/v-check-remote-dns-domain-cloudflare" ]; then
-		cf_json=$("$BIN/v-check-remote-dns-domain-cloudflare" "$q_domain" json 2>/dev/null || true)
-		cf_status=$(printf '%s' "$cf_json" | jq -r '.zone_status // .status // empty' 2>/dev/null || true)
-		if [ "$cf_status" != "active" ]; then
-			zone_ready="no"
+	state=$(dns_state "$domain")
+	age=$((now - added))
+	if [ "$state" != 'here' ] && [ "$state" != 'cloudflare' ]; then
+		if [ "$age" -gt "$MAX_WAIT" ]; then
+			auto_ssl_set "$user" "$domain"
+			$BIN/v-log-action "$user" "Warning" "SSL" "Automatic SSL stopped: DNS of $domain never pointed to this server."
+			notify "$user" "SSL alınamadı: $domain" "Domain 14 gündür bu sunucuya yönlendirilmedi. DNS A kaydını düzelttikten sonra Yayınla sayfasından SSL alın." "warning"
+		elif [ "$age" -gt 86400 ]; then
+			auto_ssl_set "$user" "$domain" "$added" "$attempts" $((now + 1800))
 		fi
-	fi
-
-	if [ "$zone_ready" != "yes" ]; then
-		# Keep waiting without counting against LE failure budget
-		printf '%s|%s|%s|%s\n' "$q_user" "$q_domain" "$q_added" "$q_attempts" >> "$tmp_next"
 		continue
 	fi
 
-	# Issue Let's Encrypt certificate
-	if "$BIN/v-add-letsencrypt-domain" "$q_user" "$q_domain" "" "yes" >/dev/null 2>&1; then
-		$BIN/v-log-action "$q_user" "Info" "SSL" "Automatic Let's Encrypt certificate issued for $q_domain."
-		if [ -x "$BIN/v-add-user-notification" ]; then
-			"$BIN/v-add-user-notification" "$q_user" "Otomatik SSL Aktif: $q_domain" "Cloudflare DNS yönlendirmesi doğrulandı ve <strong>$q_domain</strong> için Let's Encrypt SSL sertifikası otomatik olarak tanımlandı." "success" >/dev/null 2>&1 || true
-			if [ "$q_user" != "admin" ]; then
-				"$BIN/v-add-user-notification" "admin" "Otomatik SSL Aktif: $q_domain" "<strong>$q_domain</strong> ($q_user) için otomatik Let's Encrypt SSL sertifikası oluşturuldu." "success" >/dev/null 2>&1 || true
-			fi
-		fi
+	# One name that does not lead here would fail the whole certificate.
+	aliases='' pending_alias=''
+	list=$(sed -n "s/.* ALIAS='\([^']*\)'.*/\1/p" <<< "$row")
+	for alias in ${list//,/ }; do
+		[[ "$alias" == \** ]] && continue
+		case "$(dns_state "$alias")" in
+			here) aliases="${aliases:+$aliases,}$alias" ;;
+			# Behind Cloudflare the origin is unknown: after a failure try without it.
+			cloudflare) [ "$attempts" -eq 0 ] && aliases="${aliases:+$aliases,}$alias" ;;
+			*) pending_alias='yes' ;;
+		esac
+	done
+	# The www record often follows the main one a few minutes later.
+	[ -n "$pending_alias" ] && [ "$age" -lt 1800 ] && continue
+
+	if $BIN/v-add-letsencrypt-domain "$user" "$domain" "$aliases" > /dev/null 2>&1; then
+		auto_ssl_set "$user" "$domain"
+		# Behind Cloudflare a redirect could loop ("Flexible" mode), so only when direct.
+		[ "$state" = 'here' ] && $BIN/v-add-web-domain-ssl-force "$user" "$domain" 'yes' > /dev/null 2>&1
+		$BIN/v-log-action "$user" "Info" "SSL" "Automatic SSL certificate issued for $domain${aliases:+ ($aliases)}."
+		notify "$user" "SSL hazır: $domain" "<strong>$domain</strong> artık https ile açılıyor." "success"
 	else
-		q_attempts=$((q_attempts + 1))
-		if [ "$q_attempts" -lt 24 ]; then
-			printf '%s|%s|%s|%s\n' "$q_user" "$q_domain" "$q_added" "$q_attempts" >> "$tmp_next"
+		pause="${BACKOFF[$attempts]}"
+		attempts=$((attempts + 1))
+		if [ -n "$pause" ]; then
+			auto_ssl_set "$user" "$domain" "$added" "$attempts" $(($(date +%s) + pause))
 		else
-			$BIN/v-log-action "$q_user" "Warning" "SSL" "Auto Let's Encrypt stopped after $q_attempts failed attempts for $q_domain."
+			auto_ssl_set "$user" "$domain"
+			$BIN/v-log-action "$user" "Warning" "SSL" "Automatic SSL stopped after $attempts failed attempts for $domain."
+			notify "$user" "SSL alınamadı: $domain" "Let's Encrypt $attempts denemede sertifika vermedi. Domainin bu sunucuya yönlendiğini ve varsa CAA kaydını kontrol edip Yayınla sayfasından yeniden deneyin." "warning"
 		fi
 	fi
-done < "$QUEUE_FILE"
+done 3< <(cat "$AUTO_SSL_QUEUE")
 
-mv -f "$tmp_next" "$QUEUE_FILE"
-chmod 640 "$QUEUE_FILE" 2>/dev/null || true
 exit 0

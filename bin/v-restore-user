@@ -44,6 +44,8 @@ source $HESTIA/func/db.sh
 source $HESTIA/func/rebuild.sh
 # shellcheck source=/usr/local/hestia/func/syshealth.sh
 source $HESTIA/func/syshealth.sh
+# shellcheck source=/usr/local/hestia/func/backup-deploy.sh
+source $HESTIA/func/backup-deploy.sh
 # load config file
 source_conf "$HESTIA/conf/hestia.conf"
 
@@ -333,7 +335,7 @@ if [ "$web" != 'no' ] && [ -n "$WEB_SYSTEM" ]; then
 			str="$str STATS_USER='$STATS_USER' STATS_CRYPT='$STATS_CRYPT'"
 			str="$str U_DISK='$U_DISK' U_BANDWIDTH='0' SUSPENDED='no'"
 			str="$str TIME='$(date +%T)' DATE='$(date +%F)'"
-			echo $str >> $USER_DATA/web.conf
+			restore_web_keys "$(cat $tmpdir/web/$domain/$backup_system/web.conf)" "$str" >> $USER_DATA/web.conf
 
 			# Rebuilding backend
 			if [ -n "$WEB_BACKEND" ]; then
@@ -393,6 +395,10 @@ if [ "$web" != 'no' ] && [ -n "$WEB_SYSTEM" ]; then
 			find $HOMEDIR/$user/web/$domain/ -user $old_uid \
 				-exec chown -h $user:$user {} \;
 		fi
+
+		restore_web_deploy "$user" "$domain" "$tmpdir/web/$domain/$backup_system" \
+			|| echo -e "$(date "+%F %T") WARNING: application data of $domain is incomplete" | tee -a $tmpdir/restore.log
+		restored_web="$restored_web $domain"
 
 		# Rebuilding web config for the second time to make sure ftp users keep working
 		rebuild_web_domain_conf
@@ -911,6 +917,13 @@ if [ "$udir" != 'no' ]; then
 		done <<< "$user_dirs"
 	fi
 fi
+
+# Starting deployed applications (their databases are back now)
+for domain in $restored_web; do
+	if ! restore_web_app "$user" "$domain" "$tmpdir/web/$domain/$backup_system/app-start"; then
+		echo -e "$(date "+%F %T") WARNING: application of $domain could not be started" | tee -a $tmpdir/restore.log
+	fi
+done
 
 # Create tmp/
 mkdir -p $HOMEDIR/$user/tmp

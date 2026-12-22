@@ -32,6 +32,8 @@ source $HESTIA/func/ip.sh
 source $HESTIA/func/rebuild.sh
 # shellcheck source=/usr/local/hestia/func/syshealth.sh
 source $HESTIA/func/syshealth.sh
+# shellcheck source=/usr/local/hestia/func/backup-deploy.sh
+source $HESTIA/func/backup-deploy.sh
 # load config file
 source_conf "$HESTIA/conf/hestia.conf"
 
@@ -172,7 +174,7 @@ for domain in "${domains[@]}"; do
 			str="$str STATS_USER='$STATS_USER' STATS_CRYPT='$STATS_CRYPT'"
 			str="$str U_DISK='$U_DISK' U_BANDWIDTH='0' SUSPENDED='no'"
 			str="$str TIME='$(date +%T)' DATE='$(date +%F)'"
-			echo $str >> $USER_DATA/web.conf
+			restore_web_keys "$(cat $tmpdir/home/$user/backup/web/$domain/hestia/web.conf)" "$str" >> $USER_DATA/web.conf
 
 			# Rebuilding backend
 			if [ -n "$WEB_BACKEND" ]; then
@@ -226,6 +228,10 @@ for domain in "${domains[@]}"; do
 			chown -R $user:$user $HOMEDIR/$user/web/$domain/document_errors
 			chown root:$user /var/log/$WEB_SYSTEM/domains/$domain.*
 		fi
+		restore_web_deploy "$user" "$domain" "$tmpdir/home/$user/backup/web/$domain/hestia" \
+			|| echo "WARNING: application data of $domain is incomplete"
+		restored_web="$restored_web $domain"
+
 		# Rebuilding web config for the second time to make sure ftp users keep working
 		rebuild_web_domain_conf
 
@@ -236,6 +242,14 @@ done
 #----------------------------------------------------------#
 if [ "$new_user" = "yes" ]; then
 	rebuild_user_conf
+fi
+
+# v-restore-user-restic starts the applications itself, after the databases
+if [ "$RESTORE_APPS_LATER" != 'yes' ]; then
+	for domain in $restored_web; do
+		restore_web_app "$user" "$domain" "$tmpdir/home/$user/backup/web/$domain/hestia/app-start" \
+			|| echo "WARNING: application of $domain could not be started"
+	done
 fi
 rm -fr $tmpdir
 

@@ -34,6 +34,8 @@ source $HESTIA/func/ip.sh
 source $HESTIA/func/rebuild.sh
 # shellcheck source=/usr/local/hestia/func/syshealth.sh
 source $HESTIA/func/syshealth.sh
+# shellcheck source=/usr/local/hestia/func/backup-deploy.sh
+source $HESTIA/func/backup-deploy.sh
 # load config file
 source_conf "$HESTIA/conf/hestia.conf"
 
@@ -68,7 +70,7 @@ fi
 
 # Restore web domains
 echo "[ * ] Restore Web domains"
-$BIN/v-restore-web-domain-restic "$user" "$snapshot" "$web" 'no'
+RESTORE_APPS_LATER='yes' $BIN/v-restore-web-domain-restic "$user" "$snapshot" "$web" 'no'
 echo "[ * ] Restore DNS domains"
 $BIN/v-restore-dns-domain-restic "$user" "$snapshot" "$dns"
 echo "[ * ] Restore Mail domains"
@@ -89,6 +91,16 @@ fi
 
 # Rebuilding user
 rebuild_user_conf
+
+# Starting deployed applications (their databases are back now)
+for path in "$tmpdir/home/$user/backup/web"/*/; do
+	[ -d "$path" ] || continue
+	domain=$(basename "$path")
+	if [ "$web" = '*' ] || [[ ",$web," == *",$domain,"* ]]; then
+		restore_web_app "$user" "$domain" "$path/hestia/app-start" \
+			|| echo "WARNING: application of $domain could not be started"
+	fi
+done
 
 #----------------------------------------------------------#
 #                       Hestia                             #

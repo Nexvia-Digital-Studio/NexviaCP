@@ -23,6 +23,8 @@ restart="$4"
 source /etc/hestiacp/hestia.conf
 # shellcheck source=/usr/local/hestia/func/main.sh
 source $HESTIA/func/main.sh
+# shellcheck source=/usr/local/hestia/func/cloudflare.sh
+source $HESTIA/func/cloudflare.sh
 # shellcheck source=/usr/local/hestia/func/domain.sh
 source $HESTIA/func/domain.sh
 # shellcheck source=/usr/local/hestia/func/ip.sh
@@ -53,6 +55,7 @@ is_object_valid 'web' 'DOMAIN' "$domain"
 is_object_unsuspended 'web' 'DOMAIN' "$domain"
 is_domain_new 'web' "$aliases"
 is_base_domain_owner "$aliases"
+is_cf_zone_free "$user" "$aliases"
 
 # Perform verification if read-only mode is enabled
 check_hestia_demo_mode
