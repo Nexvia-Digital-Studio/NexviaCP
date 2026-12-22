@@ -1,6 +1,6 @@
 #!/bin/bash
 # info: configure automatic git deployment for a web domain
-# options: USER DOMAIN REPO_URL [BRANCH]
+# options: USER DOMAIN REPO_URL [BRANCH] [USE_SERVER_TOKEN]
 #
 # example: v-add-web-domain-git admin example.com https://github.com/user/repo.git main
 #
@@ -25,6 +25,7 @@ domain=$2
 domain_idn=$2
 repo_url=$3
 branch=${4:-main}
+use_server_token=$5
 
 # Includes
 # shellcheck source=/etc/hestiacp/hestia.conf
@@ -69,11 +70,21 @@ is_user_path_nosymlink "$docroot"
 
 # Validate repository URL (allow http(s), git, ssh forms).
 case "$repo_url" in
-	http://*|https://*|git://*|git@*|ssh://*) : ;;
+	http://* | https://* | git://* | git@* | ssh://*) : ;;
 	*)
 		check_result "$E_INVALID" "invalid repository URL: $repo_url"
 		;;
 esac
+
+# Private repos of our own GitHub org: authenticate with the server token.
+# Opt-in only (the panel passes "yes" for admins), so a customer cannot pull
+# another org repo with our credentials by typing its URL.
+if [ "$use_server_token" = "yes" ] && [ -n "$GITHUB_ORG" ] \
+	&& [[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] \
+	&& [[ "${repo_url,,}" == "https://github.com/${GITHUB_ORG,,}/"* ]]; then
+	ARGUMENTS=${ARGUMENTS//"$repo_url"/<repo>}
+	repo_url="https://${GITHUB_TOKEN}@${repo_url#https://}"
+fi
 
 # Preserve the deploy.php webhook receiver before cloning (skel ships it).
 preserve_deploy_php=""
@@ -92,10 +103,11 @@ if [ ! -d "$docroot/.git" ]; then
 	# fail. Hand the dir over to the user first.
 	chown "$user:$user" "$tmp_clone"
 	chmod 700 "$tmp_clone"
-	user_exec git clone --branch "${branch:-main}" --depth 1 "$repo_url" "$tmp_clone/repo" >/dev/null 2>&1
-	if [ $? -ne 0 ]; then
+	if ! clone_out=$(GIT_TERMINAL_PROMPT=0 user_exec git clone --branch "${branch:-main}" --depth 1 "$repo_url" "$tmp_clone/repo" 2>&1); then
 		rm -rf "$tmp_clone"
-		check_result "$E_CONNECT" "git clone failed (check URL/credentials/branch)"
+		# Show git's own reason, with any embedded credentials removed.
+		clone_msg=$(printf '%s' "$clone_out" | grep -E '^(fatal|error|remote):' | tail -1 | sed -E 's#(://)[^/@]+@#\1#g')
+		check_result "$E_CONNECT" "git clone failed: ${clone_msg:-check URL/credentials/branch}"
 	fi
 	# Move .git into the docroot; copy any missing tracked files on top.
 	user_exec mv "$tmp_clone/repo/.git" "$docroot/.git"
@@ -103,10 +115,10 @@ if [ ! -d "$docroot/.git" ]; then
 fi
 
 # Always (re)set the remote origin so URL/credential rotation is supported.
-user_exec git -C "$docroot" remote remove origin 2>/dev/null || true
+user_exec git -C "$docroot" remote remove origin 2> /dev/null || true
 user_exec git -C "$docroot" remote add origin "$repo_url"
-user_exec git -C "$docroot" fetch origin "${branch:-main}" >/dev/null 2>&1 || true
-user_exec git -C "$docroot" checkout -B "${branch:-main}" "origin/${branch:-main}" -f >/dev/null 2>&1 || true
+user_exec git -C "$docroot" fetch origin "${branch:-main}" > /dev/null 2>&1 || true
+user_exec git -C "$docroot" checkout -B "${branch:-main}" "origin/${branch:-main}" -f > /dev/null 2>&1 || true
 
 # Restore the webhook receiver if it was clobbered by the clone; install it
 # from the skeleton when missing (domains provisioned before this feature, or
@@ -118,14 +130,22 @@ elif ! user_exec test -f "$docroot/deploy.php" && [ -f "$WEBTPL/skel/public_html
 	user_exec tee -- "$docroot/deploy.php" < "$WEBTPL/skel/public_html/deploy.php" > /dev/null
 fi
 
+# The skeleton placeholder index.html would shadow the repo's index.php.
+if user_exec test -f "$docroot/index.php" \
+	&& user_exec grep -q '<title>Coming Soon</title>' "$docroot/index.html" 2> /dev/null \
+	&& ! user_exec git -C "$docroot" ls-files --error-unmatch index.html > /dev/null 2>&1; then
+	user_exec rm -f -- "$docroot/index.html"
+fi
+
 # (Re)generate deploy.sh with the correct branch baked in.
 deploy_sh="$domain_home/deploy.sh"
-user_exec rm -f -- "$deploy_sh"
+# The domain home is not writable by the customer, so deploy.sh (created at
+# provisioning) is overwritten in place: no rm, no sed -i temp file.
 if [ -f "$WEBTPL/skel/deploy.sh" ]; then
-	user_exec tee -- "$deploy_sh" < "$WEBTPL/skel/deploy.sh" > /dev/null
+	sed "s|%branch%|${branch:-main}|g" "$WEBTPL/skel/deploy.sh" | user_exec tee -- "$deploy_sh" > /dev/null
 else
 	# Minimal fallback if the skel template is unavailable.
-	user_exec tee -- "$deploy_sh" > /dev/null <<EOF
+	user_exec tee -- "$deploy_sh" > /dev/null << EOF
 #!/bin/bash
 set -e
 cd "$docroot"
@@ -136,7 +156,6 @@ git reset --hard "origin/${branch:-main}"
 command -v pm2 >/dev/null && pm2 reload all --silent || true
 EOF
 fi
-user_exec sed -i "s|%branch%|${branch:-main}|g" "$deploy_sh"
 user_exec chmod 700 -- "$deploy_sh"
 
 # Make sure the deploy secret exists (older domains created before this
@@ -145,7 +164,7 @@ secret=$(get_object_value 'web' 'DOMAIN' "$domain" '$GIT_DEPLOY_SECRET')
 if [ -z "$secret" ] || [ "$secret" = "%deploy_secret%" ]; then
 	secret=$(generate_password 'a-z0-9' 64)
 	if [ -z "$secret" ]; then
-		secret=$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+		secret=$(openssl rand -hex 32 2> /dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 	fi
 	add_object_key 'web' 'DOMAIN' "$domain" 'GIT_DEPLOY_SECRET' 'TIME'
 	update_object_value 'web' 'DOMAIN' "$domain" '$GIT_DEPLOY_SECRET' "$secret"
@@ -155,7 +174,7 @@ fi
 deploy_php="$docroot/deploy.php"
 if user_exec test -f "$deploy_php"; then
 	# If deploy.php still has the placeholder, fill it; otherwise leave as-is.
-	if user_exec grep -q '%deploy_secret%' "$deploy_php" 2>/dev/null; then
+	if user_exec grep -q '%deploy_secret%' "$deploy_php" 2> /dev/null; then
 		user_exec sed -i "s/%deploy_secret%/$secret/g" "$deploy_php"
 	fi
 fi
@@ -171,8 +190,8 @@ update_object_value 'web' 'DOMAIN' "$domain" '$GIT_BRANCH' "${branch:-main}"
 
 # Normalise permissions after git operations (as the owner: every file here
 # was created by user_exec, and find -P never follows symlinks).
-user_exec find "$docroot" -type d -exec chmod 755 {} + 2>/dev/null || true
-user_exec find "$docroot" -type f -exec chmod 644 {} + 2>/dev/null || true
+user_exec find "$docroot" -type d -exec chmod 755 {} + 2> /dev/null || true
+user_exec find "$docroot" -type f -exec chmod 644 {} + 2> /dev/null || true
 
 # Secret-bearing files must not stay world-readable after the blanket 644
 # (parity with the hardening in v-update-web-domain-git). .env carries DB
