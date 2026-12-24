@@ -182,8 +182,11 @@ curl -s --resolve DOMAIN:80:SUNUCU_IP http://DOMAIN/ | grep -i '<title>'
 NexviaCP reposunda değiştir → test → `main`'e push → sunucuda:
 
 ```bash
-sudo bash -c 'cd /root/NexviaCP && git pull --ff-only && bash install/nexvia-apply-source.sh . --skip-build'
+sudo bash -c 'cd /root/NexviaCP && git pull --ff-only && bash install/nexvia-apply-source.sh .'
 ```
+
+Derlenmiş CSS/JS git'te yoktur; script değişen arayüzü kendisi derler. `web/css`, `web/js/dist` içine elle dosya kopyalamayın:
+sonraki güncelleme üzerine yazar. Script durursa panel dosyaları değişmemiştir; hatayı giderip yeniden çalıştırın.
 
 `apt upgrade`'i kendiliğinizden çalıştırmayın. Uygulamadan sonra `nexvia harita` ve birkaç `nexvia kontrol` ile doğrulayın.
 Bu rehber de aynı repodadır: `install/common/agent/AGENTS.md`. Eksik veya yanlış bulursanız orada düzeltin.

@@ -49,6 +49,14 @@ else
 	fi
 fi
 
+# Build the UI before anything is copied: new pages with an old stylesheet are broken
+echo "[*] Building NexviaCP web UI assets..."
+# shellcheck source=/usr/local/hestia/func/ui-assets.sh
+if ! source "$src_dir/func/ui-assets.sh" || ! build_ui_assets "$src_dir"; then
+	echo "[-] Error: web UI build failed, the panel was not changed."
+	exit 1
+fi
+
 echo "[*] Applying core updates to $HESTIA..."
 # Copy bin
 # --remove-destination: this script is one of the files. Overwriting it in place
@@ -56,16 +64,6 @@ echo "[*] Applying core updates to $HESTIA..."
 cp -rf --remove-destination "$src_dir/bin"/* "$HESTIA/bin/" 2> /dev/null || true
 chmod +x "$HESTIA/bin"/*
 chown -R root:root "$HESTIA/bin"
-
-# Rebuild frontend JS/CSS bundles if Node/npm is present so UI updates apply immediately
-if [ -f "$src_dir/package.json" ] && command -v npm > /dev/null 2>&1; then
-	echo "[*] Building NexviaCP web UI assets..."
-	(
-		cd "$src_dir" \
-			&& if [ -f package-lock.json ]; then npm ci --no-audit --no-fund > /dev/null 2>&1 || npm install --no-audit --no-fund > /dev/null 2>&1; else npm install --no-audit --no-fund > /dev/null 2>&1; fi \
-			&& npm run build > /dev/null 2>&1
-	) || echo "[!] Warning: npm run build failed; existing compiled UI assets will remain."
-fi
 
 # Copy web
 cp -rf "$src_dir/web"/* "$HESTIA/web/" 2> /dev/null || true

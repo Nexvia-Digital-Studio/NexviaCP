@@ -19,7 +19,7 @@
 #   --redis       enable Redis object cache (v-add-sys-redis)
 #   --memcached   enable Memcached object cache (v-add-sys-memcached)
 #   --pga-sso     install the phpPgAdmin SSO bridge (needs PostgreSQL)
-#   --skip-build  do not build web/js + web/css assets with npm
+#   --skip-build  never run npm; stops when the compiled web/js + web/css are not current
 
 #----------------------------------------------------------#
 #                Variables & Functions                      #
@@ -92,30 +92,22 @@ fi
 #----------------------------------------------------------#
 #                 1. Build web UI assets                    #
 #----------------------------------------------------------#
-# The repository ships no pre-built web/js/dist or minified CSS, so the fork
-# UI has to be compiled with npm before it is copied over the panel.
-# Rebuild web assets whenever missing or older than web/js/src or web/css/src
-NEEDS_UI_BUILD='no'
-if [ ! -f "$SRC_DIR/web/js/dist/main.min.js" ] || [ ! -f "$SRC_DIR/web/css/nexvia-modern.min.css" ]; then
-	NEEDS_UI_BUILD='yes'
-elif [ -n "$(find "$SRC_DIR/web/js/src" "$SRC_DIR/web/css/src" -type f -newer "$SRC_DIR/web/js/dist/main.min.js" 2> /dev/null | head -n1)" ]; then
-	NEEDS_UI_BUILD='yes'
-fi
-if [ "$SKIP_BUILD" != 'yes' ] && [ "$NEEDS_UI_BUILD" = 'yes' ]; then
+# The repository ships no compiled web/js/dist or minified CSS. An old build must
+# never be copied over the panel: --skip-build only works with a current one.
+# shellcheck source=/usr/local/hestia/func/ui-assets.sh
+source "$SRC_DIR/func/ui-assets.sh"
+if ui_assets_current "$SRC_DIR"; then
+	echo "[ * ] Web UI assets are up to date, skipping npm build."
+elif [ "$SKIP_BUILD" = 'yes' ]; then
+	fail 'compiled web UI assets are missing or older than their sources, run again without --skip-build'
+else
 	if ! command -v npm > /dev/null 2>&1; then
 		echo "[ * ] npm not found, installing Node.js from distro repositories..."
 		apt-get update -qq
-		apt-get install -y -qq nodejs npm > /dev/null 2>&1 || fail 'could not install nodejs/npm (use --skip-build to proceed with upstream UI assets)'
+		apt-get install -y -qq nodejs npm > /dev/null 2>&1 || fail 'could not install nodejs/npm'
 	fi
 	echo "[ * ] Building web UI assets (npm ci + npm run build)..."
-	(
-		cd "$SRC_DIR"
-		npm ci --no-audit --no-fund > /dev/null 2>&1 || npm install --no-audit --no-fund > /dev/null 2>&1 || fail 'npm install failed'
-		npm run build > /dev/null 2>&1 || fail 'npm run build failed'
-	) || exit 1
-	[ -f "$SRC_DIR/web/js/dist/main.min.js" ] || fail 'web asset build produced no output'
-elif [ "$SKIP_BUILD" != 'yes' ]; then
-	echo "[ * ] Web UI assets already built, skipping npm build."
+	build_ui_assets "$SRC_DIR" || fail 'web UI build failed, the panel files were not changed'
 fi
 
 #----------------------------------------------------------#
