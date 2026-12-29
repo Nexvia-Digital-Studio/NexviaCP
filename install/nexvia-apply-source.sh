@@ -248,6 +248,11 @@ if [ -d "/etc/dovecot/conf.d" ]; then
 	sync_dovecot_conf "$HESTIA/install/common/dovecot/$DOVECOT_VER/conf.d"
 fi
 
+# The webmail plugin lives outside $HESTIA, so the overlay above does not update it
+if [ -d /var/lib/roundcube ]; then
+	"$HESTIA/bin/v-add-sys-webmail-sso" || echo "[!] Webmail SSO could not be updated"
+fi
+
 # Hestia 1.10.10 security sync: tighten smtp_relay.conf permissions & upgrade PMA/PGA SSO to HMAC-SHA256
 if [ -f "/etc/exim4/smtp_relay.conf" ]; then
 	chmod 640 /etc/exim4/smtp_relay.conf 2> /dev/null || true
